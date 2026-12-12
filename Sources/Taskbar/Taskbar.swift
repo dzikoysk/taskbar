@@ -40,6 +40,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         catalog.startBadgeUpdates()
         panels.update()
         panels.usage.start()
+        panels.updates.startIfNeeded()
         screenSubscription = NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in self?.panels.update() }
@@ -62,6 +63,10 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         let settings = NSMenuItem(title: "Settings…", action: #selector(openSettings), keyEquivalent: ",")
         settings.target = self
         menu.addItem(settings)
+        let updates = NSMenuItem(title: panels.updates.available ? "Check for Updates…" : "GitHub Releases…",
+                                action: #selector(checkForUpdates), keyEquivalent: "")
+        updates.target = self
+        menu.addItem(updates)
         let access = NSMenuItem(title: "Window Access…", action: #selector(openWindowAccess), keyEquivalent: "")
         access.target = self
         menu.addItem(access)
@@ -88,6 +93,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func openLauncher() { panels.toggleLauncher() }
+    @objc private func checkForUpdates() { panels.updates.check() }
     @objc private func openSettings() { panels.showSettings() }
 }
 
@@ -98,6 +104,7 @@ final class ScreenPanels: NSObject, NSWindowDelegate {
     private let catalog: AppCatalog
     private let previews: WindowPreviews
     let usage = UsageIndicators()
+    let updates = AppUpdates()
     lazy var shortcuts = TaskbarShortcuts(store: store, open: { [weak self] in
         self?.toggleLauncher()
     }, focus: { [weak self] window in
@@ -155,7 +162,7 @@ final class ScreenPanels: NSObject, NSWindowDelegate {
                     hoverWindow: { [weak self, weak panel] window, hovered in
                         guard let self, let panel else { return }
                         if hovered && self.openPopup == nil {
-                            self.previews.show(window, icon: self.store.icon(for: window.pid), above: panel, store: self.store)
+                            self.previews.show(window, icon: self.store.icon(for: window.pid), above: panel)
                         } else {
                             self.previews.leave(window.id)
                         }
@@ -164,18 +171,18 @@ final class ScreenPanels: NSObject, NSWindowDelegate {
                         guard let self else { return }
                         self.store.toggle(window) { [weak self] window in
                             guard let self else { return }
-                            await self.previews.prepareToMinimize(window, store: self.store)
+                            await self.previews.prepareToMinimize(window)
                         }
                     },
                     toggleDesktop: { [weak self] in
                         guard let self else { return }
                         self.store.toggleDesktop { [weak self] in
                             guard let self else { return }
-                            await self.previews.prepareToShowDesktop(self.store)
+                            await self.previews.prepareToShowDesktop()
                         }
                     }
                 )
-                panel.controls.contentView = NSHostingView(rootView: view)
+                panel.controls.contentView = NSHostingView(rootView: view.modifier(ShelfSurface()))
                 panels[id] = panel
                 panel.orderFrontRegardless()
                 panel.addChildWindow(panel.controls, ordered: .above)
@@ -237,9 +244,7 @@ final class ScreenPanels: NSObject, NSWindowDelegate {
         let panel = ShelfPopupPanel(contentRect: frame, dismiss: dismiss)
         let view = content.padding(14)
             .frame(width: size.width, height: size.height, alignment: .topLeading)
-            .foregroundStyle(.white)
-            .background { ShelfBackground(cornerRadius: 16) }
-            .environment(\.colorScheme, .dark)
+            .modifier(ShelfSurface(cornerRadius: 16))
         panel.contentView = NSHostingView(rootView: view)
         panel.delegate = self
         openPopup = (popupID, kind, id, panel)
@@ -255,7 +260,7 @@ final class ScreenPanels: NSObject, NSWindowDelegate {
         previews.dismiss()
         catalog.reload()
         if settingsWindow == nil {
-            let settings = TaskbarSettings(catalog: catalog, store: store, shortcuts: shortcuts)
+            let settings = TaskbarSettings(catalog: catalog, store: store, shortcuts: shortcuts, updates: updates)
             let window = NSWindow(contentViewController: NSHostingController(rootView: settings))
             window.styleMask = [.titled, .closable, .miniaturizable]
             window.title = "Taskbar Settings"
@@ -284,20 +289,32 @@ final class ScreenPanels: NSObject, NSWindowDelegate {
 @MainActor
 private final class ShelfPanel: NSPanel {
     let controls: NSPanel
+    private var glassObserver: AnyCancellable?
 
     init(contentRect frame: CGRect) {
         let style: NSWindow.StyleMask = [.borderless, .nonactivatingPanel]
         controls = NSPanel(contentRect: Self.controlFrame(in: frame), styleMask: style, backing: .buffered, defer: false)
         super.init(contentRect: frame, styleMask: style, backing: .buffered, defer: false)
         for panel in [self, controls] {
-            panel.backgroundColor = NSColor(TaskbarTheme.slate.background)
-            panel.isOpaque = true
             panel.isFloatingPanel = true
             panel.hidesOnDeactivate = false
             panel.isMovable = false
             panel.level = .floating
             panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenNone]
         }
+        let defaults = UserDefaults.standard
+        glassObserver = NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification, object: defaults)
+            .receive(on: RunLoop.main)
+            .map { _ in defaults.bool(forKey: ShelfAppearance.glassKey) }
+            .prepend(defaults.bool(forKey: ShelfAppearance.glassKey))
+            .removeDuplicates()
+            .sink { [weak self] glass in
+                guard let self else { return }
+                for panel in [self, self.controls] {
+                    panel.isOpaque = !glass
+                    panel.backgroundColor = glass ? .clear : NSColor(ShelfPalette.slate.background)
+                }
+            }
         ignoresMouseEvents = true
         contentView = NSHostingView(rootView: BarBackdrop())
         hasShadow = true

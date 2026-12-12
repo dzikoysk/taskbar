@@ -2,6 +2,10 @@
 set -euo pipefail
 
 root="$(cd -- "$(dirname -- "$0")/.." && pwd)"
+if [[ $# -gt 1 || ( $# -eq 1 && "$1" != --updates ) ]]; then
+    echo "Usage: bash Scripts/check-package.sh [--updates]" >&2
+    exit 1
+fi
 work="$(mktemp -d "${TMPDIR:-/tmp}/Taskbar package.XXXXXXXX")"
 trap 'rm -rf -- "$work"' EXIT
 cd "$work"
@@ -55,3 +59,20 @@ expect_failure
 codesign --verify --strict "$app"
 [[ -z "$(find dist -name '.package.*')" ]]
 echo "Package checks passed. Verified clean build, signing, resources and failure recovery."
+
+if [[ "${1:-}" == --updates ]]; then
+    mv invalid.entitlements Resources/Taskbar.entitlements
+    cp "$root"/.build/Sparkle-*.tar.xz .build/ 2>/dev/null || true
+    bash Scripts/build-app.sh --updates
+    codesign --verify --deep --strict "$app"
+    [[ -s "$app/Contents/Resources/Sparkle-LICENSE.txt" ]]
+    [[ -x "$app/Contents/MacOS/TaskbarUpdater" ]]
+    [[ "$(plutil -extract SURequireSignedFeed raw -o - "$app/Contents/Info.plist")" == true ]]
+    [[ "$(plutil -extract SUVerifyUpdateBeforeExtraction raw -o - "$app/Contents/Info.plist")" == true ]]
+    [[ "$(plutil -extract SUEnableAutomaticChecks raw -o - "$app/Contents/Info.plist")" == false ]]
+    [[ "$(plutil -extract SUAutomaticallyUpdate raw -o - "$app/Contents/Info.plist")" == false ]]
+    [[ "$(plutil -extract SUPublicEDKey raw -o - "$app/Contents/Info.plist" | base64 -D | wc -c)" -eq 32 ]]
+    "$app/Contents/MacOS/TaskbarUpdater" </dev/null
+    if otool -L "$binary" | grep -q Sparkle; then exit 1; fi
+    echo "Verified opt-in defaults, updater startup, signatures and framework isolation."
+fi

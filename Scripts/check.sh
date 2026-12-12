@@ -14,12 +14,14 @@ swiftc \
     Sources/Taskbar/WindowInventory.swift \
     Sources/Taskbar/WindowSlots.swift \
     Sources/Taskbar/PreviewWindowMatch.swift \
+    Sources/Taskbar/PreviewCache.swift \
     Sources/Taskbar/ClaudeUsage.swift \
     Sources/Taskbar/CodexUsage.swift \
     Sources/Taskbar/UsageIndicators.swift \
     Tests/UsageChecks.swift \
     Tests/DisplayLayoutChecks.swift \
     Tests/WindowInventoryChecks.swift \
+    Tests/PreviewCacheChecks.swift \
     Tests/WindowSlotChecks.swift \
     -o "$checks/window-checks"
 "$checks/window-checks"

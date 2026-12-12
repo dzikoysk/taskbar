@@ -21,6 +21,12 @@ struct ShelfApp: Identifiable, Sendable {
     }
 
     var icon: NSImage { NSWorkspace.shared.icon(forFile: url.path) }
+
+    var menuIcon: NSImage {
+        let image = icon.copy() as! NSImage
+        image.size = NSSize(width: 16, height: 16)
+        return image
+    }
 }
 
 @MainActor

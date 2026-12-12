@@ -134,11 +134,90 @@ document.addEventListener('keydown', event => {
   showDrawer(false)
   hidePreview()
 })
-for (const theme of document.querySelectorAll('#themes button')) {
+const themes = document.querySelectorAll('#themes [data-theme]')
+const custom = document.querySelector('#themes [data-theme=custom]')
+const picker = byId('color-picker')
+const spectrum = byId('spectrum')
+const hue = byId('hue')
+const hex = byId('hex')
+let saturation, brightness
+
+function placePicker() {
+  if (!picker.showPopover || !picker.matches(':popover-open')) return
+  const rect = custom.getBoundingClientRect()
+  if (rect.bottom < 0 || rect.top > innerHeight) return picker.hidePopover()
+  const above = rect.bottom + picker.offsetHeight + 8 > innerHeight
+  const top = above ? rect.top - picker.offsetHeight - 6 : rect.bottom + 6
+  picker.style.top = Math.max(4, top) + 'px'
+  picker.style.left = Math.max(4, rect.right - picker.offsetWidth) + 'px'
+}
+picker.addEventListener('toggle', placePicker)
+window.addEventListener('resize', placePicker)
+window.addEventListener('scroll', placePicker, {passive:true})
+
+function paintColor() {
+  // The square fades from white to the chosen hue, then down to black.
+  const h = Number(hue.value) / 60
+  const rgb = [5, 3, 1].map(offset => {
+    const k = (h + offset) % 6
+    const amount = Math.max(0, Math.min(k, 4 - k, 1))
+    return Math.round(255 * brightness * (1 - saturation * amount))
+  })
+  const color = '#' + rgb.map(c => c.toString(16).padStart(2, '0')).join('')
+  const [r, g, b] = rgb.map(byte => {
+    const c = byte / 255
+    return c <= .04045 ? c / 12.92 : ((c + .055) / 1.055) ** 2.4
+  })
+  const luminance = .2126 * r + .7152 * g + .0722 * b
+  desktop.style.setProperty('--custom-bar', color)
+  desktop.style.setProperty('--custom-ink', luminance > .179 ? 'black' : 'white')
+  picker.style.setProperty('--chosen', color)
+  spectrum.style.setProperty('--x', saturation * 100 + '%')
+  spectrum.style.setProperty('--y', (1 - brightness) * 100 + '%')
+  spectrum.style.setProperty('--hue', hue.value)
+  hex.value = color
+}
+
+function readHex() {
+  if (!/^#?[0-9a-f]{6}$/i.test(hex.value)) return
+  const [r, g, b] = hex.value.match(/[0-9a-f]{2}/gi).map(pair => parseInt(pair, 16))
+  const max = Math.max(r, g, b)
+  const delta = max - Math.min(r, g, b)
+  if (delta) {
+    const sector = max === r ? (g - b) / delta : max === g ? 2 + (b - r) / delta : 4 + (r - g) / delta
+    hue.value = (sector * 60 + 360) % 360
+  }
+  saturation = max ? delta / max : 0
+  brightness = max / 255
+  paintColor()
+}
+function chooseColor(event) {
+  const box = spectrum.getBoundingClientRect()
+  saturation = Math.min(1, Math.max(0, (event.clientX - box.left) / box.width))
+  brightness = 1 - Math.min(1, Math.max(0, (event.clientY - box.top) / box.height))
+  paintColor()
+}
+spectrum.addEventListener('pointerdown', event => {
+  spectrum.setPointerCapture(event.pointerId)
+  chooseColor(event)
+})
+spectrum.addEventListener('pointermove', event => {
+  if (spectrum.hasPointerCapture(event.pointerId)) chooseColor(event)
+})
+hue.addEventListener('input', paintColor)
+hex.addEventListener('input', readHex)
+hex.addEventListener('blur', paintColor)
+hex.addEventListener('keydown', event => {
+  if (event.key === 'Enter') picker.hidePopover()
+})
+readHex()
+for (const theme of themes) {
+  if (theme === custom && !picker.showPopover) continue
+  theme.hidden = false
   theme.addEventListener('click', () => {
     desktop.dataset.theme = theme.dataset.theme
     document.querySelector('#themes span').textContent = theme.title
-    for (const option of document.querySelectorAll('#themes button')) {
+    for (const option of themes) {
       option.setAttribute('aria-pressed', String(option === theme))
     }
   })

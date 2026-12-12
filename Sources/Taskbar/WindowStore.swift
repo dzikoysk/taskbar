@@ -52,6 +52,7 @@ final class WindowStore: ObservableObject {
     private var workspaceSubscriptions: Set<AnyCancellable> = []
     private var refreshTimer: Timer?
     private var scanning = false
+    private var readingPreview = false
     private var shouldRescan = false
     private var inventory = WindowInventory<WindowIdentity>()
     private var appNames: [pid_t: String] = [:]
@@ -257,26 +258,50 @@ final class WindowStore: ObservableObject {
 
     func hasWindow(_ id: UInt64) -> Bool { windows.contains { $0.id == id } }
 
+    var pendingPreviewIDs: Set<UInt64> { inventory.pendingPreviewIDs }
+
     func previewTarget(for id: UInt64) async -> ShelfWindow? {
-        guard let item = windows.first(where: { $0.id == id }), !item.isMinimized,
+        // Keep at most one preview read on the action queue, so switch and
+        // close requests don't wait for an entire batch of background reads.
+        while readingPreview && !Task.isCancelled { try? await Task.sleep(for: .milliseconds(3)) }
+        guard !Task.isCancelled, let item = windows.first(where: { $0.id == id }),
               let identity = inventory.identity(for: id) else { return nil }
+        readingPreview = true
+        defer { readingPreview = false }
         let target: ShelfWindow? = await withCheckedContinuation { continuation in
             actions.async {
                 let element = identity.element
-                let minimized: Bool? = Self.attribute(element, kAXMinimizedAttribute)
-                guard minimized != true, let frame = Self.windowFrame(element) else {
+                let keys = [kAXMinimizedAttribute, kAXTitleAttribute, kAXPositionAttribute, kAXSizeAttribute] as CFArray
+                var result: CFArray?
+                let status = AXUIElementCopyMultipleAttributeValues(element, keys, [], &result)
+                let minimized: Bool?
+                let title: String?
+                let bounds: CGRect?
+                if status == .success, let values = result as? [AnyObject], values.count == 4 {
+                    minimized = values[0] as? Bool
+                    title = values[1] as? String
+                    bounds = Self.frame(position: values[2], size: values[3])
+                } else if status == .notImplemented || status == .attributeUnsupported {
+                    minimized = Self.attribute(element, kAXMinimizedAttribute)
+                    title = Self.attribute(element, kAXTitleAttribute)
+                    bounds = Self.windowFrame(element)
+                } else {
                     continuation.resume(returning: nil)
                     return
                 }
-                let title: String? = Self.attribute(element, kAXTitleAttribute)
+                guard (minimized ?? item.isMinimized) == item.isMinimized,
+                      let frame = bounds ?? (item.isMinimized ? item.frame : nil) else {
+                    continuation.resume(returning: nil)
+                    return
+                }
                 continuation.resume(returning: ShelfWindow(
                     id: item.id, pid: item.pid, appName: item.appName,
                     title: title.flatMap { $0.isEmpty ? nil : $0 } ?? item.appName, frame: frame,
-                    displayID: item.displayID, isMinimized: false, isFocused: false
+                    displayID: item.displayID, isMinimized: item.isMinimized, isFocused: false
                 ))
             }
         }
-        guard inventory.identity(for: id) == identity, hasWindow(id) else { return nil }
+        guard !Task.isCancelled, inventory.identity(for: id) == identity, hasWindow(id) else { return nil }
         return target
     }
 
@@ -419,7 +444,9 @@ final class WindowStore: ObservableObject {
     }
 
     private func reconcile(_ result: ScanResult, names: [pid_t: String]) {
-        inventory.reconcile(result.windows, unreachable: result.unreachable, at: ProcessInfo.processInfo.systemUptime)
+        let visibleApps = names.keys.filter { isVisibleApp($0) }
+        inventory.reconcile(result.windows, unreachable: result.unreachable, at: ProcessInfo.processInfo.systemUptime,
+                            running: Set(visibleApps))
         appNames = names
         icons = icons.filter { names[$0.key] != nil }
         publishWindows()
@@ -465,11 +492,12 @@ final class WindowStore: ObservableObject {
         return AXUIElementSetAttributeValue(window, kAXSizeAttribute as CFString, value)
     }
 
+    private func isVisibleApp(_ pid: pid_t) -> Bool {
+        appIDs[pid].map { !hiddenAppIDs.contains($0) } ?? true
+    }
+
     private func publishWindows() {
-        let next = inventory.windows(names: appNames, displays: displays).filter { window in
-            guard let id = appIDs[window.pid] else { return true }
-            return !hiddenAppIDs.contains(id)
-        }
+        let next = inventory.windows(names: appNames, displays: displays).filter { isVisibleApp($0.pid) }
         let nextSlots = WindowSlots(windows: next, displays: displays)
         if slots != nextSlots { slots = nextSlots }
         if windows != next { windows = next }
@@ -518,6 +546,13 @@ final class WindowStore: ObservableObject {
         let positionValue: AXValue? = attribute(window, kAXPositionAttribute)
         let sizeValue: AXValue? = attribute(window, kAXSizeAttribute)
         guard let positionValue, let sizeValue else { return nil }
+        return frame(position: positionValue, size: sizeValue)
+    }
+
+    nonisolated private static func frame(position: AnyObject, size dimensions: AnyObject) -> CGRect? {
+        guard CFGetTypeID(position) == AXValueGetTypeID(), CFGetTypeID(dimensions) == AXValueGetTypeID() else { return nil }
+        let positionValue = position as! AXValue
+        let sizeValue = dimensions as! AXValue
         var origin = CGPoint.zero
         var size = CGSize.zero
         guard AXValueGetValue(positionValue, .cgPoint, &origin),

@@ -1,12 +1,20 @@
 # Security and privacy
 
-Taskbar runs as a macOS menu bar app outside the App Sandbox. It has no built-in telemetry, updater or remote control service. Build from a source tree you trust. Review the code and the signing identity before granting a locally built application access to other windows.
+Taskbar runs as a macOS menu bar app outside the App Sandbox. It has no built-in telemetry or remote control service. Review the source and signing identity before granting access to other windows.
+
+## Updates and trust
+
+The GitHub build is distributed without Apple Developer ID or notarization. Verify the source of the first download separately. A checksum downloaded from the same location can detect corruption but does not authenticate the publisher. If in doubt, build from reviewed source. The default source build omits Sparkle.
+
+In builds with updates, manual checks and optional daily checks contact GitHub Releases and its download hosts. GitHub receives normal request metadata such as your IP address and the app version. Taskbar supplies no GitHub token, window list, screenshots or usage readings. Background checks and automatic installation start off. Review them in **Settings > Updates**.
+
+The main app keeps its hardened runtime. A separate ad hoc signed helper runs Sparkle without the main app's entitlements. It uses standard input for a fixed set of update preferences and manual checks. Sparkle verifies the signed feed and verifies the archive before extraction with the public key in the installed app. Keep the two signing keys private. See [release procedures](RELEASING.md) for the trust model and recovery limits.
 
 ## macOS permissions
 
 - **Accessibility** allows Taskbar to read window titles, geometry and focus, inspect Dock badges and control windows. Window fitting can resize the active window. Show Desktop acts on eligible visible windows across displays. Exclusion is a display preference. Taskbar still discovers excluded apps and window fitting and Show Desktop can still affect them.
-- **Keyboard shortcuts** use passive local and global event monitors for a solo Command tap. Enabling window numbers replaces those monitors with a session event tap that checks key codes and modifiers. It consumes assigned Command-number sequences so the focused app does not also act on them. Taskbar does not read typed text, log keystrokes or replay events. To stop shortcut monitoring, turn off both **Open Applications with Command** and **Window numbers** in **Settings > Behavior**.
-- **Screen & System Audio Recording** allows Taskbar to prepare individual window thumbnails while windows are visible and refresh them on hover. The preview code captures still images without recording audio. It keeps an in-memory cache with limits of 48 images and 32 MiB. Turning thumbnails off clears the cache. A saved preview can show older content.
+- **Keyboard shortcuts** use passive local and global event monitors to detect a double tap of Command or Control. Enabling window numbers replaces those monitors with a session event tap that checks key codes and modifiers. It consumes assigned Command-number sequences so the focused app does not also act on them. Taskbar does not read typed text, log keystrokes or replay events. To stop shortcut monitoring, turn off both **Open Applications** and **Window numbers** in **Settings > Behavior**.
+- **Screen & System Audio Recording** allows Taskbar to prepare individual window thumbnails while windows are visible and refresh them on hover. Hovering over a minimized window without a saved image also requests a still image. Taskbar records no audio. The in-memory cache has limits of 48 images and 32 MiB. Taskbar keeps a missing window's identity for up to three seconds to reconnect its preview after a brief gap in the app's window list. Turning thumbnails off clears the cache. A saved preview can show older content.
 - **Automation** is used to send playback commands to a running Spotify process when you click its controls.
 
 Review permissions in **System Settings > Privacy & Security**. The build script neither grants these permissions nor changes Keychain trust.

@@ -5,44 +5,44 @@
 1. Confirm the project name and bundle identifier for distribution. Keep the identifier stable across updates.
 2. Select an open-source license, include its full text and confirm the copyright holder. Set up a private reporting channel and link it from SECURITY.md.
 3. Review the exact files to publish. Exclude local settings, usage data, signing material, build output and backups. Test a clean copy containing only the reviewed source.
-4. Run all three checks in the README on Apple Silicon. Verify the app launches with no permissions and the two usage indicators disabled.
+4. Run all four checks in the README on Apple Silicon. Verify the app launches with no permissions and the two usage indicators disabled.
 5. Update the version and build number in Resources/Info.plist for each release.
 
-## Build a distribution candidate
+## GitHub Releases without a paid Apple account
 
-The normal build is for local use. For distribution outside the Mac App Store, follow Apple's [notarization requirements](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution). Use a Developer ID Application certificate. The distribution build requires an explicit fingerprint, uses a secure timestamp and hardened runtime, and leaves the local app in place. The only configured [Apple Events entitlement](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.security.automation.apple-events) supports Spotify control.
+The GitHub build uses an ad hoc app signature and a separate Sparkle Ed25519 key. It has no Developer ID signature or Apple notarization. Test the first downloaded copy on another Mac with Gatekeeper enabled. Explain the [first-launch warning](https://support.apple.com/en-us/102445) to recipients. Never instruct people to disable Gatekeeper or install a signing certificate.
 
-```sh
-export TASKBAR_DISTRIBUTION_IDENTITY='<40-character Developer ID Application fingerprint>'
-bash Scripts/build-app.sh --distribution
-cd dist/distribution
-codesign --verify --strict --verbose=2 Taskbar.app
-codesign -dvv --xml --entitlements - Taskbar.app
-```
+The ordinary build stays offline. `--updates` additionally downloads [Sparkle 2.10.1](https://github.com/sparkle-project/Sparkle/releases/tag/2.10.1), checks its pinned SHA-256 digest and includes its license. Only the separate updater executable loads Sparkle. The main executable retains hardened runtime and library validation. The updater helper has an ad hoc signature and no Taskbar entitlements.
 
-Check the team, identity, identifier, timestamp, runtime flag and entitlements. Stop if anything differs from the intended release. Signing a candidate does not submit it to Apple.
+### Keep the keys safe
 
-## Notarize and verify
+- Reuse your local app signing certificate for development. The release script applies an ad hoc signature only to a separate copy. Installing a published update over a development build replaces the local signature. Users may need to approve Accessibility and Screen Recording again after an upgrade.
+- The owner keeps the Sparkle private key in the login Keychain under account `io.taskbar.app.updates`. Only its public key belongs in `Resources/Updates.plist`. Make a secure offline backup before the first release. Losing this key requires a new manual install for this distribution.
+- A fork needs its own bundle identifier, signing key, repository URLs and update account. The official Sparkle tool `bin/generate_keys --account <account>` creates the key. To unpack the verified tools, run `bash Scripts/sparkle.sh .build/sparkle-tools` once with a fresh destination. Never commit or upload a private key.
 
-Use a fresh release directory with no old ZIP files. Configure a Keychain profile for Apple's [notarization workflow](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow). The submit command uploads a copy to Apple.
+### Prepare a stable release
 
-```sh
-ditto -c -k --keepParent Taskbar.app submission.zip
-xcrun notarytool submit submission.zip --keychain-profile "Taskbar" --wait
-```
-
-Continue only after Apple returns **Accepted**. Investigate warnings and errors in the submission log. Staple the ticket to the app and create a fresh archive for users.
+1. Set a numeric version such as `0.1.0` and increment the integer `CFBundleVersion` in `Resources/Info.plist`. Use a single increasing build sequence across **all** stable and beta versions. Check it against both published feeds. Sparkle compares build numbers. A new marketing version alone is insufficient.
+2. Run the tests and quit any running copy before building. Run the following in a reviewed checkout.
 
 ```sh
-xcrun stapler staple Taskbar.app
-xcrun stapler validate Taskbar.app
-codesign --verify --strict --verbose=2 Taskbar.app
-spctl --assess --type execute --verbose=4 Taskbar.app
-ditto -c -k --keepParent Taskbar.app Taskbar-macOS-arm64.zip
-shasum -a 256 Taskbar-macOS-arm64.zip
+bash Scripts/build-app.sh --updates
+bash Scripts/release.sh stable
 ```
 
-Test the final downloaded archive on a clean Mac with Gatekeeper enabled. Publish only the verified final archive and checksum.
+Append a Markdown file path to the second command to embed release notes. The script snapshots the app, checks its signature and update settings, builds the ZIP, generates a signed appcast, and verifies both signatures. It writes the ZIP, SHA-256 checksum and `appcast.xml` to `dist/releases/<version>-<build>-stable/`. It never uploads anything. Avoid publishing partially generated outputs or reusing an existing tag.
+
+3. On GitHub, create a draft release tagged `v<version>` for the reviewed commit. Attach all three files **unchanged**. Check that the signed enclosure URL matches the ZIP asset name and tag. Publish it as the latest stable release when ready.
+4. Verify that `https://github.com/dzikoysk/taskbar/releases/latest/download/appcast.xml` and its ZIP can be fetched anonymously. Private GitHub assets require authentication. Until they are public, share the ZIP manually. The app carries no GitHub credentials.
+5. If offering Beta, replace the rolling beta release's `appcast.xml` with the same signed stable feed when stable supersedes beta. Its ZIP URL stays pinned to the stable tag.
+
+### Optional beta channel
+
+Run `bash Scripts/release.sh beta` with a higher build number. Upload the uniquely named ZIP and checksum first to a rolling GitHub prerelease tagged `beta`, then replace its `appcast.xml`. Keep old ZIPs available for pending downloads. The beta channel uses `releases/download/beta/appcast.xml` and accepts beta and stable entries. It only sees what you publish to that feed. All new installs default to Stable, even from a beta archive. Switching channels does not downgrade an installed version or cancel an update already staged for quit.
+
+### Test before sharing
+
+Use two builds and an isolated bundle identifier, account and feed. Verify a fresh install makes no update requests. Exercise manual checking, automatic notification, installation on quit and relaunch. Check that changing a signed ZIP or feed breaks verification and leaves the current app intact. Verify the upgraded app on a separate Mac, including settings and permissions. Never modify a ZIP, XML or release notes after signing.
 
 ## Desktop smoke test
 

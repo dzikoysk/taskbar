@@ -13,6 +13,11 @@ output="$root/dist"
 identity="${TASKBAR_SIGN_IDENTITY:-}"
 identity_file="$HOME/Library/Application Support/Taskbar/signing-identity.sha1"
 timestamp=--timestamp=none
+updates=false
+if [[ $# == 1 && "$1" == --updates ]]; then
+    updates=true
+    shift
+fi
 if [[ $# == 1 && "$1" == --distribution ]]; then
     identity="${TASKBAR_DISTRIBUTION_IDENTITY:-}"
     if [[ ! "$identity" =~ ^[[:xdigit:]]{40}$ ]]; then
@@ -22,7 +27,7 @@ if [[ $# == 1 && "$1" == --distribution ]]; then
     output="$root/dist/distribution"
     timestamp=--timestamp
 elif [[ $# != 0 ]]; then
-    printf '%s\n' 'Usage: bash Scripts/build-app.sh [--distribution]' >&2
+    printf '%s\n' 'Usage: bash Scripts/build-app.sh [--updates | --distribution]' >&2
     exit 2
 elif [[ -z "$identity" && -f "$identity_file" ]]; then
     identity="$(cat "$identity_file")"
@@ -77,9 +82,21 @@ iconutil --convert icns --output "$app/Contents/Resources/Taskbar.icns" "$stage/
 install -m 755 "$binary_dir/Taskbar" "$app/Contents/MacOS/Taskbar"
 install -m 644 "$root/Resources/Info.plist" "$app/Contents/Info.plist"
 [[ "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app/Contents/Info.plist")" == io.taskbar.app ]]
+if $updates; then
+    bash Scripts/sparkle.sh "$stage/sparkle"
+    mkdir "$app/Contents/Frameworks"
+    mv "$stage/sparkle/Sparkle.framework" "$app/Contents/Frameworks/"
+    cp "$stage/sparkle/LICENSE" "$app/Contents/Resources/Sparkle-LICENSE.txt"
+    /usr/libexec/PlistBuddy -c 'Merge Resources/Updates.plist' "$app/Contents/Info.plist"
+    helper="$app/Contents/MacOS/TaskbarUpdater"
+    swiftc -swift-version 6 -O -target arm64-apple-macosx26.0 -parse-as-library \
+        -F "$app/Contents/Frameworks" -Xlinker -rpath -Xlinker '@executable_path/../Frameworks' \
+        Sources/Taskbar/UpdateRequest.swift Scripts/Updater.swift -o "$helper"
+    codesign --force --sign - "$helper"
+fi
 codesign --force --sign "${identity:--}" --options runtime "$timestamp" \
     --entitlements "$root/Resources/Taskbar.entitlements" "$app"
-codesign --verify --strict "$app"
+codesign --verify --deep --strict "$app"
 if [[ "$timestamp" == --timestamp ]]; then
     signature="$(codesign -dvv "$app" 2>&1)"
     if ! grep -q '^Authority=Developer ID Application:' <<<"$signature" || ! grep -q '^Timestamp=' <<<"$signature"; then

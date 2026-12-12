@@ -15,24 +15,6 @@ enum ShelfPopup {
     }
 }
 
-struct BarBackdrop: View {
-    @AppStorage("taskbarTheme") private var theme = TaskbarTheme.slate
-    var body: some View { theme.background }
-}
-
-struct ShelfBackground: View {
-    @AppStorage("taskbarTheme") private var theme = TaskbarTheme.slate
-    let cornerRadius: CGFloat
-
-    var body: some View {
-        RoundedRectangle(cornerRadius: cornerRadius)
-            .fill(theme.background.opacity(0.97))
-            .overlay {
-                RoundedRectangle(cornerRadius: cornerRadius).strokeBorder(.white.opacity(0.14))
-            }
-    }
-}
-
 struct ShelfView: View {
     static let height: CGFloat = 32
     static let resizeBorder: CGFloat = 4
@@ -50,6 +32,7 @@ struct ShelfView: View {
     @ObservedObject var usage: UsageIndicators
     @ObservedObject var shortcuts: TaskbarShortcuts
     var options = BarOptions()
+    @Environment(\.shelfPalette) private var palette
     let displayID: CGDirectDisplayID
     let openSettings: () -> Void
     private var isPrimary: Bool { displayID == store.primaryDisplayID }
@@ -65,7 +48,7 @@ struct ShelfView: View {
                 Button { show(.drawer) } label: {
                     Image(systemName: "square.grid.2x2.fill")
                         .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(options.theme.accent)
+                        .foregroundStyle(palette.symbol)
                         .frame(width: 36, height: Self.buttonHeight)
                 }
                 .buttonStyle(ShelfButtonStyle())
@@ -84,7 +67,7 @@ struct ShelfView: View {
                     dismissPopup()
                     toggleDesktop()
                 } label: {
-                    Rectangle().fill(.white.opacity(0.2))
+                    Rectangle().fill(palette.foreground.opacity(0.2))
                         .frame(width: 1, height: 22)
                         .frame(width: 12, height: Self.buttonHeight)
                 }
@@ -97,8 +80,6 @@ struct ShelfView: View {
         .padding(.leading, 8)
         .frame(height: Self.buttonHeight)
         .frame(height: Self.height - Self.resizeBorder, alignment: .top)
-        .foregroundStyle(.white)
-        .background(options.theme.background)
         .contextMenu {
             if isPrimary {
                 ForEach(catalog.quickAccessApps) { app in
@@ -106,7 +87,7 @@ struct ShelfView: View {
                         dismissPopup()
                         catalog.launch(app) {}
                     } label: {
-                        Label { Text(app.name) } icon: { Image(nsImage: app.icon) }
+                        Label { Text(app.name) } icon: { Image(nsImage: app.menuIcon) }
                     }
                 }
                 if !catalog.quickAccessApps.isEmpty { Divider() }
@@ -114,7 +95,6 @@ struct ShelfView: View {
             }
             Button("Taskbar Settings…", action: openSettings)
         }
-        .environment(\.colorScheme, .dark)
     }
 
     @ViewBuilder private var windowArea: some View {
@@ -142,7 +122,7 @@ struct ShelfView: View {
         } else if isPrimary {
             Button("Window access unavailable", action: store.openAccessibilitySettings)
                 .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(options.theme.accent)
+                .foregroundStyle(palette.symbol)
                 .buttonStyle(ShelfButtonStyle())
                 .help("Open Accessibility settings. If Taskbar is already enabled, remove the old entry and add this build.")
         }
@@ -153,13 +133,13 @@ struct ShelfView: View {
         let size: CGFloat = compact ? 13 : 17
         return Text(String(number))
             .font(.system(size: compact ? 10 : 11, weight: .semibold, design: .monospaced))
-            .foregroundStyle(selected ? options.theme.background : options.theme.accent)
+            .foregroundStyle(selected ? palette.background : palette.symbol)
             .padding(.horizontal, compact ? 2 : 4)
             .frame(minWidth: size, minHeight: size)
             .background {
                 RoundedRectangle(cornerRadius: 4)
-                    .fill(options.theme.background)
-                    .overlay { RoundedRectangle(cornerRadius: 4).fill(options.theme.accent.opacity(selected ? 1 : 0.15)) }
+                    .fill(palette.background)
+                    .overlay { RoundedRectangle(cornerRadius: 4).fill(palette.symbol.opacity(selected ? 1 : 0.15)) }
             }
             .fixedSize()
     }
@@ -167,7 +147,7 @@ struct ShelfView: View {
     private func windowButton(_ window: ShelfWindow, width: CGFloat, index: Int, count: Int) -> some View {
         let isDragging = drag?.id == window.id
         let slot = !shortcuts.unavailable && options.slotMode != .off ? store.slots.number(for: window.id) : nil
-        let badge = options.slotMode.showsNumbers(commandHeld: shortcuts.commandHeld) ? slot : nil
+        let badge = options.slotMode.showsNumbers(commandHeld: shortcuts.numbersRevealed) ? slot : nil
         let compact = badge != nil && width < 58
         let showsTitle = width >= (badge == nil ? 58 : 86)
         return Button {
@@ -261,7 +241,7 @@ struct ShelfView: View {
                 } label: {
                     Label(error, systemImage: "exclamationmark.circle")
                         .font(.system(size: 11))
-                        .foregroundStyle(.yellow)
+                        .foregroundStyle(palette.warning)
                         .lineLimit(1)
                         .frame(maxWidth: 200)
                         .padding(.horizontal, 6)
@@ -329,7 +309,7 @@ struct ShelfView: View {
                             if badged {
                                 Circle().fill(.red)
                                     .frame(width: 7, height: 7)
-                                    .padding(1).background(.black, in: Circle())
+                                    .padding(1).background(palette.background, in: Circle())
                                     .offset(x: 2, y: -2)
                             }
                         }
@@ -376,14 +356,14 @@ struct ShelfButtonStyle: ButtonStyle {
         let configuration: Configuration
         let selected: Bool
         @State private var hovered = false
-        @AppStorage("taskbarTheme") private var theme = TaskbarTheme.slate
+        @Environment(\.shelfPalette) private var palette
 
         var body: some View {
             configuration.label
                 .background {
                     RoundedRectangle(cornerRadius: 8)
-                        .fill(selected ? theme.accent.opacity(configuration.isPressed ? 0.30 : 0.20)
-                                       : .white.opacity(configuration.isPressed ? 0.17 : hovered ? 0.09 : 0))
+                        .fill(selected ? palette.highlight.opacity(configuration.isPressed ? 0.30 : 0.20)
+                                       : palette.foreground.opacity(configuration.isPressed ? 0.17 : hovered ? 0.09 : 0))
                 }
                 .contentShape(.rect)
                 .onHover { hovered = $0 }

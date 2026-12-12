@@ -38,16 +38,26 @@ struct WindowInventory<Identifier: WindowIdentifier> {
 
     private var nextID: UInt64 = 0
     private var entries: [Identifier: Entry] = [:]
+    // Keep only the identity for brief gaps in AX lists. Missing windows must not
+    // be actionable or occupy a slot while waiting for the next scan.
+    private var missing: [Identifier: (id: UInt64, until: TimeInterval)] = [:]
     private var order: [Identifier] = []
 
+    var pendingPreviewIDs: Set<UInt64> { Set(missing.values.map(\.id)) }
+
     mutating func reconcile(
-        _ windows: [WindowSnapshot<Identifier>], unreachable: Set<pid_t>, at time: TimeInterval
+        _ windows: [WindowSnapshot<Identifier>], unreachable: Set<pid_t>, at time: TimeInterval,
+        running: Set<pid_t> = []
     ) {
+        missing = missing.filter { running.contains($0.key.pid) && $0.value.until > time }
         var next: [Identifier: Entry] = [:]
         for window in windows where next[window.identity] == nil {
             var entry: Entry
             if let existing = entries[window.identity] {
                 entry = existing
+            } else if let previous = missing.removeValue(forKey: window.identity) {
+                entry = Entry(id: previous.id, identity: window.identity)
+                order.append(window.identity)
             } else {
                 nextID += 1
                 entry = Entry(id: nextID, identity: window.identity)
@@ -70,12 +80,17 @@ struct WindowInventory<Identifier: WindowIdentifier> {
             entry.isFocused = false
             next[identity] = entry
         }
+        for (identity, entry) in entries where next[identity] == nil && running.contains(identity.pid) {
+            let expiry = (entry.unavailableSince ?? time) + 3
+            if expiry > time { missing[identity] = (entry.id, expiry) }
+        }
         entries = next
         order.removeAll { entries[$0] == nil }
     }
 
     mutating func clear() {
         entries.removeAll()
+        missing.removeAll()
         order.removeAll()
     }
 

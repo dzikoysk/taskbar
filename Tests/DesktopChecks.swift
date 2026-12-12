@@ -35,6 +35,8 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
 
     private func run() async throws {
         try checkLauncherTap()
+        try await checkNumberReveal()
+        try checkPalette()
         let displayIDs = NSScreen.screens.compactMap(Self.displayID)
         try require(!displayIDs.isEmpty, "AppKit sees no displays.")
         controller.update()
@@ -55,7 +57,8 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
             try require(bar.frame == expected.divided(atDistance: 4, from: .maxYEdge).remainder,
                         "Shelf controls intercept the app's resize border or miss the bottom edge.")
             try require(!bar.canBecomeKey, "The shelf can steal keyboard focus on display \(display).")
-            try require(bar.isOpaque && background.isOpaque, "The shelf should cover the full reserved area.")
+            let solid = !UserDefaults.standard.bool(forKey: ShelfAppearance.glassKey)
+            try require(bar.isOpaque == solid && background.isOpaque == solid, "Wrong initial background mode.")
 
             for kind in [ShelfPopup.drawer, .calendar, .sound] {
                 controller.showPopup(kind, on: display)
@@ -75,6 +78,18 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
             }
         }
 
+        let defaultsBeforeGlass = UserDefaults.standard.object(forKey: ShelfAppearance.glassKey)
+        defer { UserDefaults.standard.set(defaultsBeforeGlass, forKey: ShelfAppearance.glassKey) }
+        for glass in [true, false] {
+            UserDefaults.standard.set(glass, forKey: ShelfAppearance.glassKey)
+            try await Task.sleep(for: .milliseconds(90))
+            for bar in bars {
+                guard let back = bar.parent else { throw Failure("Lost the backdrop after changing glass.") }
+                try require(bar.isOpaque == !glass && back.isOpaque == !glass, "Glass did not update both panels.")
+                try require(back.ignoresMouseEvents && !bar.ignoresMouseEvents && bar.frame.height == 28 &&
+                            back.frame.height == 32, "Glass changed the pointer area.")
+            }
+        }
         for _ in 0..<40 where catalog.isLoading {
             try await Task.sleep(for: .milliseconds(50))
         }
@@ -82,16 +97,35 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
         guard let app = catalog.apps.first(where: { !catalog.pinnedIDs.contains($0.id) }) else {
             throw Failure("The drawer did not list an unpinned app.")
         }
+        let fullSize = app.icon.size
+        try require(app.menuIcon.size == NSSize(width: 16, height: 16) && app.icon.size == fullSize,
+                    "Quick Access should use a small copy of the app icon.")
         // Keep the user's shortcuts and defaults out of this check.
         let suite = "io.taskbar.desktop-check.\(UUID().uuidString)"
         guard let defaults = UserDefaults(suiteName: suite) else { throw Failure("Couldn’t use isolated test preferences.") }
         defer { defaults.removePersistentDomain(forName: suite) }
+        try checkUpdatePreferences(defaults)
         try require(ShortcutPreferences(defaults: defaults).mode == .off, "Window numbers should require opt-in.")
+        try require(ShortcutPreferences(defaults: defaults).launcher == .command, "Unexpected launcher default.")
+        try require(ShortcutPreferences(defaults: defaults).delay == 180, "Unexpected hint delay.")
+        defaults.set(110.0, forKey: ShortcutPreferences.delayKey)
+        try require(ShortcutPreferences(defaults: defaults).delay == 110, "Ignored custom hint delay.")
+        defaults.set(0.0, forKey: ShortcutPreferences.delayKey)
+        try require(ShortcutPreferences(defaults: defaults).delay == 180, "Invalid delay disabled tap protection.")
         defaults.set(false, forKey: "commandLauncher")
+        try require(ShortcutPreferences(defaults: defaults).launcher == .off, "Reset a disabled launcher.")
+        defaults.set("unknown", forKey: LauncherShortcut.key)
+        try require(ShortcutPreferences(defaults: defaults).launcher == .off, "Unknown launcher enabled monitoring.")
         for mode in SlotMode.allCases {
             defaults.set(mode.rawValue, forKey: SlotMode.key)
-            let preferences = ShortcutPreferences(defaults: defaults)
-            try require(preferences.mode == mode && !preferences.launcher, "Shortcut preferences should persist independently.")
+            for shortcut in LauncherShortcut.allCases {
+                defaults.set(shortcut.rawValue, forKey: LauncherShortcut.key)
+                let preferences = ShortcutPreferences(defaults: defaults)
+                try require(preferences.mode == mode && preferences.launcher == shortcut,
+                            "Shortcut preferences should persist independently.")
+                try require(preferences.sharesCommand == (mode == .command && shortcut == .command),
+                            "Hint delay should only apply when sharing Command.")
+            }
         }
         defaults.set("unknown", forKey: SlotMode.key)
         try require(ShortcutPreferences(defaults: defaults).mode == .off, "Unknown shortcut mode enabled interception.")
@@ -194,17 +228,82 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
         print("Drawer: verified focus, search, Down, Up, Return, refiltering, empty results and Escape.")
     }
 
+    private func checkPalette() throws {
+        for rgb in [0x000000, 0xFFFFFF, 0x01AAAF, 0xF86A21] {
+            try require(ShelfPalette.rgb(ShelfPalette.color(rgb)) == rgb, "Color lost precision.")
+        }
+        let light = ShelfPalette(backgroundRGB: 0xFAFAFA, accentRGB: 0xFFFFFF)
+        try require(light.scheme == .light && light.symbol == .black, "Unreadable light custom palette.")
+        let dark = ShelfPalette(backgroundRGB: 0x151515, accentRGB: 0x121212)
+        try require(dark.scheme == .dark && dark.symbol == .white, "Unreadable dark custom palette.")
+        let matching = ShelfPalette(backgroundRGB: 0, accentRGB: 0)
+        try require(ShelfPalette.rgb(matching.highlight) != 0, "Matching colors hid the selected window.")
+        try require(TaskbarTheme.custom.palette(custom: light) == light &&
+                    TaskbarTheme.slate.palette(custom: light) == .slate, "Custom palette replaced a preset.")
+    }
+
+    private func checkUpdatePreferences(_ defaults: UserDefaults) throws {
+        let fresh = UpdateRequest(defaults: defaults)
+        try require(fresh.mode == .manual && fresh.channel == .stable && !fresh.checkNow,
+                    "A fresh install must wait for update consent.")
+        defaults.set("unknown", forKey: "updateMode")
+        defaults.set("unknown", forKey: "updateChannel")
+        try require(UpdateRequest(defaults: defaults) == fresh, "Unknown update preferences did not fail closed.")
+        for mode in [UpdateRequest.Mode.manual, .notify, .install] {
+            defaults.set(mode.rawValue, forKey: "updateMode")
+            defaults.set("beta", forKey: "updateChannel")
+            var request = UpdateRequest(defaults: defaults)
+            try require(request.mode == mode && request.channel == .beta, "Lost update preferences.")
+            request.checkNow = true
+            let data = try JSONEncoder().encode(request)
+            let command = try JSONDecoder().decode(UpdateRequest.self, from: data)
+            try require(command == request && !UpdateRequest(defaults: defaults).checkNow,
+                        "A manual check must be a one-time request.")
+        }
+    }
+
+    private func checkNumberReveal() async throws {
+        let shortcuts = TaskbarShortcuts(store: store, open: {}, focus: { _ in })
+        for _ in 0..<2 {
+            shortcuts.updateNumbers(held: true, waitForTap: true)
+            try await Task.sleep(for: .milliseconds(50))
+            try require(!shortcuts.numbersRevealed, "A launcher tap flashed the numbers.")
+            shortcuts.updateNumbers(held: false, waitForTap: true)
+        }
+        let wait = Duration.milliseconds(ShortcutPreferences.defaultDelay + 100)
+        try await Task.sleep(for: wait)
+        try require(!shortcuts.numbersRevealed, "Numbers appeared after the double tap.")
+        shortcuts.updateNumbers(held: true, waitForTap: true)
+        try await Task.sleep(for: wait)
+        try require(shortcuts.numbersRevealed, "Holding Command did not show numbers.")
+        shortcuts.updateNumbers(held: false, waitForTap: true)
+        try require(!shortcuts.numbersRevealed, "Releasing Command left numbers visible.")
+        shortcuts.updateNumbers(held: true, waitForTap: true)
+        shortcuts.updateNumbers(held: true, waitForTap: false)
+        try require(shortcuts.numbersRevealed, "Entering a digit did not reveal the selection immediately.")
+        shortcuts.stop()
+        shortcuts.updateNumbers(held: true, waitForTap: true)
+        shortcuts.stop()
+        try await Task.sleep(for: wait)
+        try require(!shortcuts.numbersRevealed, "A cancelled hint appeared after stopping shortcuts.")
+        print("Number hints: verified fast taps, hold, release, immediate digit feedback and cancellation.")
+    }
+
     private func checkLauncherTap() throws {
-        var tap = CommandTap()
+        var tap = LauncherTap(.command)
         try require(!tap.receive(keyCode: kVK_RightCommand, flags: .command, at: 1), "Right Command triggered before release.")
-        try require(tap.receive(keyCode: kVK_RightCommand, flags: [], at: 1.1), "A Right Command tap did not trigger.")
+        try require(!tap.receive(keyCode: kVK_RightCommand, flags: [], at: 1.1), "Single Command opened Applications.")
+        _ = tap.receive(keyCode: kVK_RightCommand, flags: .command, at: 1.25)
+        try require(tap.receive(keyCode: kVK_RightCommand, flags: [], at: 1.35), "Right double tap failed.")
         _ = tap.receive(keyCode: kVK_RightCommand, flags: .command, at: 2)
         tap.cancel()
         try require(!tap.receive(keyCode: kVK_RightCommand, flags: [], at: 2.1), "A canceled keyboard shortcut triggered the launcher.")
         _ = tap.receive(keyCode: kVK_RightCommand, flags: .command, at: 3)
         try require(!tap.receive(keyCode: kVK_RightCommand, flags: [], at: 3.8), "Holding Right Command triggered the launcher.")
         _ = tap.receive(keyCode: kVK_Command, flags: .command, at: 4)
-        try require(tap.receive(keyCode: kVK_Command, flags: [], at: 4.5), "A Left Command tap did not trigger.")
+        try require(!tap.receive(keyCode: kVK_Command, flags: [], at: 4.08), "Single left Command fired.")
+        _ = tap.receive(keyCode: kVK_Command, flags: .command, at: 4.25)
+        try require(tap.receive(keyCode: kVK_Command, flags: [], at: 4.35), "Left double tap failed.")
         _ = tap.receive(keyCode: kVK_RightCommand, flags: [.command, .shift], at: 5)
         try require(!tap.receive(keyCode: kVK_RightCommand, flags: .shift, at: 5.1), "A modifier chord triggered the launcher.")
         _ = tap.receive(keyCode: kVK_RightCommand, flags: .command, at: 6)
@@ -218,7 +317,37 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
         _ = tap.receive(keyCode: kVK_RightCommand, flags: .command, at: 8.1)
         _ = tap.receive(keyCode: kVK_RightCommand, flags: .command, at: 8.2)
         try require(!tap.receive(keyCode: kVK_Command, flags: [], at: 8.25), "Releasing the second Command key first triggered the launcher.")
-        print("Launcher tap: 9 checks passed.")
+        func single(_ time: Double, key: Int = kVK_Command) -> Bool {
+            _ = tap.receive(keyCode: key, flags: .command, at: time)
+            return tap.receive(keyCode: key, flags: [], at: time + 0.06)
+        }
+        try require(!single(9) && !single(9.8), "Spaced taps opened Applications.")
+        try require(!single(10, key: kVK_RightCommand), "Alternating keys counted as a double tap.")
+        tap.cancel()
+        try require(!single(10.2, key: kVK_RightCommand), "A cancelled tap remained pending.")
+        _ = tap.receive(keyCode: kVK_RightCommand, flags: .command, at: 10.35)
+        tap.cancel()
+        try require(!tap.receive(keyCode: kVK_RightCommand, flags: [], at: 10.40) &&
+                    !single(10.52, key: kVK_RightCommand), "A shortcut counted as a tap.")
+        tap = LauncherTap(.control)
+        try require(!single(11) && !single(11.15), "Command fired with Control selected.")
+        func control(_ time: Double, key: Int = kVK_Control) -> Bool {
+            _ = tap.receive(keyCode: key, flags: .control, at: time)
+            return tap.receive(keyCode: key, flags: [], at: time + 0.06)
+        }
+        try require(!control(12) && control(12.15), "Left Control double tap failed.")
+        try require(!control(13, key: kVK_RightControl) && control(13.15, key: kVK_RightControl),
+                    "Right Control double tap failed.")
+        try require(!control(14) && !single(14.1) && !control(14.2), "Command failed to interrupt Control.")
+        _ = tap.receive(keyCode: kVK_Control, flags: [.control, .command], at: 14.3)
+        try require(!tap.receive(keyCode: kVK_Control, flags: .command, at: 14.35), "A chord opened Applications.")
+        _ = tap.receive(keyCode: kVK_Control, flags: .control, at: 14.4)
+        tap.cancel()
+        try require(!tap.receive(keyCode: kVK_Control, flags: [], at: 14.45, mouseDown: true) &&
+                    !control(14.55) && control(14.7), "Control-click disrupted the next double tap.")
+        tap = LauncherTap(.off)
+        try require(!control(15) && !control(15.1) && !single(16) && !single(16.1), "Disabled shortcut fired.")
+        print("Launcher: verified Command, Control, Off, hold, timeout, overlapping keys and cancelled shortcuts.")
     }
 
     private func require(_ condition: Bool, _ message: String) throws {

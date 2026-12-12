@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 
 struct DrawerView: View {
+    @Environment(\.shelfPalette) private var palette
     @ObservedObject var catalog: AppCatalog
     let launch: (ShelfApp) -> Void
     @State private var query = ""
@@ -58,7 +59,7 @@ struct DrawerView: View {
                     }
                 }
             if let error = catalog.launchError {
-                Text(error).font(.caption).foregroundStyle(.yellow)
+                Text(error).font(.caption).foregroundStyle(palette.warning)
             }
             if results.isEmpty {
                 if catalog.isLoading {
@@ -89,10 +90,7 @@ struct DrawerView: View {
     }
 
     private func row(_ app: ShelfApp, selected: Bool) -> some View {
-        let iconOnly = catalog.modes[app.id] == .icon
-        let trayPin = iconOnly || catalog.pinnedIDs.contains(app.id)
-        let quickPin = catalog.quickAccessIDs.contains(app.id)
-        return HStack(spacing: 5) {
+        HStack(spacing: 5) {
             Button {
                 launch(app)
             } label: {
@@ -106,26 +104,55 @@ struct DrawerView: View {
             }
             .buttonStyle(ShelfButtonStyle(selected: selected))
             .accessibilityAddTraits(selected ? .isSelected : [])
-            pinButton(symbol: "pin", selected: trayPin, app: app, location: "Tray") { catalog.togglePin(app) }
-                .disabled(iconOnly)
-            pinButton(symbol: "star", selected: quickPin, app: app, location: "Quick Access") { catalog.toggleQuickAccess(app) }
+            AppPinButtons(catalog: catalog, app: app)
         }
         .contextMenu { AppModeMenu(catalog: catalog, app: app) }
     }
 
-    private func pinButton(symbol: String, selected: Bool, app: ShelfApp, location: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: selected ? "\(symbol).fill" : symbol)
-                .foregroundStyle(selected ? .teal : .secondary)
-                .frame(width: 25, height: 30)
+}
+
+// Each button observes the catalog even if the app stays in the same section
+// of the lazy list when its other shortcut changes.
+struct AppPinButtons: View {
+    @ObservedObject var catalog: AppCatalog
+    let app: ShelfApp
+
+    var body: some View {
+        let mode = catalog.modes[app.id] ?? .windows
+        let tray = mode == .icon || catalog.pinnedIDs.contains(app.id)
+        let quick = catalog.quickAccessIDs.contains(app.id)
+        HStack(spacing: 4) {
+            button("pin", selected: tray, location: "Tray", locked: mode == .icon) {
+                catalog.togglePin(app)
+            }
+            button("star", selected: quick, location: "Quick Access") {
+                catalog.toggleQuickAccess(app)
+            }
         }
-        .buttonStyle(ShelfButtonStyle())
-        .accessibilityLabel(selected ? "Unpin \(app.name) from \(location)" : "Pin \(app.name) to \(location)")
-        .help(selected ? "Unpin from \(location)" : "Pin to \(location)")
+        .disabled(mode == .excluded)
+    }
+
+    private func button(_ symbol: String, selected: Bool, location: String, locked: Bool = false,
+                        action: @escaping () -> Void) -> some View {
+        let label = locked ? "\(app.name) is always an icon" :
+            (selected ? "Unpin \(app.name) from \(location)" : "Pin \(app.name) to \(location)")
+        return Button(action: action) {
+            Image(systemName: selected ? "\(symbol).fill" : symbol)
+                .foregroundStyle(selected ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
+                .frame(width: 26, height: 26)
+                .background(.tint.opacity(selected ? 0.20 : 0), in: .rect(cornerRadius: 7))
+                .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .disabled(locked)
+        .accessibilityLabel(label)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .help(label)
     }
 }
 
 struct CalendarPopup: View {
+    @Environment(\.shelfPalette) private var palette
     @State private var day = Date()
     @State private var month = Date()
     @Environment(\.calendar) private var calendar
@@ -209,7 +236,7 @@ struct CalendarPopup: View {
                 .frame(maxWidth: .infinity, minHeight: 27)
                 .overlay {
                     if today {
-                        RoundedRectangle(cornerRadius: 8).strokeBorder(.teal.opacity(0.7))
+                        RoundedRectangle(cornerRadius: 8).strokeBorder(palette.symbol.opacity(0.7))
                     }
                 }
         }

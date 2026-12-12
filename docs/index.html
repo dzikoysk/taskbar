@@ -3,8 +3,29 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="Taskbar gives every macOS window a separate button. Try numbered window shortcuts, previews and themes in your browser.">
-  <title>Taskbar for macOS</title>
+  <title>Taskbar for macOS | A Windows-style Dock alternative</title>
+  <meta name="description" content="Try a classic Windows-style taskbar on Mac. Get separate buttons for each window, hover previews, numbered shortcuts and a compact panel on every display.">
+  <link rel="canonical" href="./">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="Taskbar for macOS">
+  <meta property="og:description" content="A compact Mac Dock alternative with one button per window. Try the interactive demo.">
+  <meta property="og:image" content="preview.png">
+  <meta property="og:image:alt" content="Two Finder windows with separate buttons on the macOS taskbar">
+  <meta name="twitter:card" content="summary_large_image">
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "SoftwareApplication",
+    "name": "Taskbar",
+    "url": "./",
+    "operatingSystem": "macOS 26 or later",
+    "processorRequirements": "Apple Silicon",
+    "applicationCategory": "UtilitiesApplication",
+    "description": "A native Mac taskbar with separate window buttons, a keyboard launcher and a panel on each display.",
+    "screenshot": "preview.png",
+    "featureList": ["Ungrouped window buttons", "Window previews", "Numbered keyboard shortcuts", "Multi-monitor taskbars"]
+  }
+  </script>
   <link rel="icon" href="taskbar.svg" type="image/svg+xml">
   <link rel="stylesheet" href="style.css">
   <script defer src="demo.js"></script>
@@ -22,7 +43,7 @@
   <main id="main">
     <section class="intro">
       <h1>A classic taskbar for <em>macOS.</em></h1>
-      <p>Give every window its own button. Switch directly between two documents, folders or projects in the same app.</p>
+      <p>A Mac Dock alternative that gives every window its own button. Switch directly between documents, folders and projects in the same app.</p>
       <div class="actions">
         <a class="cta" href="guide.html#install">Get started <span aria-hidden="true">→</span></a>
         <a class="secondary" href="#features">Explore features</a>
@@ -82,6 +103,12 @@
           <button type="button" data-theme="graphite" title="Graphite" aria-label="Graphite" aria-pressed="false"></button>
           <button type="button" data-theme="midnight" title="Midnight" aria-label="Midnight" aria-pressed="false"></button>
           <button type="button" data-theme="forest" title="Forest" aria-label="Forest" aria-pressed="false"></button>
+          <button type="button" data-theme="custom" title="Custom" aria-label="Custom" popovertarget="color-picker" aria-pressed="false" hidden></button>
+          <span id="color-picker" popover role="group" aria-label="Custom taskbar color">
+            <span id="spectrum" aria-hidden="true"></span>
+            <input id="hue" type="range" min="0" max="360" step="any" aria-label="Hue">
+            <label>Hex <input id="hex" value="#334572" aria-label="Hex color" maxlength="7" spellcheck="false" autocomplete="off"></label>
+          </span>
         </span>
       </figcaption>
       <noscript>Enable JavaScript to try the demo. The full guide works without it.</noscript>
@@ -107,10 +134,27 @@
       </article>
       <article>
         <div class="diagram keys" aria-hidden="true"><kbd>⌘</kbd><i></i></div>
-        <h2>Tap Command to search</h2>
-        <p>Tap either Command key and start typing. Use the arrow keys to select an app and press Return to launch it.</p>
+        <h2>Search your apps</h2>
+        <p>Double-tap Command and start typing. Choose a result with the arrow keys and press Return. Prefer Control? Switch keys in Settings.</p>
         <a href="guide.html#launcher">Launcher shortcuts →</a>
       </article>
+    </section>
+    <section class="questions" aria-labelledby="questions-title">
+      <h2 id="questions-title">Switching to Taskbar</h2>
+      <div>
+        <details>
+          <summary>Can I keep the macOS Dock?</summary>
+          <p>Yes. Taskbar sits above a visible Dock at the bottom of the screen. If you prefer a single bar, you can <a href="guide.html#dock">set the Dock to hide automatically</a>.</p>
+        </details>
+        <details>
+          <summary>Can I ungroup windows like on the classic Windows taskbar?</summary>
+          <p>Windows are ungrouped by default. Open two Finder windows and each gets a labeled button. Drag them apart, hover to preview either folder or click its button to <a href="guide.html#windows">switch windows</a>.</p>
+        </details>
+        <details>
+          <summary>Is there a Mac equivalent of Dash to Panel on Linux?</summary>
+          <p>If you use the <a href="https://extensions.gnome.org/extension/1160/dash-to-panel/">Dash to Panel</a> extension for GNOME, you can set up a similar layout on macOS. Put the launcher, open windows, favorite apps and clock on one bar. <a href="guide.html#displays">Other displays</a> show only their own windows.</p>
+        </details>
+      </div>
     </section>
     <section class="outro">
       <h2>Build Taskbar on your Mac.</h2>

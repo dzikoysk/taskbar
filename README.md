@@ -1,63 +1,60 @@
-# Taskbar
+<div align="center">
+  <img src="docs/taskbar.svg" width="80" height="80" alt="">
+  <h1>Taskbar for macOS</h1>
+  <p>A classic taskbar for Mac. One labeled button per window, even when they belong to the same app.</p>
+  <p>
+    <a href="https://github.com/dzikoysk/taskbar/releases"><strong>GitHub Releases</strong></a> ·
+    <a href="#installation">Installation</a> ·
+    <a href="#shortcuts">Shortcuts</a> ·
+    <a href="#build-from-source">Build from source</a> ·
+    <a href="SECURITY.md">Privacy</a>
+  </p>
+  <p><strong>Apple Silicon</strong> · macOS 26 or later</p>
+</div>
 
-A native taskbar for Apple Silicon Macs running macOS 26 or later. Each window gets its own button, including windows from the same app. The buttons shrink as more windows open. The active window has a highlighted background.
+![Taskbar showing separate buttons for Projects, Downloads, Terminal and Notes](docs/preview.png)
 
-![Interactive demo showing the compact Taskbar with separate Projects and Downloads windows](docs/preview.png)
+Open two Finder windows and switch straight to the folder you want. Drag a button to reorder it, hover to preview the window, or give each window a keyboard shortcut that follows its position.
 
-The [interactive demo](docs/index.html) and [user guide](docs/guide.html) are static pages. Open `docs/index.html` in a browser to try the demo locally.
+## Installation
 
-## Build and run
+1. Open [GitHub Releases](https://github.com/dzikoysk/taskbar/releases) and download the latest stable `Taskbar-…-macOS-arm64.zip` asset. If there are no releases yet, [build from source](#build-from-source).
+2. Unzip the download, move **Taskbar.app** to **Applications** and open it.
+3. Right-click an empty part of the bar and choose **Taskbar Settings > Access**. Enable **Accessibility** to list and control windows. **Screen Recording** is optional for thumbnail previews.
 
-Install Apple's command line tools with Swift 6.2 or newer. Taskbar uses system frameworks and has no third-party package dependencies.
+> [!IMPORTANT]
+> Taskbar is distributed without Apple Developer ID or notarization. macOS may block the first launch. Only if you trust the download and have verified its source, follow [Apple's instructions for opening an unidentified app](https://support.apple.com/en-us/102445). Stop if macOS reports malware or a damaged app.
 
-```sh
-bash Scripts/build-app.sh
-open dist/Taskbar.app
-```
+**Where are the controls?** Use the window icon in the macOS menu bar to open Applications, Settings, check for updates or quit. Taskbar leaves your Dock settings alone. For a single bar, enable automatic Dock hiding in System Settings.
 
-Open **Window access unavailable** on the bar to enable Accessibility. Open **Taskbar Settings > Access** to review permissions. Screen Recording is optional and enables thumbnail previews. You can still use the app launcher and pinned shortcuts without window access.
+## Shortcuts
 
-Right-click the taskbar background or use the window icon in the macOS menu bar to open **Taskbar Settings**. The menu bar also has **Quit Taskbar**.
-
-## Use the bar
-
-| Action | Result |
+| Action | What happens |
 | --- | --- |
-| Click a window | Switch to it, minimize the active window or restore a dimmed one. |
-| Drag a button | Change its position for this session. Move Left and Move Right also work in the context menu. |
+| Double-tap **⌘** | Search apps, then use **↑**, **↓** and **Return**. Choose Control or Off in Behavior. |
+| Hold **⌘**, type **3**, release **⌘** | Focus the third window. Enable window numbers in Behavior first. |
+| Click a window button | Switch to it, minimize the active window or restore a dimmed one. |
+| Hover over a button | Move onto the preview to keep it open. The X closes that window. Spotify previews include playback controls. |
 | Right-click a window | Close it, quit its app or change how the app appears. |
-| Hover over a window | Move onto the preview to keep it open. The X closes that window. Spotify previews include playback controls. |
-| Tap either Command key alone | Search applications. Use Up, Down and Return to launch a result. Escape closes the drawer. |
-| Hold Command, type a window number and release Command | Bring that window forward, including minimized windows. Enable window numbers in Behavior first. |
-| Right-click the main bar background | Open Quick Access. Finder, Activity Monitor and System Settings are included by default. |
-| Click the right edge | Minimize eligible visible windows. Click again to restore the windows Taskbar minimized. |
+| Right-click empty space | Open Quick Access with Finder, Activity Monitor and System Settings. |
+| Click the right edge | Show the desktop. Click again to restore the windows Taskbar minimized. |
 
-The launcher lists pinned and Quick Access apps first, then other apps alphabetically. The pin adds a tray shortcut and the star adds a Quick Access entry. Red dots reflect macOS Dock badges. An unread message inside an app may have no Dock badge.
+## Make it yours
 
-## Settings
+- **Window numbers** follow the current order, starting on the main display. Drag to renumber. For window 12, hold ⌘ while typing both digits. Assigned numbers override app shortcuts, including browser tab selection. Choose Always, While holding ⌘ or Off. When the launcher also uses ⌘, the hint delay defaults to 180 ms. You can type immediately.
+- **Pins** go on the right. Star an app for Quick Access. Both groups appear first in search. Red dots reflect the app's macOS Dock badge.
+- **App rules** let you show individual windows, keep an app as one icon, or exclude it from the bar and search. Restore excluded apps in Settings > Applications.
+- **Displays** each show their own windows. The clock, launcher and pinned apps follow the main display. A window spanning displays goes to the display with the most overlap.
+- **Appearance** includes four presets, custom colors and optional Glass. Reduce Transparency keeps the bar solid.
 
-- **Appearance** controls the color theme and the main bar's launcher, pinned shortcuts, sound, clock and Show Desktop button.
-- **Applications** lets you search installed apps, manage pins and filter to customized apps. You can also change the display mode from a window, tray icon or launcher result.
-- **Behavior** controls the Command launcher, window numbers, automatic window fitting, thumbnails and optional usage indicators.
-- **Access** explains which features use each macOS permission.
+## Updates
 
-| App mode | What appears |
-| --- | --- |
-| Show windows | One button per window and any shortcuts you pinned. |
-| Always as icon | One shortcut on the main bar, even when the app is closed or ordinary pins are hidden. |
-| Exclude from taskbar | No buttons, previews, shortcuts or launcher results. Use Settings to restore the app and its previous pins. |
+Release builds use [Sparkle](https://sparkle-project.org/). Choose **Check for Updates** in the menu bar, or opt into daily checks in **Settings > Updates**. Automatic installation is a separate choice. Both start off. Stable is the default channel.
 
-### Window numbers
+Sparkle checks the signed release feed and verifies the download before unpacking it. macOS may ask for Accessibility and Screen Recording again after an upgrade. Updates need public GitHub release assets. A private repository requires manual sharing. The regular source build stays under your control and links to Releases instead.
 
-Choose **Settings > Behavior > Window numbers**. **While holding ⌘** reveals the numbers when you press Command. **Always** keeps them visible. **Off** is the default and leaves Command-number shortcuts with the active app.
-
-Numbers follow the buttons from left to right, starting on the main display. Drag a button to change its number. Pins and icon-only apps do not count. For window 12, hold Command, type 1 then 2, and release Command. Assigned numbers take precedence over app shortcuts, including browser tab selection.
-
-### Multiple displays
-
-Each display shows its own windows. The launcher, pins, usage and system controls follow the main display selected in **System Settings > Displays**. A window spanning displays goes to the display with the most overlap. A minimized window stays on its last display while connected. With only the laptop screen available, it takes over the full bar.
-
-## Usage indicators
+<details>
+<summary>Optional Codex and Claude usage indicators</summary>
 
 Both integrations start off. Turn them on separately in **Behavior**. Hover over the percentage for details. A dash means no current reading is available.
 
@@ -77,11 +74,34 @@ For [Claude Code's status line](https://code.claude.com/docs/en/statusline), mer
 
 The command runs independently of the tray switch. Remove it from Claude Code settings if you stop using the integration or move the app.
 
-## Limits
+</details>
 
-Taskbar relies on the windows each app exposes through Accessibility. Spaces, full-screen apps, protected content and windows with ambiguous identities can limit switching and previews. A window minimized before Taskbar captured it may have only an icon and title until restored.
+<details>
+<summary>Window and preview limitations</summary>
+
+Taskbar relies on the windows each app exposes through Accessibility. Spaces, full-screen apps, protected content and windows with ambiguous identities can limit switching and previews.
+
+Minimized windows use the last thumbnail saved in memory. If no thumbnail is available, hovering asks macOS for an image without bringing the window forward. If macOS cannot provide one, use **Restore window to refresh preview**. Quitting Taskbar or turning thumbnails off clears saved images.
 
 The bar sits above a visible Dock. macOS controls the usable desktop area. Taskbar can shorten a focused window that fills the desktop if its app allows resizing. A bottom-right Quick Note hot corner can overlap Show Desktop. You can change it under **System Settings > Desktop & Dock > Hot Corners**.
+
+</details>
+
+## Build from source
+
+Install the Apple Command Line Tools with Swift 6.2 or newer. The default build uses only system frameworks.
+
+```sh
+git clone https://github.com/dzikoysk/taskbar.git
+cd taskbar
+bash Scripts/build-app.sh
+open dist/Taskbar.app
+```
+
+For a build with the updater, use `bash Scripts/build-app.sh --updates`. This downloads and verifies Sparkle. An installed update can replace local modifications. See the [release guide](RELEASING.md) to prepare your own builds.
+
+<details>
+<summary>Signing, development checks and the website</summary>
 
 ## Rebuilding and checks
 
@@ -93,6 +113,7 @@ If access stops working, confirm the path of your running copy. In **Privacy & S
 bash Scripts/check.sh
 bash Scripts/check.sh --desktop
 bash Scripts/check-package.sh
+bash Scripts/check-package.sh --updates
 ```
 
 The first command builds and tests routing, window identity, layout, preview matching and usage parsing. The desktop variant adds temporary panels and exercises settings, shortcuts and the launcher on a logged-in Mac. The package check builds in an isolated directory using ad hoc signing and tests recovery from errors.
@@ -101,4 +122,8 @@ See [Security and privacy](SECURITY.md) and [Release checks](RELEASING.md) befor
 
 ## Website
 
+Open `docs/index.html` in your browser for the interactive demo and `docs/guide.html` for the user guide.
+
 The site runs directly from `docs/`. To publish it with [GitHub Pages](https://docs.github.com/en/pages/getting-started-with-github-pages/configuring-a-publishing-source-for-your-github-pages-site), choose **Settings → Pages → Deploy from a branch**, select **main** and **/docs**, then save. No build command or custom domain is required.
+
+</details>

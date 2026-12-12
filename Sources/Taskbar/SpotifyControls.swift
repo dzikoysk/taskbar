@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 
 struct SpotifyControls: View {
+    @Environment(\.shelfPalette) private var palette
     let pid: pid_t
     @State private var sending = false
     @State private var error: String?
@@ -21,7 +22,7 @@ struct SpotifyControls: View {
             }
             .disabled(sending)
             if let error {
-                Text(error).font(.caption2).foregroundStyle(.yellow).lineLimit(1)
+                Text(error).font(.caption2).foregroundStyle(palette.warning).lineLimit(1)
             }
         }
         .frame(maxWidth: .infinity)

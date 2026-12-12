@@ -2,7 +2,7 @@ import CoreGraphics
 
 @main
 enum DisplayLayoutChecks {
-    static func main() {
+    static func main() async {
         if CommandLine.arguments.dropFirst() == ["app-server", "--listen", "stdio://"] {
             UsageChecks.respondToClient()
             return
@@ -30,6 +30,7 @@ enum DisplayLayoutChecks {
         checkWindowFit()
         checkTaskStrip()
         WindowInventoryChecks.run()
+        await PreviewCacheChecks.run()
         WindowSlotChecks.run()
         UsageChecks.run()
     }
