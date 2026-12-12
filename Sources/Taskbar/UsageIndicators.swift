@@ -1,0 +1,78 @@
+import Combine
+import Foundation
+
+struct UsageOptions: Equatable {
+    static let codexKey = "showCodex"
+    static let claudeKey = "showClaude"
+    let codex = UserDefaults.standard.bool(forKey: Self.codexKey)
+    let claude = UserDefaults.standard.bool(forKey: Self.claudeKey)
+}
+
+@MainActor
+final class UsageIndicators: ObservableObject {
+    @Published private(set) var codex: UsageReading?
+    @Published private(set) var claude: UsageReading?
+    private var timer: AnyCancellable?
+    private var preferences: AnyCancellable?
+    private var codexRefresh: Task<Void, Never>?
+    private var claudeRefresh: Task<Void, Never>?
+    private var lastCodexRead: Date?
+
+    func start() {
+        preferences = NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification, object: UserDefaults.standard)
+            .receive(on: RunLoop.main)
+            .map { _ in UsageOptions() }
+            .prepend(UsageOptions())
+            .removeDuplicates()
+            .sink { [weak self] options in self?.update(options) }
+        timer = Timer.publish(every: 10, on: .main, in: .common).autoconnect().sink { [weak self] _ in
+            self?.update(UsageOptions())
+        }
+    }
+
+    func stop() {
+        timer = nil
+        preferences = nil
+        codexRefresh?.cancel()
+        claudeRefresh?.cancel()
+        codexRefresh = nil
+        claudeRefresh = nil
+        lastCodexRead = nil
+    }
+
+    private func update(_ options: UsageOptions) {
+        if !options.claude {
+            claudeRefresh?.cancel()
+            claudeRefresh = nil
+            if claude != nil { claude = nil }
+        } else if claudeRefresh == nil {
+            claudeRefresh = Task { [weak self] in
+                let result = await Task.detached(priority: .utility) { UsageOptions().claude ? ClaudeUsage.read() : nil }.value
+                guard !Task.isCancelled, let self else { return }
+                self.claudeRefresh = nil
+                if UsageOptions().claude, self.claude != result { self.claude = result }
+            }
+        }
+
+        guard options.codex else {
+            codexRefresh?.cancel()
+            codexRefresh = nil
+            if codex != nil { codex = nil }
+            lastCodexRead = nil
+            return
+        }
+        if codex?.isCurrent == false { codex = nil }
+        let now = Date()
+        guard codexRefresh == nil, lastCodexRead.map({ now.timeIntervalSince($0) >= 120 }) ?? true else { return }
+        lastCodexRead = now
+        codexRefresh = Task { [weak self] in
+            let worker = Task.detached(priority: .utility) { CodexUsage.read() }
+            let result = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
+            guard !Task.isCancelled, let self else { return }
+            self.codexRefresh = nil
+            if UsageOptions().codex {
+                self.codex = result?.isCurrent == true ? result : nil
+            }
+        }
+    }
+}

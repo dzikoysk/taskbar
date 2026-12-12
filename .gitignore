@@ -1,0 +1,16 @@
+.build/
+dist/
+.DS_Store
+.swiftpm/
+xcuserdata/
+*.p12
+*.p8
+*.cer
+*.pem
+*.key
+*.keychain*
+*.provisionprofile
+signing-identity.sha1
+ClaudeUsage.json
+.env
+.env.*

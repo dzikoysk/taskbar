@@ -1,0 +1,337 @@
+import AppKit
+import Combine
+import SwiftUI
+
+#if !arch(arm64)
+#error("Taskbar requires Apple Silicon.")
+#endif
+
+#if !TASKBAR_DESKTOP_CHECK
+@main
+#endif
+@MainActor
+enum TaskbarApp {
+    static func main() {
+        if CommandLine.arguments.dropFirst() == ["--claude-statusline"] {
+            umask(0o077)
+            ClaudeUsage.recordStatus()
+            return
+        }
+        let application = NSApplication.shared
+        let delegate = AppDelegate()
+        application.delegate = delegate
+        application.setActivationPolicy(.accessory)
+        withExtendedLifetime(delegate) { application.run() }
+    }
+}
+
+@MainActor
+private final class AppDelegate: NSObject, NSApplicationDelegate {
+    private let store = WindowStore()
+    private let catalog = AppCatalog()
+    private lazy var panels = ScreenPanels(store: store, catalog: catalog)
+    private lazy var launcherShortcut = LauncherShortcut { [weak self] in self?.panels.toggleLauncher() }
+    private var screenSubscription: AnyCancellable?
+    private var shortcutSubscription: AnyCancellable?
+    private var statusItem: NSStatusItem?
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        store.start()
+        catalog.startBadgeUpdates()
+        panels.update()
+        panels.usage.start()
+        screenSubscription = NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.panels.update() }
+
+        let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        statusItem.button?.image = NSImage(systemSymbolName: "macwindow", accessibilityDescription: "Taskbar")
+        let menu = NSMenu()
+        let launcher = NSMenuItem(title: "Applications…", action: #selector(openLauncher), keyEquivalent: "")
+        launcher.target = self
+        let commandEnabled = NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification, object: UserDefaults.standard)
+            .receive(on: RunLoop.main)
+            .map { _ in BarOptions.commandEnabled }
+            .prepend(BarOptions.commandEnabled)
+            .removeDuplicates()
+        shortcutSubscription = store.$isTrusted.removeDuplicates().combineLatest(commandEnabled).sink { [weak self, weak launcher] trusted, enabled in
+            guard let self else { return }
+            if trusted && enabled {
+                launcher?.toolTip = self.launcherShortcut.start() ? LauncherShortcut.title : "Command shortcut unavailable"
+            } else {
+                self.launcherShortcut.stop()
+                launcher?.toolTip = enabled ? "Enable Window Access to tap Command" : nil
+            }
+        }
+        menu.addItem(launcher)
+        let settings = NSMenuItem(title: "Settings…", action: #selector(openSettings), keyEquivalent: ",")
+        settings.target = self
+        menu.addItem(settings)
+        let access = NSMenuItem(title: "Window Access…", action: #selector(openWindowAccess), keyEquivalent: "")
+        access.target = self
+        menu.addItem(access)
+        menu.addItem(.separator())
+        let quit = NSMenuItem(title: "Quit Taskbar", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        quit.target = NSApp
+        menu.addItem(quit)
+        statusItem.menu = menu
+        self.statusItem = statusItem
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        shortcutSubscription = nil
+        launcherShortcut.stop()
+        screenSubscription = nil
+        store.stop()
+        catalog.stopBadgeUpdates()
+        panels.usage.stop()
+        panels.close()
+    }
+
+    @objc private func openWindowAccess() {
+        store.openAccessibilitySettings()
+    }
+
+    @objc private func openLauncher() { panels.toggleLauncher() }
+    @objc private func openSettings() { panels.showSettings() }
+}
+
+@MainActor
+final class ScreenPanels: NSObject, NSWindowDelegate {
+    private static let screenNumber = NSDeviceDescriptionKey("NSScreenNumber")
+    private let store: WindowStore
+    private let catalog: AppCatalog
+    private let previews: WindowPreviews
+    let usage = UsageIndicators()
+    private var panels: [CGDirectDisplayID: ShelfPanel] = [:]
+    private var modeSubscription: AnyCancellable?
+    private var settingsWindow: NSWindow?
+    private var openPopup: (id: UUID, kind: ShelfPopup, display: CGDirectDisplayID, panel: NSPanel)?
+
+    init(store: WindowStore, catalog: AppCatalog) {
+        self.store = store
+        self.catalog = catalog
+        previews = WindowPreviews(store: store)
+        super.init()
+        modeSubscription = catalog.$modes.sink { [weak self] modes in
+            self?.previews.dismiss()
+            self?.store.setHiddenApps(Set(modes.keys))
+        }
+    }
+
+    func update() {
+        closePopup()
+        previews.dismiss()
+        let primary = CGMainDisplayID()
+        let connected = NSScreen.screens.compactMap { screen -> (CGDirectDisplayID, NSScreen)? in
+            guard let number = screen.deviceDescription[Self.screenNumber] as? NSNumber else { return nil }
+            return (number.uint32Value, screen)
+        }
+        let connectedIDs = Set(connected.map { $0.0 })
+        for id in Set(panels.keys).subtracting(connectedIDs) {
+            panels.removeValue(forKey: id)?.orderOut(nil)
+        }
+
+        for (id, screen) in connected {
+            let frame = screen.visibleFrame.divided(atDistance: ShelfView.height, from: .minYEdge).slice
+            if let existing = panels[id] {
+                existing.layout(in: frame)
+            } else {
+                let panel = ShelfPanel(contentRect: frame)
+                let view = ShelfView(
+                    store: store,
+                    catalog: catalog,
+                    usage: usage,
+                    displayID: id,
+                    openSettings: { [weak self] in self?.showSettings() },
+                    show: { [weak self] kind in self?.showPopup(kind, on: id) },
+                    dismissPopup: { [weak self] in
+                        self?.closePopup()
+                        self?.previews.dismiss()
+                    },
+                    hoverWindow: { [weak self, weak panel] window, hovered in
+                        guard let self, let panel else { return }
+                        if hovered && self.openPopup == nil {
+                            self.previews.show(window, icon: self.store.icon(for: window.pid), above: panel, store: self.store)
+                        } else {
+                            self.previews.leave(window.id)
+                        }
+                    },
+                    toggleWindow: { [weak self] window in
+                        guard let self else { return }
+                        self.store.toggle(window) { [weak self] window in
+                            guard let self else { return }
+                            await self.previews.prepareToMinimize(window, store: self.store)
+                        }
+                    },
+                    toggleDesktop: { [weak self] in
+                        guard let self else { return }
+                        self.store.toggleDesktop { [weak self] in
+                            guard let self else { return }
+                            await self.previews.prepareToShowDesktop(self.store)
+                        }
+                    }
+                )
+                panel.controls.contentView = NSHostingView(rootView: view)
+                panels[id] = panel
+                panel.orderFrontRegardless()
+                panel.addChildWindow(panel.controls, ordered: .above)
+            }
+        }
+        store.setDisplays(connected.map { id, screen in
+            let bounds = CGDisplayBounds(id)
+            let usable = screen.visibleFrame
+            let usableBounds = CGRect(
+                x: bounds.minX + usable.minX - screen.frame.minX,
+                y: bounds.minY + screen.frame.maxY - usable.maxY,
+                width: usable.width,
+                height: usable.height
+            )
+            return ShelfDisplay(id: id, bounds: bounds, usableBounds: usableBounds, isPrimary: id == primary)
+        }, shelfHeight: ShelfView.height)
+    }
+
+    func close() {
+        closePopup()
+        settingsWindow?.close()
+        settingsWindow = nil
+        previews.dismiss()
+        panels.values.forEach { $0.orderOut(nil) }
+        panels.removeAll()
+    }
+
+    func showPopup(_ kind: ShelfPopup, on id: CGDirectDisplayID) {
+        guard id == store.primaryDisplayID else { return }
+        previews.dismiss()
+        let wasOpen = openPopup?.kind == kind && openPopup?.display == id
+        closePopup()
+        guard !wasOpen, let shelf = panels[id], let screen = shelf.screen else { return }
+
+        let content: AnyView
+        let popupID = UUID()
+        let dismiss: () -> Void = { [weak self] in
+            guard let self, self.openPopup?.id == popupID else { return }
+            self.closePopup()
+        }
+        switch kind {
+        case .drawer:
+            catalog.reload()
+            content = AnyView(DrawerView(catalog: catalog) { [catalog] app in
+                catalog.launch(app, onSuccess: dismiss)
+            })
+        case .calendar:
+            content = AnyView(CalendarPopup(dismiss: dismiss))
+        case .sound:
+            content = AnyView(SoundPopup(dismiss: dismiss))
+        }
+
+        let usable = screen.visibleFrame
+        let size = CGSize(width: min(kind.size.width, usable.width), height: min(kind.size.height, usable.height))
+        let x = kind == .drawer ? shelf.frame.minX : shelf.frame.maxX - size.width
+        let y = min(shelf.frame.maxY + 8, usable.maxY - size.height)
+        let frame = CGRect(x: max(usable.minX, x), y: max(usable.minY, y), width: size.width, height: size.height)
+        let panel = ShelfPopupPanel(contentRect: frame, dismiss: dismiss)
+        let view = content.padding(14)
+            .frame(width: size.width, height: size.height, alignment: .topLeading)
+            .foregroundStyle(.white)
+            .background { ShelfBackground(cornerRadius: 16) }
+            .environment(\.colorScheme, .dark)
+        panel.contentView = NSHostingView(rootView: view)
+        panel.delegate = self
+        openPopup = (popupID, kind, id, panel)
+        panel.makeKeyAndOrderFront(nil)
+    }
+
+    func toggleLauncher() {
+        showPopup(.drawer, on: store.primaryDisplayID)
+    }
+
+    func showSettings() {
+        closePopup()
+        previews.dismiss()
+        catalog.reload()
+        if settingsWindow == nil {
+            let settings = TaskbarSettings(catalog: catalog, store: store)
+            let window = NSWindow(contentViewController: NSHostingController(rootView: settings))
+            window.styleMask = [.titled, .closable, .miniaturizable]
+            window.title = "Taskbar Settings"
+            window.isReleasedWhenClosed = false
+            window.center()
+            settingsWindow = window
+        }
+        NSApp.activate()
+        settingsWindow?.deminiaturize(nil)
+        settingsWindow?.makeKeyAndOrderFront(nil)
+    }
+
+    private func closePopup() {
+        let panel = openPopup?.panel
+        openPopup = nil
+        panel?.delegate = nil
+        panel?.orderOut(nil)
+    }
+
+    func windowDidResignKey(_ notification: Notification) {
+        guard let window = notification.object as? NSWindow, window === openPopup?.panel else { return }
+        closePopup()
+    }
+}
+
+@MainActor
+private final class ShelfPanel: NSPanel {
+    let controls: NSPanel
+
+    init(contentRect frame: CGRect) {
+        let style: NSWindow.StyleMask = [.borderless, .nonactivatingPanel]
+        controls = NSPanel(contentRect: Self.controlFrame(in: frame), styleMask: style, backing: .buffered, defer: false)
+        super.init(contentRect: frame, styleMask: style, backing: .buffered, defer: false)
+        for panel in [self, controls] {
+            panel.backgroundColor = NSColor(TaskbarTheme.slate.background)
+            panel.isOpaque = true
+            panel.isFloatingPanel = true
+            panel.hidesOnDeactivate = false
+            panel.isMovable = false
+            panel.level = .floating
+            panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenNone]
+        }
+        ignoresMouseEvents = true
+        contentView = NSHostingView(rootView: BarBackdrop())
+        hasShadow = true
+        setAccessibilityElement(false)
+        controls.hasShadow = false
+        controls.acceptsMouseMovedEvents = true
+        controls.setAccessibilityLabel("Taskbar")
+    }
+
+    func layout(in frame: CGRect) {
+        setFrame(frame, display: true)
+        controls.setFrame(Self.controlFrame(in: frame), display: true)
+    }
+
+    private static func controlFrame(in frame: CGRect) -> CGRect {
+        // macOS extends a window's resize target four points below its visible edge.
+        frame.divided(atDistance: ShelfView.resizeBorder, from: .maxYEdge).remainder
+    }
+}
+
+@MainActor
+private final class ShelfPopupPanel: NSPanel {
+    private let dismiss: () -> Void
+
+    init(contentRect: CGRect, dismiss: @escaping () -> Void) {
+        self.dismiss = dismiss
+        super.init(contentRect: contentRect, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        backgroundColor = .clear
+        isOpaque = false
+        hasShadow = true
+        isFloatingPanel = true
+        hidesOnDeactivate = false
+        level = .popUpMenu
+        collectionBehavior = [.moveToActiveSpace, .ignoresCycle, .fullScreenNone]
+    }
+
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { false }
+
+    override func cancelOperation(_ sender: Any?) { dismiss() }
+}

@@ -1,0 +1,205 @@
+import AppKit
+import ApplicationServices
+import Combine
+
+enum AppDisplayMode: String, CaseIterable {
+    case windows = "Show windows"
+    case icon = "Always as icon"
+    case excluded = "Exclude from taskbar"
+}
+
+struct ShelfApp: Identifiable, Sendable {
+    let id: String
+    let name: String
+    let url: URL
+
+    init(url: URL) {
+        self.url = url.standardizedFileURL
+        id = Bundle(url: self.url)?.bundleIdentifier ?? self.url.path
+        let displayName = FileManager.default.displayName(atPath: self.url.path)
+        name = displayName.hasSuffix(".app") ? String(displayName.dropLast(4)) : displayName
+    }
+
+    var icon: NSImage { NSWorkspace.shared.icon(forFile: url.path) }
+}
+
+@MainActor
+final class AppCatalog: ObservableObject {
+    @Published private(set) var apps: [ShelfApp] = []
+    @Published private(set) var pinnedIDs: [String]
+    @Published private(set) var quickAccessIDs: [String]
+    @Published private(set) var modes: [String: AppDisplayMode]
+    @Published private(set) var isLoading = false
+    @Published private(set) var launchError: String?
+    @Published private(set) var dockBadges: Set<String> = []
+
+    private let defaults: UserDefaults
+    private let pinKey = "pinnedApplicationIDs"
+    private let quickAccessKey = "quickAccessApplicationIDs"
+    private let modesKey = "applicationDisplayModes"
+    private var launches: AnyCancellable?
+    private var badgeTimer: AnyCancellable?
+    private var readingBadges = false
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        pinnedIDs = defaults.stringArray(forKey: pinKey) ?? ["com.apple.finder", "com.apple.systempreferences"]
+        quickAccessIDs = defaults.stringArray(forKey: quickAccessKey) ??
+            ["com.apple.ActivityMonitor", "com.apple.systempreferences", "com.apple.finder"]
+        let saved = defaults.dictionary(forKey: modesKey) as? [String: String] ?? [:]
+        modes = saved.compactMapValues(AppDisplayMode.init(rawValue:)).filter { $0.value != .windows }
+        apps = Set(pinnedIDs + quickAccessIDs + Array(saved.keys)).compactMap(Self.resolve)
+        launches = NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didLaunchApplicationNotification)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] notification in
+                guard let self, let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+                      let url = app.bundleURL else { return }
+                self.updateShortcut(for: ShelfApp(url: url))
+            }
+    }
+
+    var customizedIDs: Set<String> {
+        Set(pinnedIDs + quickAccessIDs).union(modes.keys)
+    }
+
+    private func updateShortcut(for app: ShelfApp) {
+        guard customizedIDs.contains(app.id) else { return }
+        if let index = apps.firstIndex(where: { $0.id == app.id }) {
+            if apps[index].url != app.url { apps[index] = app }
+        } else {
+            apps.append(app)
+        }
+    }
+
+    var pinnedApps: [ShelfApp] {
+        let pins = pinnedIDs.compactMap { id in apps.first { $0.id == id && modes[id] != .excluded } }
+        return pins + apps.filter { modes[$0.id] == .icon && !pinnedIDs.contains($0.id) }
+            .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+
+    var quickAccessApps: [ShelfApp] {
+        quickAccessIDs.compactMap { id in apps.first { $0.id == id && modes[id] != .excluded } }
+    }
+
+    func setMode(_ mode: AppDisplayMode, for app: ShelfApp) {
+        if !apps.contains(where: { $0.id == app.id }) { apps.append(app) }
+        modes[app.id] = mode == .windows ? nil : mode
+        defaults.set(modes.mapValues(\.rawValue), forKey: modesKey)
+        refreshBadges()
+    }
+
+    private static func resolve(_ id: String) -> ShelfApp? {
+        if id.hasPrefix("/"), FileManager.default.fileExists(atPath: id) {
+            return ShelfApp(url: URL(fileURLWithPath: id))
+        }
+        return NSWorkspace.shared.urlForApplication(withBundleIdentifier: id).map(ShelfApp.init)
+    }
+
+    func startBadgeUpdates() {
+        refreshBadges()
+        badgeTimer = Timer.publish(every: 2, on: .main, in: .common).autoconnect().sink { [weak self] _ in
+            self?.refreshBadges()
+        }
+    }
+
+    func stopBadgeUpdates() { badgeTimer = nil }
+
+    private func refreshBadges() {
+        guard !readingBadges else { return }
+        let pins = pinnedApps
+        guard !pins.isEmpty, AXIsProcessTrusted(),
+              let dock = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock").first else {
+            if !dockBadges.isEmpty { dockBadges = [] }
+            return
+        }
+        let pid = dock.processIdentifier
+        let previous = dockBadges
+        readingBadges = true
+        Task { [weak self] in
+            let read = await Task.detached(priority: .utility) { DockBadges.read(from: pid, for: pins, previous: previous) }.value
+            guard let self else { return }
+            self.readingBadges = false
+            let next = (read ?? self.dockBadges).intersection(self.pinnedApps.map(\.id))
+            if self.dockBadges != next { self.dockBadges = next }
+        }
+    }
+
+    func reload() {
+        guard !isLoading else { return }
+        isLoading = true
+        let running = NSWorkspace.shared.runningApplications
+            .filter { $0.activationPolicy == .regular }
+            .compactMap(\.bundleURL)
+        Task {
+            let scanned = await Task.detached(priority: .utility) { Self.scan(running: running) }.value
+            var unique: [String: ShelfApp] = [:]
+            let customized = customizedIDs
+            let saved = apps.filter { customized.contains($0.id) }
+            for app in scanned + saved where unique[app.id] == nil {
+                unique[app.id] = app
+            }
+            apps = unique.values.sorted {
+                let comparison = $0.name.localizedStandardCompare($1.name)
+                return comparison == .orderedSame ? $0.id < $1.id : comparison == .orderedAscending
+            }
+            isLoading = false
+        }
+    }
+
+    func togglePin(_ app: ShelfApp) {
+        if let index = pinnedIDs.firstIndex(of: app.id) {
+            pinnedIDs.remove(at: index)
+        } else {
+            if !apps.contains(where: { $0.id == app.id }) { apps.append(app) }
+            pinnedIDs.append(app.id)
+        }
+        defaults.set(pinnedIDs, forKey: pinKey)
+    }
+
+    func toggleQuickAccess(_ app: ShelfApp) {
+        if let index = quickAccessIDs.firstIndex(of: app.id) {
+            quickAccessIDs.remove(at: index)
+        } else {
+            if !apps.contains(where: { $0.id == app.id }) { apps.append(app) }
+            quickAccessIDs.append(app.id)
+        }
+        defaults.set(quickAccessIDs, forKey: quickAccessKey)
+    }
+
+    func dismissLaunchError() { launchError = nil }
+
+    func launch(_ app: ShelfApp, onSuccess: @escaping () -> Void) {
+        launchError = nil
+        Task {
+            do {
+                _ = try await NSWorkspace.shared.openApplication(at: app.url, configuration: .init())
+                onSuccess()
+            } catch {
+                if modes[app.id] != .excluded { launchError = "Couldn’t launch the application." }
+            }
+        }
+    }
+
+    nonisolated private static func scan(running: [URL]) -> [ShelfApp] {
+        let manager = FileManager.default
+        let roots = [
+            URL(fileURLWithPath: "/Applications", isDirectory: true),
+            manager.homeDirectoryForCurrentUser.appendingPathComponent("Applications", isDirectory: true),
+            URL(fileURLWithPath: "/System/Applications", isDirectory: true)
+        ]
+        let catalog = roots.flatMap { root -> [URL] in
+            guard let entries = manager.enumerator(
+                at: root, includingPropertiesForKeys: [.isDirectoryKey, .isPackageKey],
+                options: [.skipsHiddenFiles, .skipsPackageDescendants]
+            ) else { return [] }
+            var applications: [URL] = []
+            for case let url as URL in entries where url.pathExtension.lowercased() == "app" {
+                if Bundle(url: url) != nil { applications.append(url) }
+            }
+            return applications
+        }
+        return (running + catalog)
+            .filter { $0.standardizedFileURL != Bundle.main.bundleURL.standardizedFileURL }
+            .map(ShelfApp.init)
+    }
+}

@@ -1,0 +1,121 @@
+import CoreGraphics
+import Foundation
+
+protocol WindowIdentifier: Hashable {
+    var pid: pid_t { get }
+}
+
+struct WindowSnapshot<Identifier: WindowIdentifier> {
+    let identity: Identifier
+    let title: String?
+    let frame: CGRect?
+    let isMinimized: Bool
+    let isFocused: Bool
+}
+
+struct ShelfWindow: Equatable, Identifiable {
+    let id: UInt64
+    let pid: pid_t
+    let appName: String
+    let title: String
+    let frame: CGRect?
+    let displayID: CGDirectDisplayID?
+    let isMinimized: Bool
+    let isFocused: Bool
+}
+
+struct WindowInventory<Identifier: WindowIdentifier> {
+    private struct Entry {
+        let id: UInt64
+        var identity: Identifier
+        var title: String?
+        var lastFrame: CGRect?
+        var lastDisplayID: CGDirectDisplayID?
+        var isMinimized = false
+        var isFocused = false
+        var unavailableSince: TimeInterval?
+    }
+
+    private var nextID: UInt64 = 0
+    private var entries: [Identifier: Entry] = [:]
+    private var order: [Identifier] = []
+
+    mutating func reconcile(
+        _ windows: [WindowSnapshot<Identifier>], unreachable: Set<pid_t>, at time: TimeInterval
+    ) {
+        var next: [Identifier: Entry] = [:]
+        for window in windows where next[window.identity] == nil {
+            var entry: Entry
+            if let existing = entries[window.identity] {
+                entry = existing
+            } else {
+                nextID += 1
+                entry = Entry(id: nextID, identity: window.identity)
+                order.append(window.identity)
+            }
+            entry.identity = window.identity
+            if let title = window.title { entry.title = title }
+            if let frame = window.frame, !window.isMinimized || entry.lastFrame == nil {
+                entry.lastFrame = frame
+            }
+            entry.isMinimized = window.isMinimized
+            entry.isFocused = window.isFocused && !window.isMinimized
+            entry.unavailableSince = nil
+            next[window.identity] = entry
+        }
+        for (identity, var entry) in entries where next[identity] == nil && unreachable.contains(identity.pid) {
+            let since = entry.unavailableSince ?? time
+            guard time - since < 3 else { continue }
+            entry.unavailableSince = since
+            entry.isFocused = false
+            next[identity] = entry
+        }
+        entries = next
+        order.removeAll { entries[$0] == nil }
+    }
+
+    mutating func clear() {
+        entries.removeAll()
+        order.removeAll()
+    }
+
+    mutating func move(_ source: UInt64, relativeTo target: UInt64, after: Bool) {
+        guard source != target, let from = order.firstIndex(where: { entries[$0]?.id == source }),
+              let to = order.firstIndex(where: { entries[$0]?.id == target }) else { return }
+        let identity = order.remove(at: from)
+        let targetIndex = from < to ? to - 1 : to
+        order.insert(identity, at: after ? targetIndex + 1 : targetIndex)
+    }
+
+    func identity(for id: UInt64) -> Identifier? {
+        entries.values.first { $0.id == id }?.identity
+    }
+
+    mutating func windows(names: [pid_t: String], displays: [ShelfDisplay]) -> [ShelfWindow] {
+        let connected = Set(displays.map(\.id))
+        return order.compactMap { identity in
+            guard let window = entries[identity] else { return nil }
+            // Changing the main display moves the coordinate origin. A minimized
+            // window can keep reporting its frame from the previous layout.
+            let display: CGDirectDisplayID?
+            if window.isMinimized, let previous = window.lastDisplayID, connected.contains(previous) {
+                display = previous
+            } else {
+                display = DisplayLayout.display(for: window.lastFrame, among: displays)
+                if let display { entries[identity]?.lastDisplayID = display }
+            }
+            let pid = window.identity.pid
+            let appName = names[pid] ?? "Window"
+            return ShelfWindow(
+                id: window.id,
+                pid: pid,
+                appName: appName,
+                title: window.title ?? appName,
+                frame: window.lastFrame,
+                displayID: display,
+                isMinimized: window.isMinimized,
+                isFocused: window.isFocused
+            )
+        }
+    }
+}
