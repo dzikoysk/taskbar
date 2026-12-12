@@ -27,7 +27,6 @@ enum TaskbarTheme: String, CaseIterable {
 }
 
 struct BarOptions: DynamicProperty {
-    static var commandEnabled: Bool { UserDefaults.standard.object(forKey: "commandLauncher") as? Bool ?? true }
     static var previewsEnabled: Bool { UserDefaults.standard.object(forKey: "windowThumbnails") as? Bool ?? true }
     static var fitEnabled: Bool { UserDefaults.standard.object(forKey: "fitWindows") as? Bool ?? true }
 
@@ -40,6 +39,7 @@ struct BarOptions: DynamicProperty {
     @AppStorage("showClock") var clock = true
     @AppStorage("showDesktopButton") var desktop = true
     @AppStorage("commandLauncher") var commandLauncher = true
+    @AppStorage(SlotMode.key) var slotMode = SlotMode.off
     @AppStorage("windowThumbnails") var thumbnails = true
     @AppStorage("fitWindows") var fit = true
 }
@@ -47,6 +47,7 @@ struct BarOptions: DynamicProperty {
 struct TaskbarSettings: View {
     @ObservedObject var catalog: AppCatalog
     @ObservedObject var store: WindowStore
+    @ObservedObject var shortcuts: TaskbarShortcuts
     var options = BarOptions()
     @State private var section = 0
     @State private var search = ""
@@ -73,7 +74,7 @@ struct TaskbarSettings: View {
         }
         .padding(.horizontal, 22)
         .padding(.bottom, 18)
-        .frame(width: 596, height: 494, alignment: .top)
+        .frame(width: 596, height: 548, alignment: .top)
         .onExitCommand { NSApp.keyWindow?.close() }
     }
 
@@ -134,7 +135,7 @@ struct TaskbarSettings: View {
     private var access: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Window access").font(.headline)
-            Text("Accessibility lets Taskbar read window titles, switch and resize windows, check Dock badges and detect a tap of the Command key.")
+            Text("Accessibility lets Taskbar read window titles, switch and resize windows, check Dock badges and handle Command shortcuts.")
             if store.isTrusted {
                 Label("Accessibility enabled", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
             } else {
@@ -160,9 +161,31 @@ struct TaskbarSettings: View {
 
     private var behavior: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Window controls").font(.headline)
+            Text("Keyboard shortcuts").font(.headline)
             option("Open Applications with Command", isOn: options.$commandLauncher,
-                   detail: "Tap either Command key alone. Turning this off stops the shortcut monitor.")
+                   detail: "Tap either Command key on its own to search for apps.")
+            VStack(alignment: .leading, spacing: 5) {
+                HStack {
+                    Text("Window numbers")
+                    Spacer()
+                    Picker("Window numbers", selection: options.$slotMode) {
+                        ForEach(SlotMode.allCases, id: \.self) { Text($0.title).tag($0) }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                    .frame(width: 300)
+                }
+                if options.slotMode != .off && (!store.isTrusted || shortcuts.unavailable) {
+                    Text(store.isTrusted ? "Window shortcuts unavailable. Turn them off and on to retry." :
+                        "Enable Accessibility in Access to use window numbers.")
+                        .font(.callout).foregroundStyle(.orange)
+                } else {
+                    Text("Hold ⌘, type a window number and release ⌘ to switch. Assigned numbers override app shortcuts such as browser tab selection.")
+                        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            Divider()
+            Text("Window controls").font(.headline)
             option("Fit maximized windows above the bar", isOn: options.$fit,
                    detail: "Adjusts the focused window when its app allows resizing.")
             option("Show window thumbnails", isOn: options.$thumbnails,

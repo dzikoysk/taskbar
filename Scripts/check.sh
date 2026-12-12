@@ -12,6 +12,7 @@ swiftc \
     -module-cache-path "$root/.build/window-checks-cache" \
     Sources/Taskbar/DisplayLayout.swift \
     Sources/Taskbar/WindowInventory.swift \
+    Sources/Taskbar/WindowSlots.swift \
     Sources/Taskbar/PreviewWindowMatch.swift \
     Sources/Taskbar/ClaudeUsage.swift \
     Sources/Taskbar/CodexUsage.swift \
@@ -19,6 +20,7 @@ swiftc \
     Tests/UsageChecks.swift \
     Tests/DisplayLayoutChecks.swift \
     Tests/WindowInventoryChecks.swift \
+    Tests/WindowSlotChecks.swift \
     -o "$checks/window-checks"
 "$checks/window-checks"
 

@@ -48,6 +48,7 @@ struct ShelfView: View {
     @ObservedObject var store: WindowStore
     @ObservedObject var catalog: AppCatalog
     @ObservedObject var usage: UsageIndicators
+    @ObservedObject var shortcuts: TaskbarShortcuts
     var options = BarOptions()
     let displayID: CGDirectDisplayID
     let openSettings: () -> Void
@@ -147,30 +148,62 @@ struct ShelfView: View {
         }
     }
 
+    private func numberBadge(_ number: Int, for id: ShelfWindow.ID, compact: Bool) -> some View {
+        let selected = shortcuts.selection == SlotInput.Selection(number: number, id: id)
+        let size: CGFloat = compact ? 13 : 17
+        return Text(String(number))
+            .font(.system(size: compact ? 10 : 11, weight: .semibold, design: .monospaced))
+            .foregroundStyle(selected ? options.theme.background : options.theme.accent)
+            .padding(.horizontal, compact ? 2 : 4)
+            .frame(minWidth: size, minHeight: size)
+            .background {
+                RoundedRectangle(cornerRadius: 4)
+                    .fill(options.theme.background)
+                    .overlay { RoundedRectangle(cornerRadius: 4).fill(options.theme.accent.opacity(selected ? 1 : 0.15)) }
+            }
+            .fixedSize()
+    }
+
     private func windowButton(_ window: ShelfWindow, width: CGFloat, index: Int, count: Int) -> some View {
         let isDragging = drag?.id == window.id
-        let showsTitle = width >= 58
+        let slot = !shortcuts.unavailable && options.slotMode != .off ? store.slots.number(for: window.id) : nil
+        let badge = options.slotMode.showsNumbers(commandHeld: shortcuts.commandHeld) ? slot : nil
+        let compact = badge != nil && width < 58
+        let showsTitle = width >= (badge == nil ? 58 : 86)
         return Button {
             dismissPopup()
             toggleWindow(window)
         } label: {
             HStack(spacing: 7) {
-                Image(nsImage: store.icon(for: window.pid))
-                    .resizable()
-                    .frame(width: 18, height: 18)
-                if showsTitle {
-                    Text(window.title)
-                        .font(.system(size: 12, weight: window.isFocused ? .semibold : .regular))
-                        .lineLimit(1)
-                        .truncationMode(.tail)
+                HStack(spacing: 7) {
+                    Image(nsImage: store.icon(for: window.pid))
+                        .resizable()
+                        .frame(width: 18, height: 18)
+                        .offset(x: compact ? -4 : 0, y: compact ? -2 : 0)
+                    if showsTitle {
+                        Text(window.title)
+                            .font(.system(size: 12, weight: window.isFocused ? .semibold : .regular))
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+                .opacity(window.isMinimized ? 0.62 : 1)
+                if let badge, !compact {
+                    numberBadge(badge, for: window.id, compact: false)
                 }
             }
             .padding(.horizontal, showsTitle ? 9 : 0)
             .frame(width: width, height: Self.buttonHeight, alignment: showsTitle ? .leading : .center)
-            .opacity(window.isMinimized ? 0.62 : 1)
+            .overlay(alignment: .bottomTrailing) {
+                if let badge, compact {
+                    numberBadge(badge, for: window.id, compact: true).padding(1)
+                }
+            }
         }
         .buttonStyle(ShelfButtonStyle(selected: window.isFocused))
         .accessibilityLabel("\(window.appName), \(window.title)")
+        .accessibilityHint(slot.map { "Command + \($0)" } ?? "")
         .accessibilityValue(window.isMinimized ? "Minimized" : window.isFocused ? "Active" : "Open")
         .onHover { hoverWindow(window, $0) }
         .onDisappear { hoverWindow(window, false) }

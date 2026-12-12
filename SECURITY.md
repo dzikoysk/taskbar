@@ -5,7 +5,7 @@ Taskbar runs as a macOS menu bar app outside the App Sandbox. It has no built-in
 ## macOS permissions
 
 - **Accessibility** allows Taskbar to read window titles, geometry and focus, inspect Dock badges and control windows. Window fitting can resize the active window. Show Desktop acts on eligible visible windows across displays. Exclusion is a display preference. Taskbar still discovers excluded apps and window fitting and Show Desktop can still affect them.
-- **Command shortcut** uses local and global event monitors to recognize a tap. Key presses, mouse buttons and scrolling cancel a pending tap. The handler inspects modifier events and never reads the typed characters. Disable this monitor in **Settings > Behavior**.
+- **Keyboard shortcuts** use passive local and global event monitors for a solo Command tap. Enabling window numbers replaces those monitors with a session event tap that checks key codes and modifiers. It consumes assigned Command-number sequences so the focused app does not also act on them. Taskbar does not read typed text, log keystrokes or replay events. To stop shortcut monitoring, turn off both **Open Applications with Command** and **Window numbers** in **Settings > Behavior**.
 - **Screen & System Audio Recording** allows Taskbar to prepare individual window thumbnails while windows are visible and refresh them on hover. The preview code captures still images without recording audio. It keeps an in-memory cache with limits of 48 images and 32 MiB. Turning thumbnails off clears the cache. A saved preview can show older content.
 - **Automation** is used to send playback commands to a running Spotify process when you click its controls.
 

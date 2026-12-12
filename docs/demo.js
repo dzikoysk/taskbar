@@ -5,6 +5,7 @@ const reveal = document.querySelector('#reveal')
 const preview = document.querySelector('#preview')
 const thumbnail = preview.querySelector('.thumbnail')
 const buttons = [...document.querySelectorAll('.tasks button')]
+const slots = document.querySelector('#slots')
 const windows = [...document.querySelectorAll('.windows .window')]
 const byId = id => document.getElementById(id)
 let order = ['terminal', 'projects']
@@ -32,8 +33,17 @@ function update() {
     win.classList.toggle('front', win.id === order.at(-1))
     win.style.zIndex = index + 1
   }
-  for (const button of buttons) {
+  let number = 0
+  for (const [index, button] of buttons.entries()) {
+    const shortcut = slots.children[index]
+    shortcut.hidden = button.hidden
+    if (button.hidden) continue
+    button.dataset.number = ++number
     const id = button.dataset.window
+    shortcut.textContent = '⌘' + number
+    shortcut.title = 'Switch to ' + button.getAttribute('aria-label')
+    shortcut.setAttribute('aria-label', 'Command ' + number + ', ' + shortcut.title)
+    shortcut.setAttribute('aria-pressed', String(order.at(-1) === id))
     button.classList.toggle('min', !order.includes(id))
     button.setAttribute('aria-pressed', String(order.at(-1) === id))
   }
@@ -74,6 +84,13 @@ for (const button of buttons) {
   const id = button.dataset.window
   button.setAttribute('aria-label', button.textContent.trim())
   button.addEventListener('click', () => activate(id, true))
+  const shortcut = document.createElement('button')
+  shortcut.type = 'button'
+  shortcut.addEventListener('click', () => {
+    takeOver()
+    activate(id)
+  })
+  slots.append(shortcut)
   byId(id).addEventListener('click', () => activate(id))
   button.addEventListener('pointerenter', event => {
     if (event.pointerType !== 'mouse') return
@@ -126,6 +143,7 @@ for (const theme of document.querySelectorAll('#themes button')) {
     }
   })
 }
+slots.hidden = false
 update()
 
 const play = byId('play')
@@ -150,7 +168,14 @@ const scenes = [
   [1900, 'Peek at Notes without switching', () => showPreview(buttons[3])],
   [1600, 'Click to bring Notes forward', () => activate('notes')],
   [1500, 'Click again to minimize it', () => activate('notes', true)],
-  [850, 'Use the far right edge to show the desktop', () => pointAt(reveal)],
+  [1800, 'Press ⌘3 to focus the third window', () => {
+    pointer.setAttribute('hidden', '')
+    activate('terminal')
+  }],
+  [850, 'Use the far right edge to show the desktop', () => {
+    pointer.removeAttribute('hidden')
+    pointAt(reveal)
+  }],
   [1700, 'Show desktop', toggleDesktop],
   [1200, 'Restore your windows', toggleDesktop],
   [850, 'Return to Projects', () => pointAt(buttons[0])],

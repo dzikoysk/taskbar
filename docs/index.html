@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="Taskbar gives every macOS window a separate button. Try switching windows, previewing them and changing themes in your browser.">
+  <meta name="description" content="Taskbar gives every macOS window a separate button. Try numbered window shortcuts, previews and themes in your browser.">
   <title>Taskbar for macOS</title>
   <link rel="icon" href="taskbar.svg" type="image/svg+xml">
   <link rel="stylesheet" href="style.css">
@@ -73,8 +73,9 @@
       <figcaption>
         <span class="hint">
           <button type="button" id="play" hidden>Play demo</button>
-          <span id="instruction">Click a window on the bar to try it</span>
+          <span id="instruction">Click a window or try a shortcut</span>
         </span>
+        <span id="slots" role="group" aria-label="Try a window shortcut" hidden></span>
         <span id="themes" role="group" aria-label="Demo theme">
           <span>Slate</span>
           <button type="button" data-theme="slate" title="Slate" aria-label="Slate" aria-pressed="true"></button>
@@ -91,6 +92,12 @@
         <h2>One button per window</h2>
         <p>Drag buttons into the order you want. Hover to preview a window, or click the active one to minimize it.</p>
         <a href="guide.html#windows">Window controls →</a>
+      </article>
+      <article>
+        <div class="diagram keys" aria-hidden="true"><kbd>⌘</kbd><kbd>3</kbd></div>
+        <h2>Switch by number</h2>
+        <p>Press ⌘3 to focus the third window. Numbers follow the order of your buttons. Show them all the time, only while holding Command, or turn them off.</p>
+        <a href="guide.html#slots">Window shortcuts →</a>
       </article>
       <article>
         <div class="diagram screens" aria-hidden="true"><i></i><i></i></div>

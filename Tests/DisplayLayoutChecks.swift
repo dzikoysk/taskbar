@@ -30,6 +30,7 @@ enum DisplayLayoutChecks {
         checkWindowFit()
         checkTaskStrip()
         WindowInventoryChecks.run()
+        WindowSlotChecks.run()
         UsageChecks.run()
     }
 

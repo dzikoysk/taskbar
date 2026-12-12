@@ -27,6 +27,7 @@
       <a href="#access">Permissions</a>
       <span class="toc">Using Taskbar</span>
       <a href="#windows">Window controls</a>
+      <a href="#slots">Window numbers</a>
       <a href="#launcher">Launcher and pins</a>
       <a href="#customize">Themes and app rules</a>
       <a href="#displays">Multiple displays</a>
@@ -57,7 +58,7 @@ open dist/Taskbar.app</code></pre></div>
         <p>Open <strong>Taskbar Settings → Access</strong> to see what the running copy can use. You can launch pinned apps without giving Taskbar access to windows.</p>
         <h3>Accessibility</h3>
         <p>Click <strong>Window access unavailable</strong> and enable Taskbar in <strong>System Settings → Privacy &amp; Security → Accessibility</strong>. If it is missing, use the plus button and choose the copy you launched.</p>
-        <p>This allows Taskbar to read window titles and positions, switch or resize windows, check Dock badges and detect a tap of the Command key. Turn off automatic fitting or the shortcut separately in <strong>Behavior</strong>.</p>
+        <p>This allows Taskbar to read window titles and positions, switch or resize windows, check Dock badges and handle Command shortcuts. You can turn off automatic fitting and either shortcut independently in <strong>Behavior</strong>.</p>
         <h3>Screen Recording</h3>
         <p>For image previews, open <strong>Privacy &amp; Security → Screen &amp; System Audio Recording</strong>. Add Taskbar to the screen recording list and choose <strong>Quit &amp; Reopen</strong>. Taskbar captures still images of individual windows. It keeps thumbnails in memory and clears them when you turn them off in Behavior.</p>
         <h3>Automation</h3>
@@ -73,6 +74,12 @@ open dist/Taskbar.app</code></pre></div>
           <dt>Quit an app</dt><dd>Right-click a window button and choose Quit. Choose Close Window to close just that window.</dd>
           <dt>Show Desktop</dt><dd>Click the narrow strip at the far right to minimize eligible windows on all displays. Click it again to restore the windows Taskbar minimized.</dd>
         </dl>
+      </section>
+      <section id="slots">
+        <h2>Window numbers</h2>
+        <p>In <strong>Settings → Behavior → Window numbers</strong>, choose <strong>While holding ⌘</strong> or <strong>Always</strong>. The default is <strong>Off</strong>. Both enabled modes take over assigned Command-number shortcuts, including browser tab shortcuts.</p>
+        <p>Hold <kbd>⌘</kbd>, press <kbd>3</kbd> and release <kbd>⌘</kbd> to bring the third window forward. For window 12, keep holding <kbd>⌘</kbd> while you type <kbd>1</kbd> then <kbd>2</kbd>. Press <kbd>Esc</kbd> before releasing to cancel.</p>
+        <p>Numbers follow the buttons from left to right, starting on the main display. Dragging a window button changes its number. Minimized windows still count. Pins and icon-only apps do not.</p>
       </section>
       <section id="launcher">
         <h2>Launcher and pins</h2>

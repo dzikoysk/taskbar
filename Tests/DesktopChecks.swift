@@ -86,6 +86,15 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
         let suite = "io.taskbar.desktop-check.\(UUID().uuidString)"
         guard let defaults = UserDefaults(suiteName: suite) else { throw Failure("Couldn’t use isolated test preferences.") }
         defer { defaults.removePersistentDomain(forName: suite) }
+        try require(ShortcutPreferences(defaults: defaults).mode == .off, "Window numbers should require opt-in.")
+        defaults.set(false, forKey: "commandLauncher")
+        for mode in SlotMode.allCases {
+            defaults.set(mode.rawValue, forKey: SlotMode.key)
+            let preferences = ShortcutPreferences(defaults: defaults)
+            try require(preferences.mode == mode && !preferences.launcher, "Shortcut preferences should persist independently.")
+        }
+        defaults.set("unknown", forKey: SlotMode.key)
+        try require(ShortcutPreferences(defaults: defaults).mode == .off, "Unknown shortcut mode enabled interception.")
         let isolatedCatalog = AppCatalog(defaults: defaults)
         isolatedCatalog.reload()
         for _ in 0..<40 where isolatedCatalog.isLoading {

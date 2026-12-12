@@ -28,6 +28,7 @@ Right-click the taskbar background or use the window icon in the macOS menu bar 
 | Right-click a window | Close it, quit its app or change how the app appears. |
 | Hover over a window | Move onto the preview to keep it open. The X closes that window. Spotify previews include playback controls. |
 | Tap either Command key alone | Search applications. Use Up, Down and Return to launch a result. Escape closes the drawer. |
+| Hold Command, type a window number and release Command | Bring that window forward, including minimized windows. Enable window numbers in Behavior first. |
 | Right-click the main bar background | Open Quick Access. Finder, Activity Monitor and System Settings are included by default. |
 | Click the right edge | Minimize eligible visible windows. Click again to restore the windows Taskbar minimized. |
 
@@ -37,7 +38,7 @@ The launcher lists pinned and Quick Access apps first, then other apps alphabeti
 
 - **Appearance** controls the color theme and the main bar's launcher, pinned shortcuts, sound, clock and Show Desktop button.
 - **Applications** lets you search installed apps, manage pins and filter to customized apps. You can also change the display mode from a window, tray icon or launcher result.
-- **Behavior** controls the Command shortcut, automatic window fitting, thumbnails and optional usage indicators.
+- **Behavior** controls the Command launcher, window numbers, automatic window fitting, thumbnails and optional usage indicators.
 - **Access** explains which features use each macOS permission.
 
 | App mode | What appears |
@@ -45,6 +46,14 @@ The launcher lists pinned and Quick Access apps first, then other apps alphabeti
 | Show windows | One button per window and any shortcuts you pinned. |
 | Always as icon | One shortcut on the main bar, even when the app is closed or ordinary pins are hidden. |
 | Exclude from taskbar | No buttons, previews, shortcuts or launcher results. Use Settings to restore the app and its previous pins. |
+
+### Window numbers
+
+Choose **Settings > Behavior > Window numbers**. **While holding ⌘** reveals the numbers when you press Command. **Always** keeps them visible. **Off** is the default and leaves Command-number shortcuts with the active app.
+
+Numbers follow the buttons from left to right, starting on the main display. Drag a button to change its number. Pins and icon-only apps do not count. For window 12, hold Command, type 1 then 2, and release Command. Assigned numbers take precedence over app shortcuts, including browser tab selection.
+
+### Multiple displays
 
 Each display shows its own windows. The launcher, pins, usage and system controls follow the main display selected in **System Settings > Displays**. A window spanning displays goes to the display with the most overlap. A minimized window stays on its last display while connected. With only the laptop screen available, it takes over the full bar.
 

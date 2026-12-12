@@ -30,9 +30,9 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
     private let store = WindowStore()
     private let catalog = AppCatalog()
     private lazy var panels = ScreenPanels(store: store, catalog: catalog)
-    private lazy var launcherShortcut = LauncherShortcut { [weak self] in self?.panels.toggleLauncher() }
     private var screenSubscription: AnyCancellable?
     private var shortcutSubscription: AnyCancellable?
+    private var launcherHintSubscription: AnyCancellable?
     private var statusItem: NSStatusItem?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -49,19 +49,14 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         let menu = NSMenu()
         let launcher = NSMenuItem(title: "Applications…", action: #selector(openLauncher), keyEquivalent: "")
         launcher.target = self
-        let commandEnabled = NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification, object: UserDefaults.standard)
+        let preferences = NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification, object: UserDefaults.standard)
             .receive(on: RunLoop.main)
-            .map { _ in BarOptions.commandEnabled }
-            .prepend(BarOptions.commandEnabled)
+            .map { _ in ShortcutPreferences() }
+            .prepend(ShortcutPreferences())
             .removeDuplicates()
-        shortcutSubscription = store.$isTrusted.removeDuplicates().combineLatest(commandEnabled).sink { [weak self, weak launcher] trusted, enabled in
-            guard let self else { return }
-            if trusted && enabled {
-                launcher?.toolTip = self.launcherShortcut.start() ? LauncherShortcut.title : "Command shortcut unavailable"
-            } else {
-                self.launcherShortcut.stop()
-                launcher?.toolTip = enabled ? "Enable Window Access to tap Command" : nil
-            }
+        launcherHintSubscription = panels.shortcuts.$launcherHint.assign(to: \.toolTip, on: launcher)
+        shortcutSubscription = store.$isTrusted.removeDuplicates().combineLatest(preferences).sink { [weak self] trusted, preferences in
+            self?.panels.shortcuts.configure(trusted: trusted, preferences: preferences)
         }
         menu.addItem(launcher)
         let settings = NSMenuItem(title: "Settings…", action: #selector(openSettings), keyEquivalent: ",")
@@ -80,7 +75,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         shortcutSubscription = nil
-        launcherShortcut.stop()
+        launcherHintSubscription = nil
         screenSubscription = nil
         store.stop()
         catalog.stopBadgeUpdates()
@@ -103,6 +98,13 @@ final class ScreenPanels: NSObject, NSWindowDelegate {
     private let catalog: AppCatalog
     private let previews: WindowPreviews
     let usage = UsageIndicators()
+    lazy var shortcuts = TaskbarShortcuts(store: store, open: { [weak self] in
+        self?.toggleLauncher()
+    }, focus: { [weak self] window in
+        self?.closePopup()
+        self?.previews.dismiss()
+        self?.store.raise(window)
+    })
     private var panels: [CGDirectDisplayID: ShelfPanel] = [:]
     private var modeSubscription: AnyCancellable?
     private var settingsWindow: NSWindow?
@@ -142,6 +144,7 @@ final class ScreenPanels: NSObject, NSWindowDelegate {
                     store: store,
                     catalog: catalog,
                     usage: usage,
+                    shortcuts: shortcuts,
                     displayID: id,
                     openSettings: { [weak self] in self?.showSettings() },
                     show: { [weak self] kind in self?.showPopup(kind, on: id) },
@@ -192,6 +195,7 @@ final class ScreenPanels: NSObject, NSWindowDelegate {
     }
 
     func close() {
+        shortcuts.stop()
         closePopup()
         settingsWindow?.close()
         settingsWindow = nil
@@ -251,7 +255,7 @@ final class ScreenPanels: NSObject, NSWindowDelegate {
         previews.dismiss()
         catalog.reload()
         if settingsWindow == nil {
-            let settings = TaskbarSettings(catalog: catalog, store: store)
+            let settings = TaskbarSettings(catalog: catalog, store: store, shortcuts: shortcuts)
             let window = NSWindow(contentViewController: NSHostingController(rootView: settings))
             window.styleMask = [.titled, .closable, .miniaturizable]
             window.title = "Taskbar Settings"

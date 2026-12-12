@@ -40,6 +40,7 @@ private struct WindowFit: Equatable {
 @MainActor
 final class WindowStore: ObservableObject {
     @Published private(set) var windows: [ShelfWindow] = []
+    @Published private(set) var slots = WindowSlots(windows: [], displays: [])
     @Published private(set) var primaryDisplayID = CGMainDisplayID()
     @Published private(set) var isTrusted = AXIsProcessTrusted()
     @Published private(set) var actionError: String?
@@ -374,7 +375,7 @@ final class WindowStore: ObservableObject {
         guard trusted else {
             inventory.clear()
             lastWindowFit = nil
-            if !windows.isEmpty { windows = [] }
+            if !windows.isEmpty { publishWindows() }
             return
         }
         guard !scanning else {
@@ -469,6 +470,8 @@ final class WindowStore: ObservableObject {
             guard let id = appIDs[window.pid] else { return true }
             return !hiddenAppIDs.contains(id)
         }
+        let nextSlots = WindowSlots(windows: next, displays: displays)
+        if slots != nextSlots { slots = nextSlots }
         if windows != next { windows = next }
     }
 
