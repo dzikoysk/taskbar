@@ -30,6 +30,49 @@ enum PreviewCacheChecks {
         print("Show Desktop: 16/16 previews ready with 80 ms simulated captures, peak concurrency \(peak).")
 
         let minimized = window(1, minimized: true)
+        let transition = PreviewCache { item, _ in
+            guard item.isMinimized else { return nil }
+            return PreviewFrame(source: CGWindowID(item.id), image: image)
+        }
+        transition.update([windows[0]], retaining: [])
+        transition.update([minimized], retaining: [])
+        let recovered = await transition.request(minimized.id)
+        precondition(recovered?.source == 1, "The hover only waited for the obsolete visible-window capture")
+
+        let delayedScan = PreviewCache { item, _ in
+            guard item.isMinimized else { return nil }
+            return PreviewFrame(source: CGWindowID(item.id), image: image)
+        }
+        delayedScan.update([windows[0]], retaining: [])
+        let missed = await delayedScan.request(1)
+        precondition(missed == nil)
+        var delivered: [UInt64] = []
+        delayedScan.onFrame = { id, _ in delivered.append(id) }
+        delayedScan.update([minimized], retaining: [])
+        for _ in 0..<50 where delivered.isEmpty { try? await Task.sleep(for: .milliseconds(10)) }
+        precondition(delivered == [1], "A delayed minimize scan left the fallback panel stale")
+        delayedScan.clear()
+        precondition(delayedScan.onFrame == nil)
+
+        var firstSeenCounts = 0
+        let firstSeenMinimized = PreviewCache { _, _ in firstSeenCounts += 1; return nil }
+        firstSeenMinimized.update([minimized], retaining: [])
+        try? await Task.sleep(for: .milliseconds(50))
+        firstSeenMinimized.update([minimized], retaining: [])
+        try? await Task.sleep(for: .milliseconds(50))
+        precondition(firstSeenCounts == 1, "Try a minimized window once without repeatedly capturing it")
+
+        var warmAttempts = 0
+        let opening = PreviewCache { item, _ in
+            warmAttempts += 1
+            if warmAttempts == 1 { return nil }
+            return PreviewFrame(source: CGWindowID(item.id), image: image)
+        }
+        opening.update([windows[0]], retaining: [])
+        try? await Task.sleep(for: .milliseconds(450))
+        opening.update([minimized], retaining: [])
+        precondition(opening.frame(for: 1) != nil && warmAttempts == 2, "An opening window missed its first usable frame")
+        print("Quick minimize: verified first-frame retry, in-flight transition, late recovery and bounded minimized capture.")
         cache.update([], retaining: [1])
         precondition(cache.frame(for: 1) != nil && cache.frame(for: 2) == nil)
         cache.update([minimized], retaining: [])
@@ -37,11 +80,11 @@ enum PreviewCacheChecks {
         cache.clear()
         cache.update([minimized], retaining: [])
         precondition(cache.frame(for: 1) == nil)
-        let result = await cache.request(minimized)
+        let result = await cache.request(minimized.id)
         precondition(result?.source == 1 && started.count == 17)
 
         cache.update(windows, retaining: [])
-        let hover = await cache.request(windows[0])
+        let hover = await cache.request(windows[0].id)
         precondition(peak == 4 && hover?.source == 1)
         cache.clear()
         try? await Task.sleep(for: .milliseconds(100))
@@ -50,13 +93,13 @@ enum PreviewCacheChecks {
         var attempts = 0
         let retry = PreviewCache { item, previous in
             attempts += 1
-            if attempts == 1 { return nil }
+            if attempts <= 2 { return nil }
             return PreviewFrame(source: previous ?? CGWindowID(item.id), image: image)
         }
         await retry.prepareDesktop([windows[0]], retaining: [])
         precondition(retry.frame(for: 1) == nil)
         await retry.prepareDesktop([windows[0]], retaining: [])
-        precondition(retry.frame(for: 1)?.source == 1 && attempts == 2)
+        precondition(retry.frame(for: 1)?.source == 1 && attempts == 3)
         retry.update([], retaining: [])
         precondition(retry.frame(for: 1) == nil)
         let stalled = PreviewCache { item, _ in
@@ -72,7 +115,7 @@ enum PreviewCacheChecks {
             return PreviewFrame(source: CGWindowID(item.id), image: image)
         }
         late.update([minimized], retaining: [])
-        let delayed = await late.request(minimized)
+        let delayed = await late.request(minimized.id)
         precondition(delayed?.source == 1)
         print("Preview recovery: healthy windows behind stalled jobs captured, slow hover delivered without re-entry.")
         print("Preview cache: verified minimized fallback, retention, hover priority, cancellation and retry.")

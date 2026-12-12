@@ -16,7 +16,9 @@ final class PreviewCache {
     typealias ID = ShelfWindow.ID
     private let saved = NSCache<NSNumber, PreviewFrame>()
     private let capture: @MainActor (ShelfWindow, CGWindowID?) async -> PreviewFrame?
+    var onFrame: ((ID, PreviewFrame) -> Void)?
     private var retained = Set<ID>()
+    private var current: [ID: ShelfWindow] = [:]
     private var queue: [ShelfWindow] = []
     private var jobs: [ID: Task<Void, Never>] = [:]
     private var attempted: [ID: (time: ContinuousClock.Instant, window: ShelfWindow, backoff: Duration)] = [:]
@@ -30,16 +32,19 @@ final class PreviewCache {
     func frame(for id: ID) -> PreviewFrame? { saved.object(forKey: NSNumber(value: id)) }
 
     func clear() {
+        onFrame = nil
         jobs.values.forEach { $0.cancel() }
         jobs.removeAll()
         queue.removeAll()
         retained.removeAll()
+        current.removeAll()
         attempted.removeAll()
         saved.removeAllObjects()
     }
 
     func update(_ windows: [ShelfWindow], retaining missing: Set<ID>, forDesktop: Bool = false) {
-        let active = Set(windows.map(\.id))
+        current = Dictionary(uniqueKeysWithValues: windows.map { ($0.id, $0) })
+        let active = Set(current.keys)
         let keep = active.union(missing)
         for id in retained.subtracting(keep) { saved.removeObject(forKey: NSNumber(value: id)) }
         retained = keep
@@ -47,14 +52,15 @@ final class PreviewCache {
         attempted = attempted.filter { active.contains($0.key) }
         let now = ContinuousClock.now
         let needed = windows.filter { window in
-            guard !window.isMinimized, window.frame != nil, frame(for: window.id) == nil,
+            guard window.frame != nil, frame(for: window.id) == nil,
                   jobs[window.id] == nil else { return false }
+            if window.isMinimized { return !forDesktop && attempted[window.id]?.window.isMinimized != true }
             guard !forDesktop, let last = attempted[window.id] else { return true }
             // Retry promptly when a window becomes usable. Back off for unchanged failures.
             let changed = last.window != window
             return now - last.time >= (changed ? .milliseconds(300) : last.backoff)
         }
-        queue = needed.filter(\.isFocused) + needed.filter { !$0.isFocused }
+        queue = needed.filter(\.isFocused) + needed.filter { !$0.isFocused && !$0.isMinimized } + needed.filter(\.isMinimized)
         fillAvailableSlots()
     }
 
@@ -68,6 +74,7 @@ final class PreviewCache {
     private func start(_ window: ShelfWindow) {
         let id = window.id
         let previous = frame(for: id)?.source
+        let firstAttempt = attempted[id] == nil
         var backoff: Duration = .seconds(3)
         if let last = attempted[id], last.window == window {
             backoff = min(last.backoff * 2, .seconds(30))
@@ -75,11 +82,19 @@ final class PreviewCache {
         attempted[id] = (.now, window, backoff)
         let job = Task { [weak self, capture] in
             guard !Task.isCancelled else { return }
-            let result = await capture(window, previous)
+            var result = await capture(window, previous)
+            // AX can publish a new window before ScreenCaptureKit has its first frame.
+            if result == nil, previous == nil, firstAttempt, !window.isMinimized, !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(100))
+                guard !Task.isCancelled, let latest = self?.current[id] else { return }
+                self?.attempted[id]?.window = latest
+                result = await capture(latest, nil)
+            }
             guard !Task.isCancelled, let self else { return }
             if let result {
                 self.saved.setObject(result, forKey: NSNumber(value: id),
                                      cost: result.image.bytesPerRow * result.image.height)
+                self.onFrame?(id, result)
             }
             self.finished(id)
         }
@@ -99,21 +114,25 @@ final class PreviewCache {
         fillAvailableSlots()
     }
 
-    func request(_ window: ShelfWindow) async -> PreviewFrame? {
-        let id = window.id
-        let deadline = ContinuousClock.now + .milliseconds(550)
-        // Reserve a fourth capture for direct user actions.
-        while jobs[id] == nil && jobs.count >= 4 && !Task.isCancelled && .now < deadline {
-            try? await Task.sleep(for: .milliseconds(15))
-        }
-        guard retained.contains(id), !Task.isCancelled else { return nil }
-        if jobs[id] == nil && jobs.count < 4 {
-            queue.removeAll { $0.id == id }
-            start(window)
-        }
-        let job = jobs[id]
-        while let job, jobs[id] == job && !Task.isCancelled {
-            try? await Task.sleep(for: .milliseconds(15))
+    func request(_ id: ID) async -> PreviewFrame? {
+        for _ in 0..<2 {
+            let deadline = ContinuousClock.now + .milliseconds(550)
+            // Reserve a fourth capture for direct user actions.
+            while jobs[id] == nil && jobs.count >= 4 && !Task.isCancelled && .now < deadline {
+                try? await Task.sleep(for: .milliseconds(15))
+            }
+            guard let target = current[id], !Task.isCancelled else { return nil }
+            if jobs[id] == nil && jobs.count < 4 {
+                queue.removeAll { $0.id == id }
+                start(target)
+            }
+            guard let job = jobs[id] else { break }
+            while jobs[id] == job && !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(15))
+            }
+            // A hover may have joined a capture from before the minimize animation.
+            guard frame(for: id) == nil, let latest = current[id], !Task.isCancelled,
+                  jobs[id] != nil || attempted[id]?.window.isMinimized != latest.isMinimized else { break }
         }
         return frame(for: id)
     }

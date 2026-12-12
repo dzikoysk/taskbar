@@ -18,6 +18,7 @@ enum ShelfPopup {
 struct ShelfView: View {
     static let height: CGFloat = 32
     static let resizeBorder: CGFloat = 4
+    private static let controlHeight = height - resizeBorder
     private static let buttonHeight: CGFloat = 26
 
     private struct TaskDrag {
@@ -26,10 +27,11 @@ struct ShelfView: View {
     }
 
     @GestureState private var drag: TaskDrag?
+    @State private var hoveringDesktop = false
 
     @ObservedObject var store: WindowStore
     @ObservedObject var catalog: AppCatalog
-    @ObservedObject var usage: UsageIndicators
+    @ObservedObject var extensions: ExtensionStore
     @ObservedObject var shortcuts: TaskbarShortcuts
     var options = BarOptions()
     @Environment(\.shelfPalette) private var palette
@@ -44,42 +46,56 @@ struct ShelfView: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            if isPrimary && options.launcher {
-                Button { show(.drawer) } label: {
-                    Image(systemName: "square.grid.2x2.fill")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(palette.symbol)
-                        .frame(width: 36, height: Self.buttonHeight)
-                }
-                .buttonStyle(ShelfButtonStyle())
-                .accessibilityLabel("Applications")
-                .help("Applications")
-
-                Divider().frame(height: 18)
+            controls(extensions.leading)
+            if catalog.isPresenting {
+                Image(systemName: "play.display")
+                    .foregroundStyle(palette.symbol)
+                    .accessibilityLabel("Presentation Mode on")
+                    .help("Presentation Mode is on. Right-click the bar to turn it off.")
             }
             windowArea
                 .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(height: Self.buttonHeight)
             if isPrimary {
-                tray
+                if let error = store.actionError ?? catalog.launchError {
+                    Button {
+                        store.dismissActionError()
+                        catalog.dismissLaunchError()
+                    } label: {
+                        Label(error, systemImage: "exclamationmark.circle")
+                            .font(.system(size: 11))
+                            .foregroundStyle(palette.warning)
+                            .lineLimit(1)
+                            .frame(maxWidth: 200)
+                            .padding(.horizontal, 6)
+                            .frame(height: Self.buttonHeight)
+                    }
+                    .buttonStyle(ShelfButtonStyle())
+                    .help("\(error) Click to dismiss.")
+                    .accessibilityHint("Dismisses this warning")
+                }
             }
+            controls(extensions.trailing)
             if isPrimary && (options.desktop || store.isDesktopShown || store.changingDesktop) {
-                Button {
+                let label = store.isDesktopShown
+                    ? (catalog.isPresenting ? "Restore Presentation Windows" : "Restore Windows")
+                    : "Show Desktop"
+                DesktopButton(label: label, enabled: store.isTrusted && !store.changingDesktop) {
                     dismissPopup()
                     toggleDesktop()
-                } label: {
-                    Rectangle().fill(palette.foreground.opacity(0.2))
-                        .frame(width: 1, height: 22)
-                        .frame(width: 12, height: Self.buttonHeight)
                 }
-                .buttonStyle(ShelfButtonStyle(selected: store.isDesktopShown))
-                .accessibilityLabel(store.isDesktopShown ? "Restore Windows" : "Show Desktop")
-                .help(store.isDesktopShown ? "Restore Windows" : "Show Desktop")
-                .disabled(!store.isTrusted || store.changingDesktop)
+                .frame(width: 12, height: Self.controlHeight)
+                .background {
+                    RoundedRectangle(cornerRadius: 8)
+                        .fill(palette.foreground.opacity(hoveringDesktop ? 0.09 : 0))
+                    Rectangle().fill(palette.foreground.opacity(0.2)).frame(width: 1, height: 22)
+                }
+                .onHover { hoveringDesktop = $0 }
             }
         }
         .padding(.leading, 8)
-        .frame(height: Self.buttonHeight)
-        .frame(height: Self.height - Self.resizeBorder, alignment: .top)
+        .frame(height: Self.controlHeight)
+        .contentShape(.rect)
         .contextMenu {
             if isPrimary {
                 ForEach(catalog.quickAccessApps) { app in
@@ -93,16 +109,22 @@ struct ShelfView: View {
                 if !catalog.quickAccessApps.isEmpty { Divider() }
                 Button("Applications…") { show(.drawer) }
             }
+            presentationToggle
             Button("Taskbar Settings…", action: openSettings)
         }
+    }
+
+    private var presentationToggle: some View {
+        Toggle("Presentation Mode", isOn: $catalog.isPresenting)
     }
 
     @ViewBuilder private var windowArea: some View {
         if store.isTrusted {
             let windows = store.windows.filter { $0.displayID == displayID }
             if windows.isEmpty && isPrimary {
-                Text("No open windows")
+                Text(catalog.needsPresentationApps ? "Presentation Mode · Choose apps in Settings → Applications" : "No open windows")
                     .font(.system(size: 12))
+                    .lineLimit(1)
                     .foregroundStyle(.secondary)
                     .padding(.leading, 7)
             } else {
@@ -213,6 +235,8 @@ struct ShelfView: View {
                 Divider()
                 Button("Enable Window Previews…", action: WindowPreviews.openCaptureSettings)
             }
+            Divider()
+            presentationToggle
         }
     }
 
@@ -228,29 +252,48 @@ struct ShelfView: View {
             }
     }
 
-    private var tray: some View {
+    @ViewBuilder private func controls(_ ids: [String]) -> some View {
         let pins = catalog.pinnedApps.filter { options.pins || catalog.modes[$0.id] == .icon }
-        return HStack(spacing: 3) {
-            if !pins.isEmpty || options.codex || options.claude || options.sound || options.clock {
-                Divider().frame(height: 18).padding(.trailing, 5)
+        let visible = ids.filter { id in
+            switch id {
+            case "launcher": return isPrimary && options.launcher
+            case "pins": return isPrimary && !pins.isEmpty
+            case "sound": return isPrimary && options.sound
+            case "clock": return isPrimary && options.clock
+            default:
+                guard let plugin = extensions.plugins[id] else { return false }
+                return plugin.enabled && (isPrimary || plugin.allDisplays) && (!catalog.isPresenting || plugin.present)
             }
-            if let error = store.actionError ?? catalog.launchError {
-                Button {
-                    store.dismissActionError()
-                    catalog.dismissLaunchError()
-                } label: {
-                    Label(error, systemImage: "exclamationmark.circle")
-                        .font(.system(size: 11))
-                        .foregroundStyle(palette.warning)
-                        .lineLimit(1)
-                        .frame(maxWidth: 200)
-                        .padding(.horizontal, 6)
-                        .frame(height: Self.buttonHeight)
-                }
-                .buttonStyle(ShelfButtonStyle())
-                .help("\(error) Click to dismiss.")
-                .accessibilityHint("Dismisses this warning")
+        }
+        if !visible.isEmpty {
+            let left = ids == extensions.leading
+            if !left { Divider().frame(height: 18) }
+            let row = HStack(spacing: 3) {
+                ForEach(visible, id: \.self) { id in control(id, pins: pins) }
             }
+            ViewThatFits(in: .horizontal) {
+                row.fixedSize(horizontal: true, vertical: false)
+                ScrollView(.horizontal) { row }.scrollIndicators(.hidden)
+                    .frame(width: CGDisplayBounds(displayID).width * 0.35)
+            }
+            .layoutPriority(1)
+            if left { Divider().frame(height: 18) }
+        }
+    }
+
+    @ViewBuilder private func control(_ id: String, pins: [ShelfApp]) -> some View {
+        switch id {
+        case "launcher":
+            Button { show(.drawer) } label: {
+                Image(systemName: "square.grid.2x2.fill")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(palette.symbol)
+                    .frame(width: 36, height: Self.buttonHeight)
+            }
+            .buttonStyle(ShelfButtonStyle())
+            .accessibilityLabel("Applications")
+            .help("Applications")
+        case "pins":
             if pins.count > 5 {
                 ScrollView(.horizontal) { pinButtons(pins) }
                     .frame(width: 162)
@@ -258,38 +301,34 @@ struct ShelfView: View {
             } else if !pins.isEmpty {
                 pinButtons(pins)
             }
-            if options.codex {
-                usageIndicator("Codex", reading: usage.codex, fallback: "Codex CLI usage unavailable")
+        case "sound":
+            Button { show(.sound) } label: {
+                Image(systemName: "speaker.wave.2")
+                    .font(.system(size: 14))
+                    .frame(width: 32, height: Self.buttonHeight)
             }
-            if options.claude {
-                usageIndicator("Claude", reading: usage.claude, fallback: "Open Claude’s Usage settings or use Claude Code to update the reading.")
-            }
-            if options.sound {
-                Button { show(.sound) } label: {
-                    Image(systemName: "speaker.wave.2")
-                        .font(.system(size: 14))
-                        .frame(width: 32, height: Self.buttonHeight)
-                }
-                .buttonStyle(ShelfButtonStyle())
-                .accessibilityLabel("Sound Output")
-                .help("Sound Output")
-            }
-            if options.clock {
-                Button { show(.calendar) } label: {
-                    TimelineView(.everyMinute) { context in
-                        VStack(spacing: 0) {
-                            Text(context.date, format: .dateTime.hour().minute()).font(.system(size: 11, weight: .semibold))
-                            Text(context.date, format: .dateTime.month(.abbreviated).day()).font(.system(size: 9))
-                                .foregroundStyle(.secondary)
-                        }
-                        .monospacedDigit()
+            .buttonStyle(ShelfButtonStyle())
+            .accessibilityLabel("Sound Output")
+            .help("Sound Output")
+        case "clock":
+            Button { show(.calendar) } label: {
+                TimelineView(.everyMinute) { context in
+                    VStack(spacing: 0) {
+                        Text(context.date, format: .dateTime.hour().minute()).font(.system(size: 11, weight: .semibold))
+                        Text(context.date, format: .dateTime.month(.abbreviated).day()).font(.system(size: 9))
+                            .foregroundStyle(.secondary)
                     }
-                    .padding(.horizontal, 7)
-                    .frame(minWidth: 57, minHeight: Self.buttonHeight)
+                    .monospacedDigit()
                 }
-                .buttonStyle(ShelfButtonStyle())
-                .accessibilityLabel("Calendar")
-                .help("Calendar")
+                .padding(.horizontal, 7)
+                .frame(minWidth: 57, minHeight: Self.buttonHeight)
+            }
+            .buttonStyle(ShelfButtonStyle())
+            .accessibilityLabel("Calendar")
+            .help("Calendar")
+        default:
+            if let plugin = extensions.plugins[id] {
+                ExtensionButton(plugin: plugin, store: extensions)
             }
         }
     }
@@ -324,24 +363,48 @@ struct ShelfView: View {
                     if catalog.modes[app.id] != .icon {
                         Button("Unpin from Tray") { catalog.togglePin(app) }
                     }
+                    Divider()
+                    presentationToggle
                 }
             }
         }
     }
 
-    private func usageIndicator(_ name: String, reading: UsageReading?, fallback: String) -> some View {
-        HStack(spacing: 3) {
-            UsageMark(claude: name == "Claude").frame(width: 14, height: 14)
-            Text(reading?.formatted ?? "–").monospacedDigit()
-        }
-        .font(.system(size: 11, weight: .medium))
-        .foregroundStyle(.secondary)
-        .padding(.horizontal, 4)
-        .frame(height: Self.buttonHeight)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(name) usage")
-        .accessibilityValue(reading?.detail ?? "Unavailable")
-        .help(reading.map { "\(name) \($0.detail)" } ?? fallback)
+}
+
+// Give the screen edge its own mouse tracking, independent of the window drag gestures.
+private struct DesktopButton: NSViewRepresentable {
+    let label: String
+    let enabled: Bool
+    let action: () -> Void
+
+    final class Control: NSButton {
+        var toggle: (() -> Void)?
+
+        override var mouseDownCanMoveWindow: Bool { false }
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+        @objc func activateDesktop() { toggle?() }
+    }
+
+    func makeNSView(context: Context) -> Control {
+        let button = Control(frame: .zero)
+        button.title = ""
+        button.isBordered = false
+        button.target = button
+        button.action = #selector(Control.activateDesktop)
+        button.setAccessibilityIdentifier("ShowDesktop")
+        return button
+    }
+
+    func updateNSView(_ button: Control, context: Context) {
+        button.isEnabled = enabled
+        button.setAccessibilityLabel(label)
+        button.toolTip = label
+        button.toggle = action
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: Control, context: Context) -> CGSize? {
+        proposal.replacingUnspecifiedDimensions()
     }
 }
 

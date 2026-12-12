@@ -44,8 +44,35 @@ Open two Finder windows and switch straight to the folder you want. Drag a butto
 - **Window numbers** follow the current order, starting on the main display. Drag to renumber. For window 12, hold ⌘ while typing both digits. Assigned numbers override app shortcuts, including browser tab selection. Choose Always, While holding ⌘ or Off. When the launcher also uses ⌘, the hint delay defaults to 180 ms. You can type immediately.
 - **Pins** go on the right. Star an app for Quick Access. Both groups appear first in search. Red dots reflect the app's macOS Dock badge.
 - **App rules** let you show individual windows, keep an app as one icon, or exclude it from the bar and search. Restore excluded apps in Settings > Applications.
+- **Presentation Mode** shows only apps you check under Settings > Applications > Present. Right-click the bar to switch modes. Show Desktop still minimizes all eligible windows. While presenting, the next click restores only selected apps, including their previously minimized windows. Switching modes alone leaves open windows, the Dock and macOS notifications visible.
 - **Displays** each show their own windows. The clock, launcher and pinned apps follow the main display. A window spanning displays goes to the display with the most overlap.
 - **Appearance** includes four presets, custom colors and optional Glass. Reduce Transparency keeps the bar solid.
+- **Layout** lets you drag controls to either side of the window list. Show Desktop keeps its spot at the far right.
+
+### Write a JavaScript extension
+
+In **Settings > Extensions > New Extension**, give your project a name. Taskbar opens a folder containing a working counter in `index.js`, [a getting started guide](Resources/Extensions/README.md) and `taskbar.d.ts` for editor hints. Open the folder in your editor or AI agent, review the script and enable it in Extensions. Save changes to reload.
+
+Single files work too. Save this as `~/.config/taskbar/extensions/clock.js` and enable it in Extensions.
+
+```js
+taskbar.extension({
+  name: "UTC clock",
+  icon: "globe",
+  refresh: "10s",
+  render() {
+    return { text: new Date().toISOString().slice(11, 16) + " UTC" }
+  }
+})
+```
+
+Save to reload. Click **Show Source** to inspect any extension in Settings, including the built-in Codex and Claude indicators.
+
+**Building with an AI agent?** In **Settings > Extensions > Agent Setup**, choose **Copy Agent Prompt**. Paste it into a fresh local session and finish the sentence with what you want to build. For a chat without terminal access, **Copy AI Instructions** includes the [API definitions](Resources/Extensions/taskbar.d.ts) and a [working example](Resources/Extensions/starter.js).
+
+For repeat use, **Agent Setup > Copy MCP Config** gives you a JSON entry to merge into your client's `mcpServers`. This starts Taskbar with `--mcp` over stdio. Ask your agent to call `taskbar_extension_guide` before writing an extension. This read-only tool returns the same instructions without exposing your installed scripts or settings.
+
+Only use trusted scripts. Access labels show declared and observed API calls. They do not enforce permissions. See [extension privacy](SECURITY.md#javascript-extensions).
 
 ## Updates
 
@@ -56,7 +83,7 @@ Sparkle checks the signed release feed and verifies the download before unpackin
 <details>
 <summary>Optional Codex and Claude usage indicators</summary>
 
-Both integrations start off. Turn them on separately in **Behavior**. Hover over the percentage for details. A dash means no current reading is available.
+Both built-in extensions start off. Turn them on separately in **Settings > Extensions**. Hover over the percentage for details. A dash means no current reading is available.
 
 - **Codex** uses the signed-in Codex CLI's app-server. Check the [executable locations and data flow](SECURITY.md) before enabling it.
 - **Claude** reads local Claude desktop usage history, when available, and optional Claude Code status line data. It prefers five-hour usage and falls back to seven-day usage. Desktop readings are snapshots. Check the tooltip for the last observation time. Opening Usage in Claude can refresh its local history.

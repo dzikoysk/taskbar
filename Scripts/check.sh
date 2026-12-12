@@ -4,6 +4,7 @@ set -euo pipefail
 root="$(cd -- "$(dirname -- "$0")/.." && pwd)"
 cd "$root"
 swift build --arch arm64
+python3 -I Scripts/check-agent.py "$(swift build --arch arm64 --show-bin-path)/Taskbar"
 checks="$(mktemp -d "$root/.build/checks.XXXXXXXX")"
 trap 'rm -rf -- "$checks"' EXIT
 swiftc \
@@ -25,6 +26,12 @@ swiftc \
     Tests/WindowSlotChecks.swift \
     -o "$checks/window-checks"
 "$checks/window-checks"
+
+swiftc -swift-version 6 -target arm64-apple-macosx26.0 \
+    -module-cache-path "$root/.build/window-checks-cache" \
+    Sources/Taskbar/{ClaudeUsage,CodexUsage,UsageIndicators,ExtensionWorker,ExtensionStore,ExtensionGuide}.swift \
+    Tests/ExtensionChecks.swift -o "$checks/extension-checks"
+"$checks/extension-checks"
 
 if [[ "${1:-}" == --desktop ]]; then
     swiftc \

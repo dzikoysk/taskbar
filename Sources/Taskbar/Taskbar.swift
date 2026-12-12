@@ -12,6 +12,22 @@ import SwiftUI
 @MainActor
 enum TaskbarApp {
     static func main() {
+        if CommandLine.arguments.dropFirst() == ["--mcp"] {
+            ExtensionMCP.run()
+            return
+        }
+        if CommandLine.arguments.dropFirst() == ["--extension-guide"] {
+            do { print(try ExtensionGuide.text()) }
+            catch {
+                FileHandle.standardError.write(Data("Cannot read the Taskbar extension guide. \(error.localizedDescription)\n".utf8))
+                exit(EXIT_FAILURE)
+            }
+            return
+        }
+        if CommandLine.arguments.dropFirst() == ["--extension-worker"] {
+            ExtensionWorker.main()
+            return
+        }
         if CommandLine.arguments.dropFirst() == ["--claude-statusline"] {
             umask(0o077)
             ClaudeUsage.recordStatus()
@@ -40,6 +56,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         catalog.startBadgeUpdates()
         panels.update()
         panels.usage.start()
+        panels.extensions.start()
         panels.updates.startIfNeeded()
         screenSubscription = NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)
             .receive(on: RunLoop.main)
@@ -84,6 +101,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         screenSubscription = nil
         store.stop()
         catalog.stopBadgeUpdates()
+        panels.extensions.stop()
         panels.usage.stop()
         panels.close()
     }
@@ -104,6 +122,7 @@ final class ScreenPanels: NSObject, NSWindowDelegate {
     private let catalog: AppCatalog
     private let previews: WindowPreviews
     let usage = UsageIndicators()
+    lazy var extensions = ExtensionStore(usage: usage)
     let updates = AppUpdates()
     lazy var shortcuts = TaskbarShortcuts(store: store, open: { [weak self] in
         self?.toggleLauncher()
@@ -122,9 +141,15 @@ final class ScreenPanels: NSObject, NSWindowDelegate {
         self.catalog = catalog
         previews = WindowPreviews(store: store)
         super.init()
-        modeSubscription = catalog.$modes.sink { [weak self] modes in
-            self?.previews.dismiss()
-            self?.store.setHiddenApps(Set(modes.keys))
+        modeSubscription = catalog.$visibility.removeDuplicates().sink { [weak self] visibility in
+            guard let self else { return }
+            // Published emits before the catalog changes. Apply the incoming rules immediately.
+            if visibility.isPresenting != self.catalog.isPresenting {
+                self.closePopup()
+                if visibility.isPresenting { self.settingsWindow?.close() }
+            }
+            self.previews.dismiss()
+            self.store.setVisibility(visibility)
         }
     }
 
@@ -150,7 +175,7 @@ final class ScreenPanels: NSObject, NSWindowDelegate {
                 let view = ShelfView(
                     store: store,
                     catalog: catalog,
-                    usage: usage,
+                    extensions: extensions,
                     shortcuts: shortcuts,
                     displayID: id,
                     openSettings: { [weak self] in self?.showSettings() },
@@ -182,7 +207,11 @@ final class ScreenPanels: NSObject, NSWindowDelegate {
                         }
                     }
                 )
-                panel.controls.contentView = NSHostingView(rootView: view.modifier(ShelfSurface()))
+                let host = NSHostingView(rootView: view.modifier(ShelfSurface()))
+                // Only display changes should resize the controls, never their contents.
+                host.sizingOptions = []
+                panel.controls.contentView = host
+                panel.layout(in: frame)
                 panels[id] = panel
                 panel.orderFrontRegardless()
                 panel.addChildWindow(panel.controls, ordered: .above)
@@ -231,14 +260,15 @@ final class ScreenPanels: NSObject, NSWindowDelegate {
                 catalog.launch(app, onSuccess: dismiss)
             })
         case .calendar:
-            content = AnyView(CalendarPopup(dismiss: dismiss))
+            content = AnyView(CalendarPopup(catalog: catalog, dismiss: dismiss))
         case .sound:
-            content = AnyView(SoundPopup(dismiss: dismiss))
+            content = AnyView(SoundPopup(catalog: catalog, dismiss: dismiss))
         }
 
         let usable = screen.visibleFrame
         let size = CGSize(width: min(kind.size.width, usable.width), height: min(kind.size.height, usable.height))
-        let x = kind == .drawer ? shelf.frame.minX : shelf.frame.maxX - size.width
+        let control = kind == .drawer ? "launcher" : (kind == .calendar ? "clock" : "sound")
+        let x = extensions.leading.contains(control) ? shelf.frame.minX : shelf.frame.maxX - size.width
         let y = min(shelf.frame.maxY + 8, usable.maxY - size.height)
         let frame = CGRect(x: max(usable.minX, x), y: max(usable.minY, y), width: size.width, height: size.height)
         let panel = ShelfPopupPanel(contentRect: frame, dismiss: dismiss)
@@ -260,7 +290,8 @@ final class ScreenPanels: NSObject, NSWindowDelegate {
         previews.dismiss()
         catalog.reload()
         if settingsWindow == nil {
-            let settings = TaskbarSettings(catalog: catalog, store: store, shortcuts: shortcuts, updates: updates)
+            let settings = TaskbarSettings(catalog: catalog, store: store, shortcuts: shortcuts, updates: updates,
+                                           extensions: extensions)
             let window = NSWindow(contentViewController: NSHostingController(rootView: settings))
             window.styleMask = [.titled, .closable, .miniaturizable]
             window.title = "Taskbar Settings"
@@ -287,7 +318,7 @@ final class ScreenPanels: NSObject, NSWindowDelegate {
 }
 
 @MainActor
-private final class ShelfPanel: NSPanel {
+private final class ShelfPanel: NSPanel, NSWindowDelegate {
     let controls: NSPanel
     private var glassObserver: AnyCancellable?
 
@@ -316,17 +347,29 @@ private final class ShelfPanel: NSPanel {
                 }
             }
         ignoresMouseEvents = true
-        contentView = NSHostingView(rootView: BarBackdrop())
+        let backdrop = NSHostingView(rootView: BarBackdrop())
+        backdrop.sizingOptions = []
+        contentView = backdrop
         hasShadow = true
         setAccessibilityElement(false)
         controls.hasShadow = false
+        controls.delegate = self
         controls.acceptsMouseMovedEvents = true
         controls.setAccessibilityLabel("Taskbar")
     }
 
+    func windowDidResize(_ notification: Notification) {
+        let expected = Self.controlFrame(in: frame)
+        guard controls.frame != expected else { return }
+        controls.setFrame(expected, display: true)
+    }
+
     func layout(in frame: CGRect) {
-        setFrame(frame, display: true)
-        controls.setFrame(Self.controlFrame(in: frame), display: true)
+        for (panel, bounds) in [(self, frame), (controls, Self.controlFrame(in: frame))] {
+            panel.minSize = bounds.size
+            panel.maxSize = bounds.size
+            panel.setFrame(bounds, display: true)
+        }
     }
 
     private static func controlFrame(in frame: CGRect) -> CGRect {

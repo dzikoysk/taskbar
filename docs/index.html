@@ -23,11 +23,11 @@
     "applicationCategory": "UtilitiesApplication",
     "description": "A native Mac taskbar with separate window buttons, a keyboard launcher and a panel on each display.",
     "screenshot": "preview.png",
-    "featureList": ["Ungrouped window buttons", "Window previews", "Numbered keyboard shortcuts", "Multi-monitor taskbars"]
+    "featureList": ["Ungrouped window buttons", "Window previews", "Numbered keyboard shortcuts", "Presentation Mode", "Multi-monitor taskbars", "Keyboard app launcher", "JavaScript extensions with live reload"]
   }
   </script>
   <link rel="icon" href="taskbar.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="style.css?v=2">
   <script defer src="demo.js"></script>
 </head>
 <body>
@@ -37,6 +37,7 @@
     <nav aria-label="Main">
       <a href="./" aria-current="page">Overview</a>
       <a href="guide.html">Docs</a>
+      <a href="sponsor.html">Sponsor</a>
       <a class="git" href="https://github.com/dzikoysk/taskbar">GitHub <span aria-hidden="true">↗</span></a>
     </nav>
   </header>
@@ -127,6 +128,18 @@
         <a href="guide.html#slots">Window shortcuts →</a>
       </article>
       <article>
+        <svg class="diagram" aria-hidden="true" width="52" height="40" viewBox="0 0 52 40">
+          <g stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
+            <rect x="1" y="2" width="50" height="30" rx="5" fill="#cbf0e5"/>
+            <path d="M26 32v6m-9 0h18"/>
+          </g>
+          <path d="M22 10.5 33 17 22 23.5Z" fill="currentColor"/>
+        </svg>
+        <h2>Presentation Mode</h2>
+        <p>Choose which apps stay on the bar when you share your screen. Keep your editor and browser visible and hide chat apps and badges.</p>
+        <a href="guide.html#presentation">Choose what to show →</a>
+      </article>
+      <article>
         <div class="diagram screens" aria-hidden="true"><i></i><i></i></div>
         <h2>A bar on every display</h2>
         <p>Move a window to another screen and its button follows. Your clock, pins and launcher stay on the main display.</p>
@@ -137,6 +150,15 @@
         <h2>Search your apps</h2>
         <p>Double-tap Command and start typing. Choose a result with the arrow keys and press Return. Prefer Control? Switch keys in Settings.</p>
         <a href="guide.html#launcher">Launcher shortcuts →</a>
+      </article>
+      <article>
+        <svg class="diagram" aria-hidden="true" width="52" height="40" viewBox="0 0 52 40" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="1" y="4" width="50" height="32" rx="5" fill="#cbf0e5"/>
+          <path d="M18 14l-7 6 7 6m16-12 7 6-7 6m-5-15-6 18" fill="none"/>
+        </svg>
+        <h2>JavaScript extensions</h2>
+        <p>Build your own taskbar button in a single JavaScript file. Save it to see changes live, or try the built-in Codex and Claude usage indicators.</p>
+        <a href="guide.html#extensions">Create an extension →</a>
       </article>
     </section>
     <section class="questions" aria-labelledby="questions-title">
@@ -165,6 +187,7 @@
   <footer>
     <a class="brand" href="./"><img src="taskbar.svg" width="25" height="25" alt="">Taskbar</a>
     <a href="guide.html">Documentation</a>
+    <a href="sponsor.html">Sponsor</a>
     <a href="https://github.com/dzikoysk/taskbar">GitHub ↗</a>
   </footer>
 </body>

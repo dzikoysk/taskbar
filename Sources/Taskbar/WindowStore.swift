@@ -2,8 +2,10 @@ import AppKit
 import ApplicationServices
 import Combine
 import OSLog
+import Synchronization
 
 private let windowLog = Logger(subsystem: "io.taskbar.app", category: "Windows")
+private let windowCreated = Notification.Name("io.taskbar.windowCreated")
 
 private struct WindowIdentity: WindowIdentifier, Sendable {
     let pid: pid_t
@@ -28,6 +30,7 @@ private struct AppSnapshot {
 
 private struct ScanResult {
     var windows: [WindowSnapshot<WindowIdentity>] = []
+    var confirmedOpen: Set<WindowIdentity> = []
     var unreachable: Set<pid_t> = []
 }
 
@@ -35,6 +38,71 @@ private struct WindowFit: Equatable {
     let identity: WindowIdentity
     let frame: CGRect
     let size: CGSize
+}
+
+struct DesktopRestore<Window: Hashable & Sendable>: Sendable {
+    private struct Target: Sendable {
+        let window: Window
+        let appID: String?
+        let presentationOnly: Bool
+
+        func allowed(in visibility: AppVisibility) -> Bool {
+            if visibility.isPresenting { return appID.map(visibility.includes) == true }
+            return !presentationOnly
+        }
+    }
+
+    private var saved: [Target] = []
+    private var expectedOpen: Set<Window> = []
+
+    mutating func beginShowDesktop(open: Set<Window>, minimized: [Window], appID: (Window) -> String?) {
+        expectedOpen = open
+        // Never downgrade a window deferred from an earlier Show Desktop.
+        saved.removeAll { $0.presentationOnly }
+        let deferred = Set(saved.map(\.window))
+        for window in minimized where !deferred.contains(window) {
+            guard let id = appID(window) else { continue }
+            saved.append(Target(window: window, appID: id, presentationOnly: true))
+        }
+    }
+
+    mutating func record(_ window: Window, appID: String?) {
+        expectedOpen.remove(window)
+        saved.removeAll { $0.window == window }
+        saved.append(Target(window: window, appID: appID, presentationOnly: false))
+    }
+
+    @discardableResult
+    mutating func cancelIfChanged(open: Set<Window>) -> Bool {
+        guard !saved.isEmpty, !open.isSubset(of: expectedOpen) else { return false }
+        self = Self()
+        return true
+    }
+
+    mutating func discardQuitApps(stillRunning: (Window) -> Bool) {
+        saved.removeAll { !stillRunning($0.window) }
+        if saved.isEmpty {
+            expectedOpen.removeAll()
+        } else {
+            expectedOpen = expectedOpen.filter(stillRunning)
+        }
+    }
+
+    func hasTargets(in visibility: AppVisibility) -> Bool {
+        saved.contains { $0.allowed(in: visibility) }
+    }
+
+    mutating func restore(in visibility: AppVisibility, needsRetry: (Window) -> Bool) {
+        saved.removeAll { target in
+            guard target.allowed(in: visibility), !needsRetry(target.window) else { return false }
+            expectedOpen.insert(target.window)
+            return true
+        }
+    }
+
+    mutating func finishRestore(in visibility: AppVisibility) {
+        saved.removeAll { $0.presentationOnly && !$0.allowed(in: visibility) }
+    }
 }
 
 @MainActor
@@ -51,23 +119,29 @@ final class WindowStore: ObservableObject {
     private let actions = DispatchQueue(label: "io.taskbar.window-actions", qos: .userInitiated)
     private var workspaceSubscriptions: Set<AnyCancellable> = []
     private var refreshTimer: Timer?
+    private var creationObserver: (pid: pid_t, observer: AXObserver)?
     private var scanning = false
     private var readingPreview = false
     private var shouldRescan = false
     private var inventory = WindowInventory<WindowIdentity>()
     private var appNames: [pid_t: String] = [:]
     private var appIDs: [pid_t: String] = [:]
-    private var hiddenAppIDs: Set<String> = []
+    private var visibility = AppVisibility()
     private var icons: [pid_t: NSImage] = [:]
     private var displays: [ShelfDisplay] = []
     private var shelfHeight: CGFloat = 0
     private var lastWindowFit: WindowFit?
     private var pendingToggle: Task<Void, Never>?
     private var minimizeTimeout: Task<Void, Never>?
-    private var desktopWindows: [WindowIdentity] = []
+    private var desktopWindows = DesktopRestore<WindowIdentity>()
+    private nonisolated let restoreCancelled = Atomic<Bool>(false)
 
     func start() {
         _ = AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), 0.35)
+        NotificationCenter.default.publisher(for: windowCreated)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.refresh() }
+            .store(in: &workspaceSubscriptions)
         let workspace = NSWorkspace.shared.notificationCenter
         for name in [
             NSWorkspace.didLaunchApplicationNotification,
@@ -93,6 +167,7 @@ final class WindowStore: ObservableObject {
 
     func stop() {
         cancelPendingToggle()
+        observeCreation(in: nil)
         refreshTimer?.invalidate()
         refreshTimer = nil
         workspaceSubscriptions.removeAll()
@@ -106,9 +181,11 @@ final class WindowStore: ObservableObject {
         refresh()
     }
 
-    func setHiddenApps(_ ids: Set<String>) {
+    func setVisibility(_ visibility: AppVisibility) {
         cancelPendingToggle()
-        hiddenAppIDs = ids
+        if changingDesktop { restoreCancelled.store(true, ordering: .relaxed) }
+        self.visibility = visibility
+        isDesktopShown = desktopWindows.hasTargets(in: visibility)
         publishWindows()
     }
 
@@ -196,19 +273,26 @@ final class WindowStore: ObservableObject {
     private func changeDesktop(restoring: Bool) {
         guard isTrusted else { changingDesktop = false; return }
         let savedWindows = desktopWindows
-        actions.async { [weak self] in
-            let remaining: [WindowIdentity]
-            if restoring {
-                remaining = savedWindows.filter { Self.needsDesktopRestore($0) }
+        restoreCancelled.store(false, ordering: .relaxed)
+        actions.async { [weak self, visibility] in
+            var remaining = savedWindows
+            // A manual restore can beat the next background scan.
+            let apps = Self.runningApps()
+            let scan = Self.scan(apps.map { AppSnapshot(pid: $0.processIdentifier, isFrontmost: false) })
+            let changed = remaining.cancelIfChanged(open: scan.confirmedOpen)
+            let undo = restoring && !changed
+            if undo {
+                remaining.restore(in: visibility) { self?.needsDesktopRestore($0) ?? true }
             } else {
                 let frames = Self.visibleWindowFrames()
-                let apps = NSWorkspace.shared.runningApplications.compactMap { app -> AppSnapshot? in
-                    guard app.activationPolicy == .regular, frames[app.processIdentifier] != nil else { return nil }
-                    return AppSnapshot(pid: app.processIdentifier, isFrontmost: false)
-                }
-                let targets = Dictionary(grouping: Self.scan(apps).windows.filter { !$0.isMinimized }, by: { $0.identity.pid })
-                remaining = targets.flatMap { pid, windows in
-                    windows.compactMap { window in
+                let ids = Self.applicationIDs(apps)
+                let minimized = scan.windows.filter(\.isMinimized).map(\.identity)
+                let open = scan.windows.filter { !$0.isMinimized }
+                remaining.beginShowDesktop(open: Set(open.map(\.identity)), minimized: minimized) { ids[$0.pid] }
+                let targets = Dictionary(grouping: open, by: { $0.identity.pid })
+                for (pid, windows) in targets {
+                    let appID = ids[pid]
+                    for window in windows {
                         let identity = window.identity
                         guard let bounds = window.frame, let onScreen = frames[pid],
                               onScreen.contains(where: { Self.sameFrame($0, bounds) }),
@@ -216,26 +300,32 @@ final class WindowStore: ObservableObject {
                                   other.identity != identity && other.frame.map { Self.sameFrame($0, bounds) } == true
                               }),
                               Self.attribute(identity.element, kAXMinimizedAttribute) == false,
-                              Self.setMinimized(true, on: identity) else { return nil }
-                        return identity
+                              Self.setMinimized(true, on: identity) else { continue }
+                        remaining.record(identity, appID: appID)
                     }
                 }
             }
-            Task { @MainActor in
+            Task { @MainActor [remaining] in
                 guard let self else { return }
-                self.changingDesktop = false
                 self.desktopWindows = remaining
-                self.isDesktopShown = !self.desktopWindows.isEmpty
+                if undo && !self.restoreCancelled.load(ordering: .relaxed) {
+                    self.desktopWindows.finishRestore(in: self.visibility)
+                }
+                self.isDesktopShown = self.desktopWindows.hasTargets(in: self.visibility)
+                self.changingDesktop = false
                 self.refresh()
             }
         }
     }
 
-    nonisolated private static func needsDesktopRestore(_ window: WindowIdentity) -> Bool {
+    nonisolated private func needsDesktopRestore(_ window: WindowIdentity) -> Bool {
+        guard !restoreCancelled.load(ordering: .relaxed) else { return true }
         var value: CFTypeRef?
         let result = AXUIElementCopyAttributeValue(window.element, kAXMinimizedAttribute as CFString, &value)
         if result == .cannotComplete { return NSRunningApplication(processIdentifier: window.pid)?.isTerminated == false }
-        return result == .success && value as? Bool == true && !setMinimized(false, on: window)
+        guard result == .success, value as? Bool == true else { return false }
+        // The user can switch modes or uncheck this app during the AX read.
+        return restoreCancelled.load(ordering: .relaxed) || !Self.setMinimized(false, on: window)
     }
 
     nonisolated private static func visibleWindowFrames() -> [pid_t: [CGRect]] {
@@ -394,10 +484,53 @@ final class WindowStore: ObservableObject {
         refresh()
     }
 
+    nonisolated private static func runningApps() -> [NSRunningApplication] {
+        let thisPID = ProcessInfo.processInfo.processIdentifier
+        return NSWorkspace.shared.runningApplications.filter {
+            $0.activationPolicy == .regular && $0.processIdentifier != thisPID && !$0.isTerminated
+        }
+    }
+
+    nonisolated private static func applicationIDs(_ apps: [NSRunningApplication]) -> [pid_t: String] {
+        Dictionary(apps.compactMap { app -> (pid_t, String)? in
+            guard let id = app.bundleIdentifier ?? app.bundleURL?.standardizedFileURL.path else { return nil }
+            return (app.processIdentifier, id)
+        }, uniquingKeysWith: { first, _ in first })
+    }
+
+    // A window can open and minimize between two scans. The normal polling
+    // path still handles apps that don't send AXWindowCreated.
+    private func observeCreation(in pid: pid_t?) {
+        guard creationObserver?.pid != pid else { return }
+        if let old = creationObserver {
+            CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(old.observer), .commonModes)
+            creationObserver = nil
+        }
+        guard let pid else { return }
+        var result: AXObserver?
+        guard AXObserverCreate(pid, { _, _, _, _ in
+            NotificationCenter.default.post(name: windowCreated, object: nil)
+        }, &result) == .success, let observer = result else { return }
+        creationObserver = (pid, observer)
+        CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .commonModes)
+        nonisolated(unsafe) let registration = observer
+        scanner.async { [weak self] in
+            let status = AXObserverAddNotification(registration, AXUIElementCreateApplication(pid),
+                                                   kAXWindowCreatedNotification as CFString, nil)
+            if status == .cannotComplete {
+                Task { @MainActor in
+                    guard self?.creationObserver?.observer === registration else { return }
+                    self?.observeCreation(in: nil)
+                }
+            }
+        }
+    }
+
     private func refresh() {
         let trusted = AXIsProcessTrusted()
         if isTrusted != trusted { isTrusted = trusted }
         guard trusted else {
+            observeCreation(in: nil)
             inventory.clear()
             lastWindowFit = nil
             if !windows.isEmpty { publishWindows() }
@@ -408,22 +541,16 @@ final class WindowStore: ObservableObject {
             return
         }
 
-        let workspace = NSWorkspace.shared
-        let thisPID = ProcessInfo.processInfo.processIdentifier
-        let frontPID = workspace.frontmostApplication?.processIdentifier
-        let apps = workspace.runningApplications.filter {
-            $0.activationPolicy == .regular && $0.processIdentifier != thisPID && !$0.isTerminated
-        }
+        let frontPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        observeCreation(in: refreshTimer != nil && BarOptions.previewsEnabled ? frontPID : nil)
+        let apps = Self.runningApps()
         let candidates = apps.map {
             AppSnapshot(pid: $0.processIdentifier, isFrontmost: $0.processIdentifier == frontPID)
         }
         let names = Dictionary(apps.map {
             ($0.processIdentifier, $0.localizedName ?? "Window")
         }, uniquingKeysWith: { first, _ in first })
-        let ids = Dictionary(apps.compactMap { app -> (pid_t, String)? in
-            guard let id = app.bundleIdentifier ?? app.bundleURL?.standardizedFileURL.path else { return nil }
-            return (app.processIdentifier, id)
-        }, uniquingKeysWith: { first, _ in first })
+        let ids = Self.applicationIDs(apps)
 
         scanning = true
         scanner.async { [weak self] in
@@ -444,6 +571,14 @@ final class WindowStore: ObservableObject {
     }
 
     private func reconcile(_ result: ScanResult, names: [pid_t: String]) {
+        // A scan started before Show Desktop may still report the old state.
+        // Completing a desktop change always requests a fresh scan.
+        if !changingDesktop && !shouldRescan {
+            desktopWindows.discardQuitApps { names[$0.pid] != nil }
+            desktopWindows.cancelIfChanged(open: result.confirmedOpen)
+            let canRestore = desktopWindows.hasTargets(in: visibility)
+            if isDesktopShown != canRestore { isDesktopShown = canRestore }
+        }
         let visibleApps = names.keys.filter { isVisibleApp($0) }
         inventory.reconcile(result.windows, unreachable: result.unreachable, at: ProcessInfo.processInfo.systemUptime,
                             running: Set(visibleApps))
@@ -493,7 +628,7 @@ final class WindowStore: ObservableObject {
     }
 
     private func isVisibleApp(_ pid: pid_t) -> Bool {
-        appIDs[pid].map { !hiddenAppIDs.contains($0) } ?? true
+        visibility.showsWindows(for: appIDs[pid])
     }
 
     private func publishWindows() {
@@ -524,8 +659,11 @@ final class WindowStore: ObservableObject {
 
                 let title: String? = attribute(window, kAXTitleAttribute)
                 let minimized: Bool? = attribute(window, kAXMinimizedAttribute)
+                let identity = WindowIdentity(pid: app.pid, element: window)
+                // A failed AX read is not proof that the user restored a window.
+                if minimized == false { result.confirmedOpen.insert(identity) }
                 result.windows.append(WindowSnapshot(
-                    identity: WindowIdentity(pid: app.pid, element: window),
+                    identity: identity,
                     title: title.flatMap { $0.isEmpty ? nil : $0 },
                     frame: windowFrame(window),
                     isMinimized: minimized ?? false,

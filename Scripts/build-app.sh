@@ -81,6 +81,8 @@ swift Scripts/Icon.swift "$stage/Taskbar.iconset"
 iconutil --convert icns --output "$app/Contents/Resources/Taskbar.icns" "$stage/Taskbar.iconset"
 install -m 755 "$binary_dir/Taskbar" "$app/Contents/MacOS/Taskbar"
 install -m 644 "$root/Resources/Info.plist" "$app/Contents/Info.plist"
+mkdir "$app/Contents/Resources/Extensions"
+install -m 644 Resources/Extensions/* "$app/Contents/Resources/Extensions/"
 [[ "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app/Contents/Info.plist")" == io.taskbar.app ]]
 if $updates; then
     bash Scripts/sparkle.sh "$stage/sparkle"

@@ -23,6 +23,7 @@
     <nav aria-label="Main">
       <a href="./">Overview</a>
       <a href="guide.html" aria-current="page">Docs</a>
+      <a href="sponsor.html">Sponsor</a>
       <a class="git" href="https://github.com/dzikoysk/taskbar">GitHub <span aria-hidden="true">↗</span></a>
     </nav>
   </header>
@@ -36,8 +37,10 @@
       <a href="#slots">Window numbers</a>
       <a href="#launcher">Launcher and pins</a>
       <a href="#customize">Themes and app rules</a>
+      <a href="#presentation">Presentation Mode</a>
       <a href="#displays">Multiple displays</a>
-      <a href="#usage">Usage indicators</a>
+      <a href="#extensions">JavaScript extensions</a>
+      <a href="#usage">Built-in extensions</a>
       <span class="toc">Help</span>
       <a href="#troubleshooting">Troubleshooting</a>
       <a href="#updates">Update or uninstall</a>
@@ -80,7 +83,7 @@ open dist/Taskbar.app</code></pre></div>
           <dt>Reorder</dt><dd>Drag a button left or right, or right-click and choose Move Left or Move Right. The order lasts for the current session.</dd>
           <dt>Preview</dt><dd>Hover over a button and move onto its preview to keep it open. The X closes the actual window. Spotify has previous, play/pause and next controls.</dd>
           <dt>Quit an app</dt><dd>Right-click a window button and choose Quit. Choose Close Window to close just that window.</dd>
-          <dt>Show Desktop</dt><dd>Click the narrow strip at the far right to minimize eligible windows on all displays. Click it again to restore the windows Taskbar minimized.</dd>
+          <dt>Show Desktop</dt><dd>Click the narrow strip at the far right to minimize eligible windows on all displays. Click again to undo. If you open or restore a window yourself, the next click shows the desktop again. In <a href="#presentation">Presentation Mode</a>, undo restores only windows from selected apps.</dd>
         </dl>
         <h3 id="dock">Using Taskbar with the macOS Dock</h3>
         <p>Taskbar leaves the Dock settings alone. If the Dock is visible along the bottom, Taskbar sits above it. For a single Windows-style taskbar, open <strong>System Settings → Desktop &amp; Dock</strong> and turn on <strong>Automatically hide and show the Dock</strong>. You can also move the Dock to the left or right.</p>
@@ -113,14 +116,55 @@ open dist/Taskbar.app</code></pre></div>
         </dl>
         <div class="tip">Exclusion changes what the bar displays. Window fitting and Show Desktop can still affect an excluded app.</div>
       </section>
+      <section id="presentation">
+        <h2>Presentation Mode</h2>
+        <p>Before sharing your screen, open <strong>Settings → Applications</strong> and check <strong>Present</strong> for each app you want to show, such as your editor and browser. You can also right-click an app and choose <strong>Taskbar display → Show in Presentation Mode</strong>.</p>
+        <p>Right-click the bar and select <strong>Presentation Mode</strong>. A small display icon appears on each bar. Only selected apps appear in the launcher, Quick Access, pins and window buttons. Excluded apps stay hidden. Window numbers follow the visible buttons. Badges and usage indicators disappear while presenting.</p>
+        <p>You can click <strong>Show Desktop</strong> before turning on Presentation Mode. The next click restores only windows from selected apps, including any that were already minimized. To bring back the other windows Taskbar minimized, turn off Presentation Mode and click the strip again.</p>
+        <p>Taskbar remembers the mode and your choices across restarts. Right-click the bar and uncheck <strong>Presentation Mode</strong> to return to your usual layout.</p>
+        <div class="tip"><strong>Check your screen before sharing.</strong> Taskbar filters its own controls. It leaves other windows, the Dock and macOS notifications alone. Settings still lists every app, and all windows of a selected app can show their titles and previews.</div>
+      </section>
       <section id="displays">
         <h2>Multiple displays</h2>
-        <p>Choose your main display in <strong>System Settings → Displays</strong>. It hosts the launcher, tray, indicators and system controls. All other displays show only their own window buttons.</p>
+        <p>Choose your main display in <strong>System Settings → Displays</strong>. It hosts the launcher, tray, indicators and system controls. Other displays show their own window buttons and any extensions you choose for all displays.</p>
         <p>Drag a window across screens. Its button moves to the display containing the largest part of the window. A minimized window stays on its last display while that display is connected. Disconnect the external screens and the laptop takes over the full bar.</p>
       </section>
+      <section id="extensions">
+        <h2>JavaScript extensions</h2>
+        <p>Open <strong>Settings → Extensions → New Extension</strong>, enter a name and click <strong>Create Extension</strong>. Taskbar opens your project in Finder. Naming it <code>My counter</code> creates <code>~/.config/taskbar/extensions/My counter.taskbar/</code>.</p>
+        <p>Open that folder in an editor or coding agent. Start with <code>README.md</code> for a walkthrough and a sample prompt. Edit <code>index.js</code> to change the button. The included <code>taskbar.d.ts</code> provides editor hints. Only <code>index.js</code> runs inside a project.</p>
+        <p>Review the code and enable the extension in Settings. Click to count, then right-click to reset. Save changes to reload. To get back to the project, choose <strong>Options and console → Open Folder</strong>.</p>
+        <p>Prefer a single file? Save this example as <code>~/.config/taskbar/extensions/utc.js</code>. Each script starts off. Enable it in Extensions after reviewing its source.</p>
+        <div class="code"><pre><code>taskbar.extension({
+  name: "UTC clock",
+  icon: "globe",
+  refresh: "10s",
+  render() {
+    return { text: new Date().toISOString().slice(11, 16) + " UTC" }
+  }
+})</code></pre></div>
+        <p>Click <strong>Show Source</strong> to read or copy the JavaScript for any extension, including Codex and Claude. To adapt a built-in, save a copy under a new filename in your extensions folder. Leave the app bundle intact.</p>
+        <p>To remove a local extension, click the trash icon beside <strong>Show Source</strong> and confirm <strong>Move to Trash</strong>. Taskbar moves the single script or the entire project folder and keeps its settings and saved data. To undo, put it back in its original location and enable it again. You can turn off built-in extensions with their switches.</p>
+        <p>The <a href="https://github.com/dzikoysk/taskbar/blob/main/Resources/Extensions/taskbar.d.ts">type definitions</a> also work with JavaScript editors. Scripts run in a fresh JavaScriptCore process with an eight-second limit. Use <code>taskbar.storage</code> for state between runs. Open <strong>Options and console</strong> to change settings and see the last 20 log messages.</p>
+        <h3 id="extension-agents">Build with an AI agent</h3>
+        <p>In <strong>Settings → Extensions → Agent Setup</strong>, choose <strong>Copy Agent Prompt</strong>. Paste it into a new local session and finish the last sentence. The command points to your copy of Taskbar. For an app in Applications, try this prompt.</p>
+        <div class="code"><pre><code>Run /Applications/Taskbar.app/Contents/MacOS/Taskbar --extension-guide
+and follow the guide to create a battery indicator that turns red
+below 20% and opens Battery settings when clicked.</code></pre></div>
+        <p>For a chat without terminal access, use <strong>Copy AI Instructions</strong> instead. Paste the API and example along with your request. Review the generated code before enabling it.</p>
+        <h3>Optional MCP setup</h3>
+        <p>For repeat use, select <strong>Agent Setup → Copy MCP Config</strong>. Merge the <code>taskbar</code> entry into your client's <code>mcpServers</code> JSON. If the client uses a different format, set its stdio command to the copied executable path and pass <code>--mcp</code> as the only argument. Update the path if you move Taskbar.</p>
+        <p>For Codex CLI or Claude Code, you can register the server from the terminal instead. Choose the command for your client and adjust the app path if needed.</p>
+        <div class="code"><pre><code>codex mcp add taskbar -- /Applications/Taskbar.app/Contents/MacOS/Taskbar --mcp</code></pre></div>
+        <div class="code"><pre><code>claude mcp add taskbar -- /Applications/Taskbar.app/Contents/MacOS/Taskbar --mcp</code></pre></div>
+        <p>Start a new session and ask the agent to call <code>taskbar_extension_guide</code> before building your extension. The tool takes no arguments and returns the same instructions, API and example. It cannot install or enable scripts. The agent needs its own file access to save your extension.</p>
+        <h3>Layout and visibility</h3>
+        <p>In <strong>Settings → Layout</strong>, drag controls above Windows to place them on the left or below it to place them on the right. Show Desktop stays at the far right. In an extension's options, choose <strong>All displays</strong> to repeat it across monitors. Local extensions can also opt into Presentation Mode. Hidden extensions keep running.</p>
+        <div class="tip"><strong>Use trusted scripts.</strong> Taskbar reads each definition by running the top level, even when disabled. Data and action APIs are only available once enabled. Requested access comes from the script. Observed access lists calls from completed runs since reload. Undeclared calls are flagged and still allowed. Scripts can send data over HTTPS. Keep secrets out of settings, storage and logs.</div>
+      </section>
       <section id="usage">
-        <h2>Usage indicators</h2>
-        <p>Choose either indicator in <strong>Behavior</strong>. Both are off on fresh installs. Hover over the percentage to see the usage period. A dash means no current reading is available.</p>
+        <h2>Built-in extensions</h2>
+        <p>Taskbar includes usage indicators for Codex and Claude. Enable either one in <strong>Settings → Extensions</strong>. Both are off on fresh installs. Hover over the percentage to see the usage period. A dash means no current reading is available.</p>
         <h3>Codex</h3>
         <p>Taskbar runs the signed-in Codex CLI about every two minutes. It checks <code>~/.local/bin/codex</code>, <code>/opt/homebrew/bin/codex</code> and <code>/usr/local/bin/codex</code> in that order. Only enable this if you trust the installed CLI. It may contact OpenAI using your account.</p>
         <h3>Claude</h3>
@@ -166,6 +210,7 @@ open dist/Taskbar.app</code></pre></div>
   <footer>
     <a class="brand" href="./"><img src="taskbar.svg" width="25" height="25" alt="">Taskbar</a>
     <a href="guide.html">Documentation</a>
+    <a href="sponsor.html">Sponsor</a>
     <a href="https://github.com/dzikoysk/taskbar">GitHub ↗</a>
   </footer>
 </body>

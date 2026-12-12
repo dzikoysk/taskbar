@@ -1,0 +1,186 @@
+import Foundation
+
+@main
+struct ExtensionChecks {
+    @MainActor static func main() async throws {
+        if CommandLine.arguments.dropFirst() == ["--extension-worker"] {
+            ExtensionWorker.main()
+            return
+        }
+        let executable = "/Users/Test's folder/Taskbar.app/Contents/MacOS/Taskbar"
+        let config = try ExtensionGuide.config(executable: executable)
+        let json = try JSONSerialization.jsonObject(with: Data(config.utf8)) as? [String: [String: [String: Any]]]
+        let server = json?["mcpServers"]?["taskbar"]
+        precondition(server?["command"] as? String == executable && server?["args"] as? [String] == ["--mcp"])
+        precondition(ExtensionGuide.prompt(executable: executable).contains("Test'\\''s folder"))
+        let starter = try ExtensionResources.read("starter.js")
+        var request = ExtensionRequest(source: starter, action: "inspect")
+        var result = await ExtensionWorker.run(request)
+        precondition(result.manifest?.permissions == ["storage"] && result.observed.isEmpty, "\(result)")
+        request = ExtensionRequest(source: starter, action: "click", settings: ["label": "Tasks"])
+        result = await ExtensionWorker.run(request)
+        precondition(result.item?.text == "Tasks 1" && result.storage["count"] == "1" && result.observed == ["storage"])
+        precondition(result.log == ["Count 1"] && result.item?.menu.first?.id == "reset")
+        request = ExtensionRequest(source: starter, action: "menu:reset", storage: result.storage)
+        result = await ExtensionWorker.run(request)
+        precondition(result.item?.text == "Count 0")
+        for name in ["codex", "claude"] {
+            let code = try ExtensionResources.read(name + ".js")
+            let reading = UsageReading(percent: 13.6, minutes: 300, resetsAt: nil)
+            result = await ExtensionWorker.run(ExtensionRequest(source: code, action: "render", codex: reading, claude: reading))
+            precondition(result.item?.text == "14%" && result.observed == ["usage:" + name])
+            result = await ExtensionWorker.run(ExtensionRequest(source: code, action: "render"))
+            precondition(result.item?.text == "–")
+        }
+        let script = """
+        taskbar.extension({ name: "Test", async render() {
+          const value = await Promise.resolve("OK")
+          return { text: value, badge: true, popover: "Info" }
+        }, onClick() { taskbar.openURL("https://example.com") } })
+        """
+        result = await ExtensionWorker.run(ExtensionRequest(source: script, action: "click"))
+        precondition(result.item?.text == "OK" && result.item?.badge == true && result.item?.popover == "Info")
+        precondition(result.observed == ["open:example.com"] && result.openURL?.host == "example.com")
+        let oversized = """
+        taskbar.extension({name:"Test",render(){
+          try { taskbar.storage.set("large","x".repeat(20000)) } catch (e) { console.log(e) }
+          return {text:"ok"}
+        }})
+        """
+        result = await ExtensionWorker.run(ExtensionRequest(source: oversized, action: "render"))
+        precondition(result.storage.isEmpty && result.log.first?.contains("16 KB") == true)
+        for source in ["invalid (", "taskbar.extension({name:'Oops',render(){throw Error('broken')}})",
+                       "taskbar.extension({name:'Oops',render(){taskbar.openURL('https://example.com')}})",
+                       "taskbar.extension({name:'Oops',async render(){await taskbar.fetchJSON('file:///etc/hosts')}})"] {
+            let invalid = await ExtensionWorker.run(ExtensionRequest(source: source, action: "render"))
+            precondition(invalid.error != nil && invalid.openURL == nil)
+        }
+
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        let suite = "io.taskbar.test." + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let file = directory.appending(path: "test.js")
+        try starter.write(to: file, atomically: true, encoding: .utf8)
+        defaults.set(true, forKey: "showClaude")
+        let manager = ExtensionStore(usage: UsageIndicators(), directory: directory, defaults: defaults)
+        let projectName = #"Bill's "Focus""#
+        let project = try manager.createProject(named: projectName)
+        let projectID = "local.\(projectName).taskbar/index.js"
+        let index = project.appending(path: "index.js")
+        let example = try String(contentsOf: index, encoding: .utf8)
+        let types = try String(contentsOf: project.appending(path: "taskbar.d.ts"), encoding: .utf8)
+        let readme = try String(contentsOf: project.appending(path: "README.md"), encoding: .utf8)
+        let bundledTypes = try ExtensionResources.read("taskbar.d.ts")
+        precondition(types == bundledTypes && readme.contains("index.js") && readme.contains("taskbar.d.ts"))
+        for invalid in ["", "  ", "../escape", ".hidden", "a:b", projectName] {
+            do {
+                _ = try manager.createProject(named: invalid)
+                fatalError("Created a project with an invalid or duplicate name")
+            } catch {}
+        }
+        let entries = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+        precondition(entries.count == 2)
+        try starter.write(to: project.appending(path: "extra.js"), atomically: true, encoding: .utf8)
+        try FileManager.default.createSymbolicLink(at: directory.appending(path: "link.taskbar"), withDestinationURL: project)
+        manager.start()
+        defer { manager.stop() }
+        let id = "local.test.js"
+        func wait(_ condition: () -> Bool, line: Int = #line) async throws {
+            for _ in 0..<100 {
+                if condition() { return }
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            fatalError("Extension check timed out at line \(line): \(manager.plugins[id]?.error ?? "no error")")
+        }
+        try await wait { manager.plugins[id]?.manifest != nil && manager.plugins["builtin.claude"]?.item != nil }
+        try await wait { manager.plugins[projectID]?.manifest?.name == projectName }
+        precondition(manager.plugins[projectID]?.enabled == false && manager.plugins.count == 4)
+        manager.setEnabled(true, id: projectID)
+        try await wait { manager.plugins[projectID]?.item?.text == "Count 0" }
+        manager.run(projectID, action: "click")
+        try await wait { manager.plugins[projectID]?.item?.text == "Count 1" }
+        try example.replacingOccurrences(of: #""Count""#, with: #""Tasks""#).write(to: index, atomically: true, encoding: .utf8)
+        try await wait { manager.plugins[projectID]?.item?.text == "Tasks 1" }
+        for protected in ["builtin.codex", "builtin.claude", "unknown"] {
+            precondition((try? manager.removal(for: protected)) == nil)
+        }
+        let removal = try manager.removal(for: projectID)
+        precondition(removal.isProject && removal.target.resolvingSymlinksInPath().path == project.resolvingSymlinksInPath().path,
+                     "\(removal.target) vs \(project)")
+        manager.setPresented(true, id: projectID)
+        manager.setDisplays(true, id: projectID)
+        do {
+            try manager.remove(removal) { _ in throw CocoaError(.fileWriteNoPermission) }
+            fatalError("The failed Trash operation should have thrown")
+        } catch CocoaError.fileWriteNoPermission {}
+        precondition(manager.plugins[projectID]?.enabled == true && manager.order.contains(projectID))
+        let trash = directory.appending(path: ".trash")
+        try FileManager.default.createDirectory(at: trash, withIntermediateDirectories: false)
+        func moveToTrash(_ item: URL) throws {
+            try FileManager.default.moveItem(at: item, to: trash.appending(component: item.lastPathComponent))
+        }
+        manager.run(projectID, action: "click")
+        try manager.remove(removal, moveToTrash: moveToTrash)
+        precondition(manager.plugins[projectID] == nil && !manager.order.contains(projectID))
+        precondition(FileManager.default.fileExists(atPath: trash.appending(component: project.lastPathComponent)
+            .appending(path: "extra.js").path))
+        precondition(FileManager.default.fileExists(atPath: file.path))
+        for key in ["enabled", "present", "displays"] {
+            precondition(defaults.object(forKey: "extension." + key + "." + projectID) == nil)
+        }
+        precondition(defaults.dictionary(forKey: "extension.storage." + projectID)?["count"] as? String == "1")
+        print("Projects: verified scaffolding, naming, discovery, isolation, live edits and removal.")
+        precondition(manager.plugins[id]?.enabled == false && manager.plugins["builtin.codex"]?.enabled == false)
+        manager.setEnabled(true, id: id)
+        try await wait { manager.plugins[id]?.item?.text == "Count 0" }
+        manager.refresh(id)
+        manager.run(id, action: "click")
+        manager.run(id, action: "click")
+        try await wait { manager.plugins[id]?.item?.text == "Count 2" }
+        manager.move([manager.order.firstIndex(of: id)!], to: 0)
+        let reopened = ExtensionStore(usage: UsageIndicators(), directory: directory, defaults: defaults)
+        precondition(reopened.leading.first == id && reopened.trailing.contains("clock"))
+        try "bad (".write(to: file, atomically: true, encoding: .utf8)
+        try await wait { manager.plugins[id]?.error != nil }
+        let updated = starter.replacingOccurrences(of: #"["storage"]"#, with: "[]")
+        try updated.write(to: file, atomically: true, encoding: .utf8)
+        try await wait { manager.plugins[id]?.item?.text == "Count 2" }
+        precondition(manager.plugins[id]?.undeclared == ["storage"])
+        manager.setEnabled(false, id: id)
+        precondition(manager.plugins[id]?.item == nil)
+        manager.setEnabled(true, id: id)
+        manager.setPresented(true, id: id)
+        manager.stop()
+        try FileManager.default.removeItem(at: file)
+        reopened.start()
+        defer { reopened.stop() }
+        try await wait { !reopened.order.contains(id) }
+        try starter.write(to: file, atomically: true, encoding: .utf8)
+        try await wait { reopened.plugins[id]?.manifest != nil }
+        precondition(reopened.plugins[id]?.enabled == false && reopened.plugins[id]?.present == false)
+        let original = try reopened.removal(for: id)
+        precondition(!original.isProject && original.target.resolvingSymlinksInPath().path == file.resolvingSymlinksInPath().path)
+        try FileManager.default.moveItem(at: file, to: directory.appending(path: ".previous"))
+        try starter.write(to: file, atomically: true, encoding: .utf8)
+        do {
+            try reopened.remove(original, moveToTrash: moveToTrash)
+            fatalError("A replaced file should require fresh confirmation")
+        } catch {}
+        try reopened.remove(reopened.removal(for: id), moveToTrash: moveToTrash)
+        precondition(reopened.plugins[id] == nil && !reopened.order.contains(id))
+        precondition(FileManager.default.fileExists(atPath: trash.appending(path: "test.js").path))
+        print("Removal: verified project and single-file moves, built-in protection, failure and replacement.")
+        let hang = ExtensionRequest(source: "while(true){}", action: "inspect")
+        async let timeout = ExtensionWorker.run(hang)
+        let healthy = await ExtensionWorker.run(request)
+        precondition(healthy.item?.text == "Count 0")
+        let stopped = await timeout
+        precondition(stopped.error?.contains("timed out") == true, "\(stopped)")
+        print("Extensions: verified JS actions, access reporting, isolation, timeout, usage migration, layout and hot reload.")
+    }
+}

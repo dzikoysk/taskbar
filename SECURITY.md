@@ -31,6 +31,18 @@ The usage integrations are optional and off by default.
 
 To uninstall, quit Taskbar, revoke its permissions, remove the optional status line command, then remove the app. You can also remove Taskbar's defaults and its own Application Support folder. Keep your local signing fingerprint if you plan to rebuild.
 
+## JavaScript extensions
+
+The optional `--mcp` server communicates over standard input and output. Its only tool, `taskbar_extension_guide`, returns the bundled API, example and development instructions. It does not expose installed scripts, settings, usage readings or window data. Taskbar does not register itself with AI clients. A coding agent's own file and terminal permissions are separate.
+
+Only put trusted scripts in `~/.config/taskbar/extensions/`. Taskbar loads top-level `.js` files and the `index.js` inside each direct `.taskbar` project folder. Taskbar evaluates top-level JavaScript to read each definition, including disabled scripts, with data and action APIs unavailable during inspection. Enabling a script runs its handlers. Changes to an enabled file reload automatically. Replacing a file at the same path can keep its enabled state. Disable it before replacing it with someone else's code.
+
+Each invocation runs in a separate JavaScriptCore worker with an eight-second deadline. This limits hangs. It is not a security sandbox. Taskbar exposes a battery reading, cached readings from enabled usage integrations, per-script storage and HTTPS requests. A script can send data to other hosts. Click and menu actions can open HTTPS links or Battery settings. The JavaScript API does not expose a shell, arbitrary file reads, window titles, screenshots or keyboard events.
+
+**Requested** comes from the script. **Observed** lists API calls returned by completed workers for the current script version, including attempted requests. A mismatch is flagged. These labels do not restrict access or cover every effect. A crash or timeout can leave gaps. Presentation Mode hides extensions by default and does not stop their background work.
+
+Settings and storage are plain text in Taskbar preferences, keyed by filename. They persist after disabling or removing a script. Console messages stay in memory. Keep credentials and other secrets out of scripts, settings, storage and logs.
+
 ## Reporting problems
 
 Use a private maintainer contact for sensitive reports. Include the Taskbar build, macOS version, relevant feature and steps using synthetic windows. Avoid posting private window titles, screenshots of real accounts, usage histories, credentials, Keychain material or Claude Code input.

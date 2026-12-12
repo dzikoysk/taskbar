@@ -48,6 +48,12 @@ binary="$app/Contents/MacOS/Taskbar"
 [[ "$(lipo -archs "$binary")" == arm64 ]]
 status="$(printf '{}' | "$binary" --claude-statusline)"
 [[ -z "$status" ]]
+for resource in runtime.js codex.js claude.js starter.js taskbar.d.ts README.md; do
+    cmp "Resources/Extensions/$resource" "$app/Contents/Resources/Extensions/$resource"
+done
+fixture='{"source":"taskbar.extension({name:\"Test\",render(){return {text:\"Ready\"}}})","action":"render","storage":{},"settings":{}}'
+printf '%s' "$fixture" | "$binary" --extension-worker | grep -q '"text":"Ready"'
+python3 -I Scripts/check-agent.py "$binary"
 hash="$(shasum -a 256 "$binary")"
 mkdir dist/.publishing
 expect_failure

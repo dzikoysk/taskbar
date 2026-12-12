@@ -16,8 +16,7 @@ struct DrawerView: View {
         return (tray + quick).filter(matchesSearch)
     }
     private var remaining: [ShelfApp] {
-        let customized = catalog.customizedIDs
-        return catalog.apps.filter { !customized.contains($0.id) && matchesSearch($0) }.sorted {
+        catalog.unpinnedApps.filter(matchesSearch).sorted {
             let comparison = $0.name.localizedStandardCompare($1.name)
             return comparison == .orderedSame ? $0.id < $1.id : comparison == .orderedAscending
         }
@@ -39,7 +38,7 @@ struct DrawerView: View {
         let results = pins + others
         let selected = selectionIndex(in: results).map { results[$0] }
         VStack(alignment: .leading, spacing: 10) {
-            Text("Applications").font(.headline)
+            Text(catalog.isPresenting ? "Presentation apps" : "Applications").font(.headline)
             TextField("Search applications", text: $query)
                 .textFieldStyle(.roundedBorder)
                 .focused($searchFocused)
@@ -65,7 +64,8 @@ struct DrawerView: View {
                 if catalog.isLoading {
                     ProgressView().controlSize(.small).accessibilityLabel("Loading applications")
                 } else {
-                    Text("No matching applications").font(.subheadline).foregroundStyle(.secondary)
+                    Text(catalog.needsPresentationApps && search.isEmpty ? "Choose apps in Settings → Applications." : "No matching applications")
+                        .font(.subheadline).foregroundStyle(.secondary)
                 }
                 Spacer()
             } else {
@@ -152,6 +152,7 @@ struct AppPinButtons: View {
 }
 
 struct CalendarPopup: View {
+    @ObservedObject var catalog: AppCatalog
     @Environment(\.shelfPalette) private var palette
     @State private var day = Date()
     @State private var month = Date()
@@ -199,10 +200,12 @@ struct CalendarPopup: View {
                     month = day
                 }
                 Spacer()
-                Button("Open Calendar") {
-                    guard let calendar = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.iCal") else { return }
-                    NSWorkspace.shared.openApplication(at: calendar, configuration: .init())
-                    dismiss()
+                if !catalog.isPresenting || catalog.visibility.includes("com.apple.iCal") {
+                    Button("Open Calendar") {
+                        guard let calendar = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.iCal") else { return }
+                        NSWorkspace.shared.openApplication(at: calendar, configuration: .init())
+                        dismiss()
+                    }
                 }
             }
         }
@@ -247,6 +250,7 @@ struct CalendarPopup: View {
 }
 
 struct SoundPopup: View {
+    @ObservedObject var catalog: AppCatalog
     @State private var output: SoundOutput?
     private let refresh = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
     let dismiss: () -> Void
@@ -278,11 +282,13 @@ struct SoundPopup: View {
                 Text("No audio output is available.").font(.subheadline).foregroundStyle(.secondary)
             }
             Spacer(minLength: 0)
-            Button("Sound Settings…") {
-                if let url = URL(string: "x-apple.systempreferences:com.apple.Sound-Settings.extension") {
-                    NSWorkspace.shared.open(url)
+            if !catalog.isPresenting || catalog.visibility.includes("com.apple.systempreferences") {
+                Button("Sound Settings…") {
+                    if let url = URL(string: "x-apple.systempreferences:com.apple.Sound-Settings.extension") {
+                        NSWorkspace.shared.open(url)
+                    }
+                    dismiss()
                 }
-                dismiss()
             }
         }
         .onAppear { output = SoundOutput.current() }

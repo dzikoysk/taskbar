@@ -8,6 +8,21 @@ enum AppDisplayMode: String, CaseIterable {
     case excluded = "Exclude from taskbar"
 }
 
+struct AppVisibility: Equatable {
+    var modes: [String: AppDisplayMode] = [:]
+    var presentationIDs: Set<String> = []
+    var isPresenting = false
+
+    func includes(_ id: String) -> Bool {
+        modes[id] != .excluded && (!isPresenting || presentationIDs.contains(id))
+    }
+
+    func showsWindows(for id: String?) -> Bool {
+        guard let id else { return !isPresenting }
+        return includes(id) && modes[id] != .icon
+    }
+}
+
 struct ShelfApp: Identifiable, Sendable {
     let id: String
     let name: String
@@ -34,7 +49,7 @@ final class AppCatalog: ObservableObject {
     @Published private(set) var apps: [ShelfApp] = []
     @Published private(set) var pinnedIDs: [String]
     @Published private(set) var quickAccessIDs: [String]
-    @Published private(set) var modes: [String: AppDisplayMode]
+    @Published private(set) var visibility: AppVisibility
     @Published private(set) var isLoading = false
     @Published private(set) var launchError: String?
     @Published private(set) var dockBadges: Set<String> = []
@@ -43,6 +58,8 @@ final class AppCatalog: ObservableObject {
     private let pinKey = "pinnedApplicationIDs"
     private let quickAccessKey = "quickAccessApplicationIDs"
     private let modesKey = "applicationDisplayModes"
+    private let presentationKey = "presentationMode"
+    private let presentationAppsKey = "presentationApplicationIDs"
     private var launches: AnyCancellable?
     private var badgeTimer: AnyCancellable?
     private var readingBadges = false
@@ -53,8 +70,12 @@ final class AppCatalog: ObservableObject {
         quickAccessIDs = defaults.stringArray(forKey: quickAccessKey) ??
             ["com.apple.ActivityMonitor", "com.apple.systempreferences", "com.apple.finder"]
         let saved = defaults.dictionary(forKey: modesKey) as? [String: String] ?? [:]
-        modes = saved.compactMapValues(AppDisplayMode.init(rawValue:)).filter { $0.value != .windows }
-        apps = Set(pinnedIDs + quickAccessIDs + Array(saved.keys)).compactMap(Self.resolve)
+        visibility = AppVisibility(
+            modes: saved.compactMapValues(AppDisplayMode.init(rawValue:)).filter { $0.value != .windows },
+            presentationIDs: Set(defaults.stringArray(forKey: presentationAppsKey) ?? []),
+            isPresenting: defaults.bool(forKey: presentationKey)
+        )
+        apps = customizedIDs.compactMap(Self.resolve)
         launches = NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didLaunchApplicationNotification)
             .receive(on: RunLoop.main)
             .sink { [weak self] notification in
@@ -64,8 +85,38 @@ final class AppCatalog: ObservableObject {
             }
     }
 
+    var modes: [String: AppDisplayMode] { visibility.modes }
+
     var customizedIDs: Set<String> {
-        Set(pinnedIDs + quickAccessIDs).union(modes.keys)
+        Set(pinnedIDs + quickAccessIDs).union(modes.keys).union(visibility.presentationIDs)
+    }
+
+    var isPresenting: Bool {
+        get { visibility.isPresenting }
+        set {
+            visibility.isPresenting = newValue
+            defaults.set(newValue, forKey: presentationKey)
+            refreshBadges()
+        }
+    }
+
+    var needsPresentationApps: Bool {
+        isPresenting && !visibility.presentationIDs.contains(where: visibility.includes)
+    }
+
+    func setPresented(_ presented: Bool, for app: ShelfApp) {
+        if presented {
+            if !apps.contains(where: { $0.id == app.id }) { apps.append(app) }
+            visibility.presentationIDs.insert(app.id)
+        } else {
+            visibility.presentationIDs.remove(app.id)
+        }
+        defaults.set(visibility.presentationIDs.sorted(), forKey: presentationAppsKey)
+    }
+
+    var unpinnedApps: [ShelfApp] {
+        let shortcuts = Set(pinnedIDs + quickAccessIDs)
+        return apps.filter { visibility.showsWindows(for: $0.id) && !shortcuts.contains($0.id) }
     }
 
     private func updateShortcut(for app: ShelfApp) {
@@ -78,18 +129,18 @@ final class AppCatalog: ObservableObject {
     }
 
     var pinnedApps: [ShelfApp] {
-        let pins = pinnedIDs.compactMap { id in apps.first { $0.id == id && modes[id] != .excluded } }
-        return pins + apps.filter { modes[$0.id] == .icon && !pinnedIDs.contains($0.id) }
+        let pins = pinnedIDs.filter(visibility.includes).compactMap { id in apps.first { $0.id == id } }
+        return pins + apps.filter { modes[$0.id] == .icon && visibility.includes($0.id) && !pinnedIDs.contains($0.id) }
             .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 
     var quickAccessApps: [ShelfApp] {
-        quickAccessIDs.compactMap { id in apps.first { $0.id == id && modes[id] != .excluded } }
+        quickAccessIDs.filter(visibility.includes).compactMap { id in apps.first { $0.id == id } }
     }
 
     func setMode(_ mode: AppDisplayMode, for app: ShelfApp) {
         if !apps.contains(where: { $0.id == app.id }) { apps.append(app) }
-        modes[app.id] = mode == .windows ? nil : mode
+        visibility.modes[app.id] = mode == .windows ? nil : mode
         defaults.set(modes.mapValues(\.rawValue), forKey: modesKey)
         refreshBadges()
     }
@@ -111,6 +162,10 @@ final class AppCatalog: ObservableObject {
     func stopBadgeUpdates() { badgeTimer = nil }
 
     private func refreshBadges() {
+        if isPresenting {
+            if !dockBadges.isEmpty { dockBadges = [] }
+            return
+        }
         guard !readingBadges else { return }
         let pins = pinnedApps
         guard !pins.isEmpty, AXIsProcessTrusted(),
@@ -125,6 +180,7 @@ final class AppCatalog: ObservableObject {
             let read = await Task.detached(priority: .utility) { DockBadges.read(from: pid, for: pins, previous: previous) }.value
             guard let self else { return }
             self.readingBadges = false
+            guard !self.isPresenting else { return }
             let next = (read ?? self.dockBadges).intersection(self.pinnedApps.map(\.id))
             if self.dockBadges != next { self.dockBadges = next }
         }
@@ -175,13 +231,14 @@ final class AppCatalog: ObservableObject {
     func dismissLaunchError() { launchError = nil }
 
     func launch(_ app: ShelfApp, onSuccess: @escaping () -> Void) {
+        guard visibility.includes(app.id) else { return }
         launchError = nil
         Task {
             do {
                 _ = try await NSWorkspace.shared.openApplication(at: app.url, configuration: .init())
                 onSuccess()
             } catch {
-                if modes[app.id] != .excluded { launchError = "Couldn’t launch the application." }
+                if visibility.includes(app.id) { launchError = "Couldn’t launch the application." }
             }
         }
     }

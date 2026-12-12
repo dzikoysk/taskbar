@@ -77,7 +77,7 @@ final class WindowPreviews {
             if allowed && (!hovered.isMinimized || saved == nil) {
                 self.present(hovered, icon: icon, image: saved?.image, showingSavedPreview: saved != nil,
                              detail: "Loading preview…", anchor: anchor, above: shelf)
-                frame = await self.cache.request(hovered)
+                frame = await self.cache.request(hovered.id)
             }
             guard !Task.isCancelled, self.windowID == hovered.id,
                   let latest = self.store.windows.first(where: { $0.id == hovered.id }) else { return }
@@ -97,11 +97,23 @@ final class WindowPreviews {
             }
             self.present(latest, icon: icon, image: preview, showingSavedPreview: showingSavedPreview, detail: detail,
                           anchor: anchor, above: shelf, canRestore: latest.isMinimized && stillAllowed && preview == nil)
+            if stillAllowed && preview == nil {
+                // A later scan can recover a frame while the fallback panel is still open.
+                self.cache.onFrame = { [weak self, weak shelf] id, recovered in
+                    guard let self, let shelf, self.windowID == id, self.panel != nil,
+                          let item = self.store.windows.first(where: { $0.id == id }), self.checkCaptureAccess() else { return }
+                    self.cache.onFrame = nil
+                    self.present(item, icon: icon, image: recovered.image, showingSavedPreview: item.isMinimized,
+                                 detail: "", anchor: anchor, above: shelf)
+                }
+            }
         }
     }
 
     func prepareToMinimize(_ window: ShelfWindow) async {
-        if checkCaptureAccess(), cache.frame(for: window.id) == nil { _ = await cache.request(window) }
+        guard checkCaptureAccess(), cache.frame(for: window.id) == nil else { return }
+        cache.update(store.windows, retaining: store.pendingPreviewIDs)
+        _ = await cache.request(window.id)
     }
 
     func prepareToShowDesktop() async {
@@ -128,6 +140,7 @@ final class WindowPreviews {
     }
 
     func dismiss() {
+        cache.onFrame = nil
         self.windowID = nil
         pending?.cancel()
         pending = nil

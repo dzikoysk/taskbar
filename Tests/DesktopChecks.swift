@@ -8,7 +8,8 @@ import SwiftUI
 @MainActor
 final class DesktopChecks: NSObject, NSApplicationDelegate {
     private let store = WindowStore()
-    private let catalog = AppCatalog()
+    private let panelSuite = "io.taskbar.desktop-check.\(UUID().uuidString)"
+    private lazy var catalog = AppCatalog(defaults: UserDefaults(suiteName: panelSuite)!)
     private lazy var controller = ScreenPanels(store: store, catalog: catalog)
 
     static func main() {
@@ -34,6 +35,7 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
     }
 
     private func run() async throws {
+        defer { UserDefaults.standard.removePersistentDomain(forName: panelSuite) }
         try checkLauncherTap()
         try await checkNumberReveal()
         try checkPalette()
@@ -57,6 +59,20 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
             try require(bar.frame == expected.divided(atDistance: 4, from: .maxYEdge).remainder,
                         "Shelf controls intercept the app's resize border or miss the bottom edge.")
             try require(!bar.canBecomeKey, "The shelf can steal keyboard focus on display \(display).")
+            for panel in [bar, background] {
+                try require(panel.minSize == panel.frame.size && panel.maxSize == panel.frame.size,
+                            "Dragging the desktop edge could resize a shelf panel.")
+            }
+            let original = bar.frame
+            var resized = original
+            resized.size.width -= 254
+            bar.setFrame(resized, display: true)
+            try await Task.sleep(for: .milliseconds(50))
+            try require(bar.frame == original, "The controls left a gap after Show Desktop.")
+            if display == CGMainDisplayID() {
+                guard let host = bar.contentView else { throw Failure("No Taskbar controls.") }
+                try checkDesktopEdge(host)
+            }
             let solid = !UserDefaults.standard.bool(forKey: ShelfAppearance.glassKey)
             try require(bar.isOpaque == solid && background.isOpaque == solid, "Wrong initial background mode.")
 
@@ -155,13 +171,20 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
         try require(isolatedCatalog.pinnedApps.contains { $0.id == app.id } &&
                     isolatedCatalog.quickAccessApps.contains { $0.id == app.id }, "Lost original pins.")
         try require(AppCatalog(defaults: defaults).modes.isEmpty, "Default mode still hidden.")
+        try checkPresentation(defaults: defaults)
+        try checkDesktopRestore()
         try await checkDrawerKeys(defaults: defaults)
 
         controller.showSettings()
         controller.showSettings()
         let settings = NSApp.windows.filter { $0.title == "Taskbar Settings" && $0.isVisible }
         try require(settings.count == 1, "Expected a single Settings window.")
-        settings.first?.close()
+        catalog.isPresenting = true
+        try require(settings.first?.isVisible == false, "Settings could expose the full app list when starting a presentation.")
+        controller.toggleLauncher()
+        try require(NSApp.windows.contains { $0.isVisible && $0.level == .popUpMenu }, "Missing presentation launcher.")
+        catalog.isPresenting = false
+        try require(!NSApp.windows.contains { $0.isVisible && $0.level == .popUpMenu }, "Launcher survived a mode change.")
         controller.showSettings()
         try require(settings.first?.isVisible == true, "Settings did not reopen.")
         let fakePrimary = CGMainDisplayID() &+ 123
@@ -183,6 +206,157 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
 
     private static func displayID(_ screen: NSScreen) -> CGDirectDisplayID? {
         (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value
+    }
+
+    private func checkPresentation(defaults: UserDefaults) throws {
+        defaults.set([], forKey: "pinnedApplicationIDs")
+        defaults.set([], forKey: "quickAccessApplicationIDs")
+        let apps = AppCatalog(defaults: defaults)
+        let editor = ShelfApp(url: URL(fileURLWithPath: "/tmp/Editor.app"))
+        let browser = ShelfApp(url: URL(fileURLWithPath: "/tmp/Browser.app"))
+        let chat = ShelfApp(url: URL(fileURLWithPath: "/tmp/Chat.app"))
+        let music = ShelfApp(url: URL(fileURLWithPath: "/tmp/Music.app"))
+        apps.togglePin(chat)
+        apps.toggleQuickAccess(chat)
+        apps.togglePin(browser)
+        apps.toggleQuickAccess(browser)
+        apps.setMode(.icon, for: music)
+        apps.setMode(.windows, for: editor)
+        let pins = apps.pinnedApps.map(\.id)
+        let quick = apps.quickAccessApps.map(\.id)
+        try require(!apps.isPresenting && apps.visibility.showsWindows(for: nil), "Presentation changed normal defaults.")
+        apps.isPresenting = true
+        try require(apps.needsPresentationApps && apps.pinnedApps.isEmpty && apps.quickAccessApps.isEmpty &&
+                    apps.unpinnedApps.isEmpty && !apps.visibility.showsWindows(for: nil), "Empty selection exposed apps.")
+        apps.setPresented(true, for: editor)
+        apps.setPresented(true, for: browser)
+        try require(!apps.needsPresentationApps && apps.pinnedApps.map(\.id) == [browser.id] &&
+                    apps.quickAccessApps.map(\.id) == [browser.id] && apps.unpinnedApps.map(\.id) == [editor.id],
+                    "Presentation leaked an app or lost a selected launcher result.")
+        let reopened = AppCatalog(defaults: defaults)
+        try require(reopened.isPresenting && reopened.visibility.showsWindows(for: editor.id) &&
+                    !reopened.visibility.showsWindows(for: chat.id) && !reopened.visibility.showsWindows(for: "new.app"),
+                    "Presentation did not persist or exposed a new app.")
+        apps.setMode(.excluded, for: browser)
+        try require(!apps.visibility.includes(browser.id) && apps.pinnedApps.isEmpty && apps.quickAccessApps.isEmpty,
+                    "Presentation overrode exclusion.")
+        apps.setPresented(true, for: music)
+        try require(apps.pinnedApps.map(\.id) == [music.id] && !apps.visibility.showsWindows(for: music.id),
+                    "Presentation changed icon-only behavior.")
+        apps.setMode(.windows, for: browser)
+        apps.setPresented(false, for: browser)
+        try require(!apps.visibility.includes(browser.id), "Removed app remained visible.")
+        apps.isPresenting = false
+        try require(apps.pinnedApps.map(\.id) == pins && apps.quickAccessApps.map(\.id) == quick &&
+                    apps.unpinnedApps.map(\.id) == [editor.id] && apps.visibility.showsWindows(for: chat.id),
+                    "Normal layout was not restored.")
+        try require(!AppCatalog(defaults: defaults).isPresenting, "Presentation restarted after being disabled.")
+        print("Presentation: verified opt-in, persistence, app rules, pins, search and restoration.")
+    }
+
+    private func checkDesktopEdge(_ host: NSView) throws {
+        func button(in view: NSView) -> NSButton? {
+            if let button = view as? NSButton, button.accessibilityIdentifier() == "ShowDesktop" {
+                return button
+            }
+            return view.subviews.lazy.compactMap { button(in: $0) }.first
+        }
+        guard let control = button(in: host) else { throw Failure("No native Show Desktop control.") }
+        let frame = control.convert(control.bounds, to: nil)
+        try require(frame.maxX == host.bounds.width && frame.minY == 0 && frame.height == host.bounds.height,
+                    "Desktop button missed the bottom-right corner: \(frame).")
+        try require(!control.mouseDownCanMoveWindow && control.acceptsFirstMouse(for: nil),
+                    "The desktop button can drag the panel or lose the first click.")
+        let corner = NSPoint(x: host.bounds.width - 1, y: 1)
+        try require(host.hitTest(corner) === control && control.target === control && control.action != nil,
+                    "The lower-right corner does not reach the desktop button action.")
+    }
+
+    private func checkDesktopRestore() throws {
+        let normal = AppVisibility(modes: ["slides": .icon, "chat": .excluded])
+        var presenting = normal
+        presenting.isPresenting = true
+        var desktop = DesktopRestore<Int>()
+        desktop.record(1, appID: "editor")
+        desktop.record(2, appID: "chat")
+        desktop.record(3, appID: "slides")
+        desktop.record(4, appID: nil)
+        desktop.record(5, appID: "editor")
+        try require(desktop.hasTargets(in: normal) && !desktop.hasTargets(in: presenting),
+                    "Empty presentation should leave all windows minimized.")
+        presenting.presentationIDs = ["editor", "chat", "slides"]
+        var restored: [Int] = []
+        desktop.restore(in: presenting) { id in
+            restored.append(id)
+            return id == 5
+        }
+        try require(restored == [1, 3, 5] && desktop.hasTargets(in: presenting),
+                    "Restore ignored app rules or dropped a failed window.")
+        restored.removeAll()
+        desktop.restore(in: presenting) { restored.append($0); return false }
+        try require(restored == [5] && !desktop.hasTargets(in: presenting) && desktop.hasTargets(in: normal),
+                    "Deferred windows blocked the next Show Desktop.")
+        desktop.record(1, appID: "editor")
+        desktop.record(2, appID: "chat")
+        desktop.record(7, appID: "quit")
+        desktop.discardQuitApps { $0 != 7 }
+        presenting.presentationIDs = ["slides"]
+        try require(!desktop.hasTargets(in: presenting), "Restore used an outdated app selection.")
+        restored.removeAll()
+        desktop.restore(in: normal) { restored.append($0); return false }
+        try require(restored.sorted() == [1, 2, 4] && !desktop.hasTargets(in: normal),
+                    "Normal mode lost or duplicated a deferred window.")
+
+        let apps = [1: "terminal", 2: "terminal", 3: "chat", 4: "music", 5: "other"]
+        presenting.presentationIDs = ["terminal", "chat"]
+        desktop.beginShowDesktop(open: [5], minimized: [1, 2, 3, 4, 6]) { apps[$0] }
+        try require(!desktop.hasTargets(in: normal), "Normal mode adopted previously minimized windows.")
+        desktop.record(5, appID: apps[5])
+        try require(desktop.hasTargets(in: presenting), "Switching modes left the restore button inactive.")
+        var normalOnly = desktop
+        desktop.restore(in: normal) { _ in true }
+        try require(desktop.hasTargets(in: presenting), "A canceled normal restore lost presentation windows.")
+        restored.removeAll()
+        desktop.restore(in: presenting) { restored.append($0); return false }
+        desktop.finishRestore(in: presenting)
+        try require(restored == [1, 2] && !desktop.hasTargets(in: presenting),
+                    "Presentation restore missed minimized windows or exposed another app.")
+        let cancelled = desktop.cancelIfChanged(open: [1, 2])
+        try require(!cancelled && desktop.hasTargets(in: normal), "Taskbar canceled its own presentation restore.")
+        var deferred = desktop
+        deferred.cancelIfChanged(open: [1, 2, 8])
+        try require(!deferred.hasTargets(in: normal), "Manual changes kept a deferred normal restore.")
+        desktop.beginShowDesktop(open: [1, 2], minimized: [3, 4, 5]) { apps[$0] }
+        desktop.record(1, appID: apps[1])
+        restored.removeAll()
+        desktop.restore(in: normal) { restored.append($0); return false }
+        try require(restored.sorted() == [1, 5], "A second cycle lost deferred windows or restored unrelated apps.")
+        restored.removeAll()
+        normalOnly.restore(in: normal) { restored.append($0); return false }
+        normalOnly.finishRestore(in: normal)
+        try require(restored == [5] && !normalOnly.hasTargets(in: presenting),
+                    "Normal restore kept stale presentation windows.")
+
+        var undo = DesktopRestore<Int>()
+        undo.beginShowDesktop(open: [1, 2, 7], minimized: [4]) { apps[$0] }
+        undo.record(1, appID: apps[1])
+        undo.record(2, appID: apps[2])
+        let untouched = undo.cancelIfChanged(open: [7])
+        try require(!untouched && undo.hasTargets(in: normal), "An unchanged window canceled undo.")
+        let uncertain = undo.cancelIfChanged(open: [])
+        try require(!uncertain && undo.hasTargets(in: normal), "An unavailable window state canceled undo.")
+        var newWindow = undo
+        let opened = newWindow.cancelIfChanged(open: [7, 8])
+        try require(opened && !newWindow.hasTargets(in: normal), "Opening a new window kept undo active.")
+        let reopened = undo.cancelIfChanged(open: [1, 7])
+        try require(reopened && !undo.hasTargets(in: normal) && !undo.hasTargets(in: presenting),
+                    "Manually restoring one window kept the old restore list.")
+        undo.beginShowDesktop(open: [1, 7], minimized: [2, 4]) { apps[$0] }
+        undo.record(1, appID: apps[1])
+        restored.removeAll()
+        undo.restore(in: normal) { restored.append($0); return false }
+        try require(restored == [1], "A fresh Show Desktop brought back previously minimized windows.")
+        print("Show Desktop: verified one-step undo, manual reset, selective restore, retries and repeated cycles.")
     }
 
     private func checkDrawerKeys(defaults: UserDefaults) async throws {
@@ -223,6 +397,11 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
         try await key("z", kVK_ANSI_Z)
         try await key("\r", kVK_Return)
         try require(launches == ["Ab2", "Ab1"], "Unexpected drawer launches: \(launches)")
+        fixtures.setPresented(true, for: ShelfApp(url: URL(fileURLWithPath: "/tmp/Ab3.app")))
+        fixtures.isPresenting = true
+        try await key("\u{7f}", kVK_Delete)
+        try await key("\r", kVK_Return)
+        try require(launches.last == "Ab3", "The launcher selected a hidden application while presenting.")
         try await key("\u{1b}", kVK_Escape)
         try require(!panel.isVisible, "Escape did not dismiss search.")
         print("Drawer: verified focus, search, Down, Up, Return, refiltering, empty results and Escape.")

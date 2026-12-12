@@ -7,8 +7,6 @@ struct BarOptions: DynamicProperty {
 
     @AppStorage("showLauncher") var launcher = true
     @AppStorage("showPins") var pins = true
-    @AppStorage(UsageOptions.codexKey) var codex = false
-    @AppStorage(UsageOptions.claudeKey) var claude = false
     @AppStorage("showSound") var sound = true
     @AppStorage("showClock") var clock = true
     @AppStorage("showDesktopButton") var desktop = true
@@ -24,6 +22,7 @@ struct TaskbarSettings: View {
     @ObservedObject var store: WindowStore
     @ObservedObject var shortcuts: TaskbarShortcuts
     let updates: AppUpdates
+    let extensions: ExtensionStore
     var options = BarOptions()
     var colors = ShelfAppearance()
     @State private var section = 0
@@ -34,6 +33,8 @@ struct TaskbarSettings: View {
         VStack(spacing: 0) {
             Picker("Settings", selection: $section) {
                 Text("Appearance").tag(0)
+                Text("Layout").tag(5)
+                Text("Extensions").tag(6)
                 Text("Applications").tag(1)
                 Text("Behavior").tag(2)
                 Text("Access").tag(3)
@@ -41,19 +42,21 @@ struct TaskbarSettings: View {
             }
             .labelsHidden()
             .pickerStyle(.segmented)
-            .frame(width: 530)
+            .frame(width: 658)
             .padding(.vertical, 16)
             switch section {
             case 1: applications
             case 2: behavior
             case 3: access
             case 4: UpdateSettings(updates: updates)
+            case 5: LayoutSettings(store: extensions, manage: { section = 6 })
+            case 6: ExtensionSettings(store: extensions)
             default: appearance
             }
         }
         .padding(.horizontal, 22)
         .padding(.bottom, 18)
-        .frame(width: 596, height: 548, alignment: .top)
+        .frame(width: 720, height: 558, alignment: .top)
         .onExitCommand { NSApp.keyWindow?.close() }
     }
 
@@ -107,7 +110,7 @@ struct TaskbarSettings: View {
             shortcut("Clock and calendar", symbol: "clock", isOn: options.$clock)
             shortcut("Show Desktop button", symbol: "macwindow", isOn: options.$desktop)
             Spacer(minLength: 0)
-            Label("Other displays show only their windows. Choose the main display under Displays in System Settings.", systemImage: "display.2")
+            Label("Other displays show their windows and any extensions you choose for all displays.", systemImage: "display.2")
                 .foregroundStyle(.secondary)
                 .font(.callout)
                 .fixedSize(horizontal: false, vertical: true)
@@ -206,12 +209,7 @@ struct TaskbarSettings: View {
                    detail: "Adjusts the focused window when its app allows resizing.")
             option("Show window thumbnails", isOn: options.$thumbnails,
                    detail: "Requires Screen Recording. Keeps previews in memory for minimized windows. Turning this off clears them.")
-            Divider()
-            Text("Usage indicators").font(.headline)
-            option("Codex usage", isOn: options.$codex,
-                   detail: "Runs the installed Codex CLI every two minutes. The CLI may contact OpenAI using your signed-in account.")
-            option("Claude usage", isOn: options.$claude,
-                   detail: "Reads local Claude usage history and optional Claude Code status line data. Hover over the percentage to see the time window.")
+            Button("Manage usage indicators in Extensions") { section = 6 }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -240,12 +238,12 @@ struct TaskbarSettings: View {
                     .textFieldStyle(.roundedBorder)
                 Toggle("Customized only", isOn: $customizedOnly)
             }
-            Text("Always as icon keeps one shortcut on the right. Excluded apps stay in this list so you can restore them.")
+            Text("Check Present for apps to show in Presentation Mode. Right-click the bar to switch modes. This filters Taskbar only. Other windows, the Dock and notifications can still appear.")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             List(apps) { app in
                 HStack(spacing: 10) {
                     Image(nsImage: app.icon).resizable().frame(width: 24, height: 24)
-                    Text(app.name).lineLimit(1)
+                    Text(app.name).lineLimit(1).help(app.name)
                     Spacer()
                     AppPinButtons(catalog: catalog, app: app)
                     Picker("Display \(app.name)", selection: Binding(
@@ -255,7 +253,9 @@ struct TaskbarSettings: View {
                         ForEach(AppDisplayMode.allCases, id: \.self) { mode in Text(mode.rawValue).tag(mode) }
                     }
                     .labelsHidden()
-                    .frame(width: 180)
+                    .frame(width: 168)
+                    PresentationChoice(catalog: catalog, app: app)
+                        .toggleStyle(.checkbox)
                 }
                 .buttonStyle(.borderless)
                 .padding(.vertical, 3)
@@ -267,6 +267,22 @@ struct TaskbarSettings: View {
                 }
             }
         }
+    }
+}
+
+private struct PresentationChoice: View {
+    @ObservedObject var catalog: AppCatalog
+    let app: ShelfApp
+    var title = "Present"
+
+    var body: some View {
+        Toggle(title, isOn: Binding(
+            get: { catalog.visibility.presentationIDs.contains(app.id) },
+            set: { catalog.setPresented($0, for: app) }
+        ))
+        .disabled(catalog.modes[app.id] == .excluded)
+        .accessibilityLabel("Show \(app.name) in Presentation Mode")
+        .help("Show \(app.name) in Presentation Mode")
     }
 }
 
@@ -283,6 +299,8 @@ struct AppModeMenu: View {
                     } else { Text(mode.rawValue) }
                 }
             }
+            Divider()
+            PresentationChoice(catalog: catalog, app: app, title: "Show in Presentation Mode")
         }
     }
 }
