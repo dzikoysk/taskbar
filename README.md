@@ -2,6 +2,10 @@
 
 A native taskbar for Apple Silicon Macs running macOS 26 or later. Each window gets its own button, including windows from the same app. The buttons shrink as more windows open. The active window has a highlighted background.
 
+![Interactive demo showing the compact Taskbar with separate Projects and Downloads windows](docs/preview.png)
+
+The [interactive demo](docs/index.html) and [user guide](docs/guide.html) are static pages. Open `docs/index.html` in a browser to try the demo locally.
+
 ## Build and run
 
 Install Apple's command line tools with Swift 6.2 or newer. Taskbar uses system frameworks and has no third-party package dependencies.
@@ -85,3 +89,7 @@ bash Scripts/check-package.sh
 The first command builds and tests routing, window identity, layout, preview matching and usage parsing. The desktop variant adds temporary panels and exercises settings, shortcuts and the launcher on a logged-in Mac. The package check builds in an isolated directory using ad hoc signing and tests recovery from errors.
 
 See [Security and privacy](SECURITY.md) and [Release checks](RELEASING.md) before distributing a build.
+
+## Website
+
+The site runs directly from `docs/`. To publish it with [GitHub Pages](https://docs.github.com/en/pages/getting-started-with-github-pages/configuring-a-publishing-source-for-your-github-pages-site), choose **Settings → Pages → Deploy from a branch**, select **main** and **/docs**, then save. No build command or custom domain is required.

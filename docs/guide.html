@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Build Taskbar on your Mac, grant window access, manage app rules, and configure previews, displays and shortcuts.">
+  <title>Documentation · Taskbar for macOS</title>
+  <link rel="icon" href="taskbar.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="guide.css">
+  <script defer src="guide.js"></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="top">
+    <a class="brand" href="./"><img src="taskbar.svg" alt="" width="34" height="34">Taskbar</a>
+    <nav aria-label="Main">
+      <a href="./">Overview</a>
+      <a href="guide.html" aria-current="page">Docs</a>
+      <a class="git" href="https://github.com/dzikoysk/taskbar">GitHub <span aria-hidden="true">↗</span></a>
+    </nav>
+  </header>
+  <main class="guide" id="main">
+    <aside aria-label="Guide contents">
+      <span class="toc">Getting started</span>
+      <a href="#install">Installation</a>
+      <a href="#access">Permissions</a>
+      <span class="toc">Using Taskbar</span>
+      <a href="#windows">Window controls</a>
+      <a href="#launcher">Launcher and pins</a>
+      <a href="#customize">Themes and app rules</a>
+      <a href="#displays">Multiple displays</a>
+      <a href="#usage">Usage indicators</a>
+      <span class="toc">Help</span>
+      <a href="#troubleshooting">Troubleshooting</a>
+      <a href="#updates">Update or uninstall</a>
+    </aside>
+    <article>
+      <h1>Documentation</h1>
+      <p class="lead">Build Taskbar from source and set up your first window buttons.</p>
+      <section id="install">
+        <h2>Installation</h2>
+        <p>You need an Apple Silicon Mac with macOS 26 or later and Swift 6.2 or later. Taskbar uses native system frameworks and has no third-party package dependencies.</p>
+        <h3>1. Check your tools</h3>
+        <p>Run <code>swift --version</code> in Terminal. If you need the Command Line Tools, run <code>xcode-select --install</code> and finish the installer.</p>
+        <h3>2. Build and launch</h3>
+        <p>From a directory where you keep projects, clone the <a href="https://github.com/dzikoysk/taskbar">Taskbar repository</a>. If you already have the source, start with the build command inside the project directory.</p>
+        <div class="code"><pre><code>git clone https://github.com/dzikoysk/taskbar.git
+cd taskbar
+bash Scripts/build-app.sh
+open dist/Taskbar.app</code></pre></div>
+        <p>The build creates <code>dist/Taskbar.app</code>. It uses local ad hoc signing by default on a fresh machine. You can also move the app to Applications before the first launch. Keep using the same copy.</p>
+        <div class="tip"><strong>Where did it open?</strong> Look along the bottom of the screen and for a window icon in the macOS menu bar. Right-click empty space on the bar to open Taskbar Settings.</div>
+      </section>
+      <section id="access">
+        <h2>Permissions</h2>
+        <p>Open <strong>Taskbar Settings → Access</strong> to see what the running copy can use. You can launch pinned apps without giving Taskbar access to windows.</p>
+        <h3>Accessibility</h3>
+        <p>Click <strong>Window access unavailable</strong> and enable Taskbar in <strong>System Settings → Privacy &amp; Security → Accessibility</strong>. If it is missing, use the plus button and choose the copy you launched.</p>
+        <p>This allows Taskbar to read window titles and positions, switch or resize windows, check Dock badges and detect a tap of the Command key. Turn off automatic fitting or the shortcut separately in <strong>Behavior</strong>.</p>
+        <h3>Screen Recording</h3>
+        <p>For image previews, open <strong>Privacy &amp; Security → Screen &amp; System Audio Recording</strong>. Add Taskbar to the screen recording list and choose <strong>Quit &amp; Reopen</strong>. Taskbar captures still images of individual windows. It keeps thumbnails in memory and clears them when you turn them off in Behavior.</p>
+        <h3>Automation</h3>
+        <p>The first time you use a Spotify playback control, macOS may ask to let Taskbar control Spotify. This is optional. Read the <a href="https://github.com/dzikoysk/taskbar/blob/main/SECURITY.md">privacy guide</a> for details about local data and permissions.</p>
+      </section>
+      <section id="windows">
+        <h2>Window controls</h2>
+        <p>Open two Finder windows. Each gets a button with its own title. The active window has a highlighted background, and minimized windows appear dimmed.</p>
+        <dl>
+          <dt>Switch or minimize</dt><dd>Click a button to bring its window forward. Click the active button to minimize it. Click a dimmed button to restore it.</dd>
+          <dt>Reorder</dt><dd>Drag a button left or right, or right-click and choose Move Left or Move Right. The order lasts for the current session.</dd>
+          <dt>Preview</dt><dd>Hover over a button and move onto its preview to keep it open. The X closes the actual window. Spotify has previous, play/pause and next controls.</dd>
+          <dt>Quit an app</dt><dd>Right-click a window button and choose Quit. Choose Close Window to close just that window.</dd>
+          <dt>Show Desktop</dt><dd>Click the narrow strip at the far right to minimize eligible windows on all displays. Click it again to restore the windows Taskbar minimized.</dd>
+        </dl>
+      </section>
+      <section id="launcher">
+        <h2>Launcher and pins</h2>
+        <p>Tap either <kbd>⌘</kbd> key alone or click the grid on the left. Type an app name, use <kbd>↑</kbd> and <kbd>↓</kbd> to select a result and press <kbd>Return</kbd> to open it. Press <kbd>Esc</kbd> to dismiss the launcher.</p>
+        <p>The pin adds a shortcut to the right of the taskbar. The star adds it to <strong>Quick Access</strong>, available by right-clicking an empty part of the main bar. Pinning to either location also puts the app at the top of the launcher. All other visible apps follow alphabetically.</p>
+        <p>A red dot reflects a badge on the app's macOS Dock tile. An unread message inside an app only appears here if the app publishes a Dock badge.</p>
+      </section>
+      <section id="customize">
+        <h2>Themes and app rules</h2>
+        <p>In <strong>Appearance</strong>, choose Slate, Graphite, Midnight or Forest. You can hide the Applications button, pinned shortcuts, sound output, clock and calendar, or the Show Desktop button.</p>
+        <p>In <strong>Applications</strong>, search for an app and choose its display mode. You can also right-click a window button, tray icon or launcher result and open <strong>Taskbar display</strong>.</p>
+        <dl>
+          <dt>Show windows</dt><dd>Show a separate button for each window and keep any pinned shortcuts.</dd>
+          <dt>Always as icon</dt><dd>Keep one shortcut on the main bar, even when the app is closed or ordinary pins are hidden.</dd>
+          <dt>Exclude from taskbar</dt><dd>Hide the app's buttons, thumbnails, pins, Quick Access entries and launcher results. To restore it, find it under Customized only and choose Show windows.</dd>
+        </dl>
+        <div class="tip">Exclusion changes what the bar displays. Window fitting and Show Desktop can still affect an excluded app.</div>
+      </section>
+      <section id="displays">
+        <h2>Multiple displays</h2>
+        <p>Choose your main display in <strong>System Settings → Displays</strong>. It hosts the launcher, tray, indicators and system controls. All other displays show only their own window buttons.</p>
+        <p>Drag a window across screens. Its button moves to the display containing the largest part of the window. A minimized window stays on its last display while that display is connected. Disconnect the external screens and the laptop takes over the full bar.</p>
+      </section>
+      <section id="usage">
+        <h2>Usage indicators</h2>
+        <p>Choose either indicator in <strong>Behavior</strong>. Both are off on fresh installs. Hover over the percentage to see the usage period. A dash means no current reading is available.</p>
+        <h3>Codex</h3>
+        <p>Taskbar runs the signed-in Codex CLI about every two minutes. It checks <code>~/.local/bin/codex</code>, <code>/opt/homebrew/bin/codex</code> and <code>/usr/local/bin/codex</code> in that order. Only enable this if you trust the installed CLI. It may contact OpenAI using your account.</p>
+        <h3>Claude</h3>
+        <p>Taskbar reads local Claude desktop usage history. Open Usage in Claude to refresh its data. Taskbar prefers the five-hour reading, falls back to seven days and shows the observation time in the tooltip.</p>
+        <p>For optional Claude Code updates, merge this setting into <code>~/.claude/settings.json</code>. Adjust the executable path to match your installation. Preserve any existing status line you want to keep.</p>
+        <div class="code"><pre><code>{
+  "statusLine": {
+    "type": "command",
+    "command": "'/Applications/Taskbar.app/Contents/MacOS/Taskbar' --claude-statusline"
+  }
+}</code></pre></div>
+        <p>The command stores percentages, window lengths, reset times and observation times in <code>~/Library/Application Support/Taskbar/ClaudeUsage.json</code>. Turning off the indicator stops reading the file. Remove the status line command to stop writing it.</p>
+      </section>
+      <section id="troubleshooting">
+        <h2>Troubleshooting</h2>
+        <details><summary>Access is enabled but no windows appear</summary>
+          <p>Check the Access tab in the running copy. Rebuilding with ad hoc signing or changing signers can invalidate an old permission entry. Quit Taskbar, remove only its affected entry from Privacy &amp; Security, add the current app and reopen it.</p>
+        </details>
+        <details><summary>A preview shows only a title</summary>
+          <p>Check Behavior and Screen Recording, then quit and reopen Taskbar. Restore a window once if it was minimized before Taskbar could capture it. Protected content and windows that cannot be uniquely identified may still have no thumbnail.</p>
+        </details>
+        <details><summary>A window overlaps the bar</summary>
+          <p>Enable automatic fitting under Behavior, then focus the maximized window. macOS controls the usable desktop area. Full-screen windows and apps that reject resizing can bypass fitting. A visible bottom Dock also takes up space.</p>
+        </details>
+        <details><summary>Quick Note opens over Show Desktop</summary>
+          <p>Change the bottom-right hot corner under System Settings → Desktop &amp; Dock → Hot Corners.</p>
+        </details>
+        <details><summary>A window or badge is missing</summary>
+          <p>Check the app rule and the other displays first. Taskbar relies on the windows the app exposes through Accessibility. Spaces can affect visibility. For badges, check the app's notification settings and its Dock icon.</p>
+        </details>
+      </section>
+      <section id="updates">
+        <h2>Update or uninstall</h2>
+        <p>Quit Taskbar from the menu bar. For an update, pull the latest changes in your checkout, repeat the build and replace your installed copy before opening it.</p>
+        <p>To reuse a signing identity, put its 40-character certificate fingerprint in <code>~/Library/Application Support/Taskbar/signing-identity.sha1</code>. Keep the private key in Keychain. See the <a href="https://github.com/dzikoysk/taskbar#rebuilding-and-checks">build notes</a> for signing options.</p>
+        <p>To uninstall, quit Taskbar, revoke its permissions, remove any Claude Code status line command for Taskbar and delete the app. You can then remove its Application Support folder and preferences if you no longer need them.</p>
+        <a class="back" href="#main">Back to top ↑</a>
+      </section>
+    </article>
+  </main>
+  <footer>
+    <a class="brand" href="./"><img src="taskbar.svg" width="25" height="25" alt="">Taskbar</a>
+    <a href="guide.html">Documentation</a>
+    <a href="https://github.com/dzikoysk/taskbar">GitHub ↗</a>
+  </footer>
+</body>
+</html>
