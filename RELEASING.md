@@ -5,7 +5,7 @@
 1. Confirm the project name and bundle identifier for distribution. Keep the identifier stable across updates.
 2. Select an open-source license, include its full text and confirm the copyright holder. Set up a private reporting channel and link it from SECURITY.md.
 3. Review the exact files to publish. Exclude local settings, usage data, signing material, build output and backups. Test a clean copy containing only the reviewed source.
-4. Run all four checks in the README on Apple Silicon. Verify the app launches with no permissions and the two usage indicators disabled.
+4. Run all four [development checks](#rebuilding-and-checks) on Apple Silicon. Verify the app launches with no permissions and the two usage indicators disabled.
 5. Update the version and build number in Resources/Info.plist for each release.
 
 ## GitHub Releases without a paid Apple account
@@ -52,3 +52,5 @@ Use two builds and an isolated bundle identifier, account and feed. Verify a fre
 - Change each theme and tray option. Test both Command keys alone and with shortcuts. Pin an app twice using different menus and check that each pin works independently. Try icon-only and exclusion, restart, then restore the app.
 - Move two windows of the same app to different screens. Change the main display with a window minimized, then disconnect and reconnect a screen. Confirm the pinned tray, drawer and popups appear only on the main display.
 - Exercise previously installed and first-run paths. Verify that upgrading a signed build preserves the intended app identity and user preferences. Confirm uninstall instructions on a separate test account.
+
+#
