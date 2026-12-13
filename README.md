@@ -30,7 +30,7 @@ Switch directly between windows of the same app. Hover for a preview, drag to re
 Taskbar starts at login by default. Change this in **Settings → Behavior**.
 
 > [!IMPORTANT]
-> Taskbar is not notarized. If macOS blocks a download you trust, follow [Apple’s instructions](https://support.apple.com/en-us/102445). Stop if macOS reports damage or malware.
+> Taskbar is not notarized. If macOS blocks a download you trust, follow [Apple’s instructions](https://support.apple.com/en-us/102445).
 
 ## Build from source
 
