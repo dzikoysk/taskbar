@@ -3,6 +3,7 @@ import ApplicationServices
 import Carbon
 import Darwin
 import SwiftUI
+import ServiceManagement
 
 @main
 @MainActor
@@ -34,8 +35,56 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
         }
     }
 
+    private func checkLoginItem() throws {
+        final class Service: LoginService {
+            var status = SMAppService.Status.notRegistered
+            var registrations = 0
+            var fail = false
+            func register() throws {
+                registrations += 1
+                if fail { throw CocoaError(.fileWriteNoPermission) }
+                status = .enabled
+            }
+            func unregister() { status = .notRegistered }
+        }
+        let defaults = UserDefaults(suiteName: panelSuite)!
+        let service = Service()
+        func launch() -> LoginItem {
+            let item = LoginItem(service: service, defaults: defaults)
+            item.configureOnce()
+            return item
+        }
+        try require(LoginItem.installed(at: URL(filePath: "/Applications/Taskbar.app")), "System install missed")
+        try require(LoginItem.installed(at: URL.homeDirectory.appending(path: "Applications/Taskbar.app")), "User install missed")
+        try require(!LoginItem.installed(at: URL(filePath: "/Applications-old/Taskbar.app")), "Wrong path accepted")
+        try require(!LoginItem.installed(at: URL(filePath: "/tmp/Taskbar.app")), "Temporary app registered")
+        service.status = .notFound
+        let first = launch()
+        try require(first.status == .enabled && service.registrations == 1, "First login setup failed")
+        service.status = .notRegistered
+        let next = launch()
+        try require(next.status == .notRegistered && service.registrations == 1, "External opt-out lost")
+        service.fail = true
+        next.setEnabled(true)
+        try require(next.failure != nil && next.status == .notRegistered, "Failure hidden")
+        service.fail = false
+        next.setEnabled(true)
+        try require(next.failure == nil && next.status == .enabled, "Retry failed")
+        next.setEnabled(false)
+        try require(launch().status == .notRegistered, "Toggle opt-out lost")
+        service.status = .requiresApproval
+        defaults.removePersistentDomain(forName: panelSuite)
+        let pending = launch()
+        try require(pending.status == .requiresApproval && service.registrations == 3, "Approval bypassed")
+        service.status = .enabled
+        pending.refresh()
+        try require(pending.status == .enabled, "External approval missed")
+        print("Login: verified install locations, first launch, opt-out, errors, retry and external approval.")
+    }
+
     private func run() async throws {
         defer { UserDefaults.standard.removePersistentDomain(forName: panelSuite) }
+        try checkLoginItem()
         try checkLauncherTap()
         try await checkNumberReveal()
         try checkPalette()

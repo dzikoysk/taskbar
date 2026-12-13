@@ -1,5 +1,6 @@
 import AppKit
 import Combine
+import ServiceManagement
 import SwiftUI
 
 #if !arch(arm64)
@@ -93,6 +94,24 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(quit)
         statusItem.menu = menu
         self.statusItem = statusItem
+        if LoginItem.installed(at: Bundle.main.bundleURL) {
+            let login = LoginItem.shared
+            login.configureOnce()
+            if login.failure != nil || login.needsInitialApproval {
+                let alert = NSAlert()
+                alert.messageText = login.needsInitialApproval
+                    ? "Allow Taskbar to open when you sign in?"
+                    : "Taskbar couldn’t set up automatic launch."
+                alert.informativeText = login.needsInitialApproval
+                    ? "Turn on Taskbar in Login Items. You can also do this later in Taskbar Settings → Behavior."
+                    : "You can still use Taskbar. To start it when you sign in, add Taskbar under Open at Login in System Settings or retry in Taskbar Settings → Behavior."
+                alert.addButton(withTitle: "Open Login Items…")
+                alert.addButton(withTitle: "Later")
+                if alert.runModal() == .alertFirstButtonReturn {
+                    SMAppService.openSystemSettingsLoginItems()
+                }
+            }
+        }
     }
 
     func applicationWillTerminate(_ notification: Notification) {

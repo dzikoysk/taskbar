@@ -155,7 +155,15 @@ struct TaskbarSettings: View {
     }
 
     private var behavior: some View {
+        ScrollView {
+            behaviorOptions.padding(.trailing, 6)
+        }
+    }
+
+    private var behaviorOptions: some View {
         VStack(alignment: .leading, spacing: 10) {
+            LoginItemSettings()
+            Divider()
             Text("Keyboard shortcuts").font(.headline)
             VStack(alignment: .leading, spacing: 5) {
                 HStack {

@@ -52,6 +52,7 @@
         <h2>Installation</h2>
         <p>You need an Apple Silicon Mac with macOS 26 or later. When available, download the Taskbar arm64 ZIP from <a href="https://github.com/dzikoysk/taskbar/releases">GitHub Releases</a>, unzip it, move Taskbar.app to Applications and open it.</p>
         <p>These builds have no Apple Developer ID or notarization. If macOS blocks the first launch, review <a href="https://support.apple.com/en-us/102445">Apple’s guidance</a> and proceed only if you trust the source. Stop if macOS reports malware or damage.</p>
+        <p>Taskbar starts when you sign in after you first open it from Applications. To change this, right-click the bar and choose <strong>Taskbar Settings → Behavior → Launch at login</strong>. If approval is needed, click <strong>Open Login Items</strong> and turn on Taskbar.</p>
         <p>To build from source instead, you need Swift 6.2 or later. The default build uses only system frameworks.</p>
         <h3>1. Check your tools</h3>
         <p>Run <code>swift --version</code> in Terminal. If you need the Command Line Tools, run <code>xcode-select --install</code> and finish the installer.</p>
@@ -202,7 +203,7 @@ below 20% and opens Battery settings when clicked.</code></pre></div>
         <p>Sparkle verifies the feed and download signatures. A pending update can still install when you quit after changing your settings. To cancel it, choose <strong>Check for Updates</strong> and skip that version.</p>
         <p>For a regular source build, quit Taskbar from the menu bar. Pull the latest changes in your checkout, repeat the build and replace your installed copy before opening it.</p>
         <p>To reuse a signing identity, put its 40-character certificate fingerprint in <code>~/Library/Application Support/Taskbar/signing-identity.sha1</code>. Keep the private key in Keychain. See the <a href="https://github.com/dzikoysk/taskbar#rebuilding-and-checks">build notes</a> for signing options.</p>
-        <p>To uninstall, quit Taskbar, revoke its permissions, remove any Claude Code status line command for Taskbar and delete the app. You can then remove its Application Support folder and preferences if you no longer need them.</p>
+        <p>To uninstall, turn off Launch at login in Behavior, quit Taskbar, revoke its permissions, remove any Claude Code status line command for Taskbar and delete the app. You can then remove its Application Support folder and preferences if you no longer need them.</p>
         <a class="back" href="#main">Back to top ↑</a>
       </section>
     </article>

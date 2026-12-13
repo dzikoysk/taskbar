@@ -46,6 +46,8 @@ Use two builds and an isolated bundle identifier, account and feed. Verify a fre
 
 ## Desktop smoke test
 
+- On a fresh account, open the app from Applications. Verify one Open at Login entry and sign out and back in. Disable it in Behavior, relaunch and confirm it stays off. Repeat after disabling it in System Settings. Check that updating preserves the choice.
+
 - Check window switching, minimizing, restoring, closing, reordering and Show Desktop with disposable windows. Test hover previews with permission off and on. Turn thumbnails off and verify old images disappear.
 - Change each theme and tray option. Test both Command keys alone and with shortcuts. Pin an app twice using different menus and check that each pin works independently. Try icon-only and exclusion, restart, then restore the app.
 - Move two windows of the same app to different screens. Change the main display with a window minimized, then disconnect and reconnect a screen. Confirm the pinned tray, drawer and popups appear only on the main display.

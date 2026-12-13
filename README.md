@@ -20,7 +20,8 @@ Open two Finder windows and switch straight to the folder you want. Drag a butto
 
 1. Open [GitHub Releases](https://github.com/dzikoysk/taskbar/releases) and download the latest stable `Taskbar-…-macOS-arm64.zip` asset. If there are no releases yet, [build from source](#build-from-source).
 2. Unzip the download, move **Taskbar.app** to **Applications** and open it.
-3. Right-click an empty part of the bar and choose **Taskbar Settings > Access**. Enable **Accessibility** to list and control windows. **Screen Recording** is optional for thumbnail previews.
+3. Taskbar turns on **Launch at login** the first time you open it from Applications. Change it in **Taskbar Settings > Behavior**. If macOS asks for approval, click **Open Login Items** there and enable Taskbar.
+4. Right-click an empty part of the bar and choose **Taskbar Settings > Access**. Enable **Accessibility** to list and control windows. **Screen Recording** is optional for thumbnail previews.
 
 > [!IMPORTANT]
 > Taskbar is distributed without Apple Developer ID or notarization. macOS may block the first launch. Only if you trust the download and have verified its source, follow [Apple's instructions for opening an unidentified app](https://support.apple.com/en-us/102445). Stop if macOS reports malware or a damaged app.
