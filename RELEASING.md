@@ -53,4 +53,25 @@ Use two builds and an isolated bundle identifier, account and feed. Verify a fre
 - Move two windows of the same app to different screens. Change the main display with a window minimized, then disconnect and reconnect a screen. Confirm the pinned tray, drawer and popups appear only on the main display.
 - Exercise previously installed and first-run paths. Verify that upgrading a signed build preserves the intended app identity and user preferences. Confirm uninstall instructions on a separate test account.
 
-#
+## Rebuilding and checks
+
+Quit the running copy before rebuilding. To keep a consistent signing identity, put its 40-character certificate fingerprint in `~/Library/Application Support/Taskbar/signing-identity.sha1`. The private key remains in Keychain. Without an identity the script uses ad hoc signing on a fresh install. An explicit `TASKBAR_SIGN_IDENTITY` overrides the saved identity, including `-` for ad hoc signing. Changing identities or rebuilding an ad hoc app can require renewed permissions.
+
+If access stops working, confirm the path of your running copy. In **Privacy & Security**, refresh only that copy's entry in the affected permission list and reopen Taskbar. A Keychain prompt during packaging controls access to the signing key separately.
+
+```sh
+bash Scripts/check.sh
+bash Scripts/check.sh --desktop
+bash Scripts/check-package.sh
+bash Scripts/check-package.sh --updates
+```
+
+The first command builds and tests routing, window identity, layout, preview matching and usage parsing. The desktop variant adds temporary panels and exercises settings, shortcuts and the launcher on a logged-in Mac. The package check builds in an isolated directory using ad hoc signing and tests recovery from errors.
+
+Review [Security and privacy](SECURITY.md) before distributing a build.
+
+## Website
+
+Open `docs/index.html` in your browser for the interactive demo and `docs/guide.html` for the user guide.
+
+The site runs directly from `docs/`. To publish it with [GitHub Pages](https://docs.github.com/en/pages/getting-started-with-github-pages/configuring-a-publishing-source-for-your-github-pages-site), choose **Settings → Pages → Deploy from a branch**, select **main** and **/docs**, then save. No build command or custom domain is required.
