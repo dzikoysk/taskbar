@@ -41,6 +41,20 @@ struct ExtensionChecks {
         result = await ExtensionWorker.run(ExtensionRequest(source: script, action: "click"))
         precondition(result.item?.text == "OK" && result.item?.badge == true && result.item?.popover == "Info")
         precondition(result.observed == ["open:example.com"] && result.openURL?.host == "example.com")
+        for action in ["click", "menu:test"] {
+            let phase = """
+            taskbar.extension({ name: "Phase",
+              async onClick() { await Promise.resolve(); taskbar.openURL("https://example.com") },
+              onMenu() { taskbar.openURL("https://example.com") },
+              render() {
+                try { taskbar.openSettings("battery") } catch { return {text: "blocked"} }
+                return {text: "unexpected"}
+              }
+            })
+            """
+            let reply = await ExtensionWorker.run(ExtensionRequest(source: phase, action: action))
+            precondition(reply.item?.text == "blocked" && reply.openURL?.host == "example.com")
+        }
         let oversized = """
         taskbar.extension({name:"Test",render(){
           try { taskbar.storage.set("large","x".repeat(20000)) } catch (e) { console.log(e) }
@@ -145,6 +159,20 @@ struct ExtensionChecks {
         manager.move([manager.order.firstIndex(of: id)!], to: 0)
         let reopened = ExtensionStore(usage: UsageIndicators(), directory: directory, defaults: defaults)
         precondition(reopened.leading.first == id && reopened.trailing.contains("clock"))
+        let initialOrder = reopened.order
+        for control in initialOrder where control != "windows" {
+            let wasLeading = reopened.leading.contains(control)
+            let from = reopened.order.firstIndex(of: control)!
+            reopened.move([from], to: wasLeading ? reopened.order.count : 0)
+            let saved = ExtensionStore(usage: UsageIndicators(), directory: directory, defaults: defaults)
+            precondition(saved.leading.contains(control) != wasLeading)
+            precondition(saved.trailing.contains(control) == wasLeading)
+            precondition(saved.order.count == initialOrder.count && Set(saved.order) == Set(initialOrder))
+            let moved = reopened.order.firstIndex(of: control)!
+            reopened.move([moved], to: moved < from ? from + 1 : from)
+            precondition(reopened.order == initialOrder)
+        }
+        print("Layout: every control crossed Windows, persisted and returned to its original position.")
         try "bad (".write(to: file, atomically: true, encoding: .utf8)
         try await wait { manager.plugins[id]?.error != nil }
         let updated = starter.replacingOccurrences(of: #"["storage"]"#, with: "[]")
@@ -177,8 +205,24 @@ struct ExtensionChecks {
         print("Removal: verified project and single-file moves, built-in protection, failure and replacement.")
         let hang = ExtensionRequest(source: "while(true){}", action: "inspect")
         async let timeout = ExtensionWorker.run(hang)
-        let healthy = await ExtensionWorker.run(request)
-        precondition(healthy.item?.text == "Count 0")
+        // Exceed the scheduler's four workers and queue clicks while one script hangs.
+        let names = (0..<8).map { "counter-\($0).js" }
+        let counters = names.map { "local." + $0 }
+        for name in names {
+            try starter.write(to: directory.appending(path: name), atomically: true, encoding: .utf8)
+        }
+        try await wait { counters.allSatisfy { reopened.plugins[$0]?.manifest != nil } }
+        for counter in counters { reopened.setEnabled(true, id: counter) }
+        try await wait { counters.allSatisfy { reopened.plugins[$0]?.item?.text == "Count 0" } }
+        for (index, counter) in counters.enumerated() {
+            for _ in 0...index { reopened.run(counter, action: "click") }
+        }
+        try await wait {
+            counters.enumerated().allSatisfy { index, counter in
+                reopened.plugins[counter]?.item?.text == "Count \(index + 1)"
+            }
+        }
+        print("Concurrency: eight independent extensions processed 36 queued clicks.")
         let stopped = await timeout
         precondition(stopped.error?.contains("timed out") == true, "\(stopped)")
         print("Extensions: verified JS actions, access reporting, isolation, timeout, usage migration, layout and hot reload.")

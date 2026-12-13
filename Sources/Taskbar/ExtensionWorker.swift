@@ -50,12 +50,16 @@ struct ExtensionReply: Codable, Sendable {
 
 enum ExtensionResources {
     static var directory: URL {
+        #if TASKBAR_BUNDLE
+        return Bundle.main.bundleURL.appending(path: "Contents/Resources/Extensions")
+        #else
         if Bundle.main.bundleURL.pathExtension == "app", let root = Bundle.main.resourceURL {
             return root.appending(path: "Extensions")
         }
         // SwiftPM and the desktop check executable run from the source checkout.
         return URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().appending(path: "Resources/Extensions")
+        #endif
     }
 
     static func read(_ name: String) throws -> String {

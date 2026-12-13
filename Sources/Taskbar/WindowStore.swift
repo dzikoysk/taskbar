@@ -121,6 +121,7 @@ final class WindowStore: ObservableObject {
     private var refreshTimer: Timer?
     private var creationObserver: (pid: pid_t, observer: AXObserver)?
     private var scanning = false
+    private var desktopGeneration: UInt64 = 0
     private var readingPreview = false
     private var shouldRescan = false
     private var inventory = WindowInventory<WindowIdentity>()
@@ -134,6 +135,7 @@ final class WindowStore: ObservableObject {
     private var pendingToggle: Task<Void, Never>?
     private var minimizeTimeout: Task<Void, Never>?
     private var desktopWindows = DesktopRestore<WindowIdentity>()
+    private var pendingDesktopToggle: (() async -> Void)?
     private nonisolated let restoreCancelled = Atomic<Bool>(false)
 
     func start() {
@@ -256,9 +258,15 @@ final class WindowStore: ObservableObject {
     func dismissActionError() { actionError = nil }
 
     func toggleDesktop(preparePreviews: @escaping () async -> Void) {
-        guard isTrusted, !changingDesktop else { return }
+        guard isTrusted else { return }
+        if changingDesktop {
+            // Two additional presses cancel each other while AX is busy.
+            pendingDesktopToggle = pendingDesktopToggle == nil ? preparePreviews : nil
+            return
+        }
         cancelPendingToggle()
         changingDesktop = true
+        desktopGeneration &+= 1
         let restoring = isDesktopShown
         if restoring {
             changeDesktop(restoring: true)
@@ -271,11 +279,12 @@ final class WindowStore: ObservableObject {
     }
 
     private func changeDesktop(restoring: Bool) {
-        guard isTrusted else { changingDesktop = false; return }
+        guard isTrusted else { changingDesktop = false; pendingDesktopToggle = nil; return }
         let savedWindows = desktopWindows
         restoreCancelled.store(false, ordering: .relaxed)
         actions.async { [weak self, visibility] in
             var remaining = savedWindows
+            var uncertain: [(WindowIdentity, String?)] = []
             // A manual restore can beat the next background scan.
             let apps = Self.runningApps()
             let scan = Self.scan(apps.map { AppSnapshot(pid: $0.processIdentifier, isFrontmost: false) })
@@ -292,28 +301,65 @@ final class WindowStore: ObservableObject {
                 let targets = Dictionary(grouping: open, by: { $0.identity.pid })
                 for (pid, windows) in targets {
                     let appID = ids[pid]
+                    let openFrames = windows.compactMap(\.frame)
                     for window in windows {
                         let identity = window.identity
                         guard let bounds = window.frame, let onScreen = frames[pid],
-                              onScreen.contains(where: { Self.sameFrame($0, bounds) }),
-                              !windows.contains(where: { other in
-                                  other.identity != identity && other.frame.map { Self.sameFrame($0, bounds) } == true
-                              }),
-                              Self.attribute(identity.element, kAXMinimizedAttribute) == false,
-                              Self.setMinimized(true, on: identity) else { continue }
-                        remaining.record(identity, appID: appID)
+                              Self.canShowDesktop(bounds, open: openFrames, visible: onScreen),
+                              Self.attribute(identity.element, kAXMinimizedAttribute) == false else { continue }
+                        let result = AXUIElementSetAttributeValue(identity.element, kAXMinimizedAttribute as CFString, kCFBooleanTrue)
+                        switch result {
+                        case .success:
+                            remaining.record(identity, appID: appID)
+                        case .cannotComplete:
+                            // An AX timeout can still leave a Dock animation in flight.
+                            uncertain.append((identity, appID))
+                        default:
+                            break
+                        }
                     }
                 }
             }
-            Task { @MainActor [remaining] in
+            // Let the Dock settle before a queued press reads minimized state.
+            self?.actions.asyncAfter(deadline: .now() + .milliseconds(350)) { [weak self, remaining, uncertain] in
                 guard let self else { return }
-                self.desktopWindows = remaining
-                if undo && !self.restoreCancelled.load(ordering: .relaxed) {
-                    self.desktopWindows.finishRestore(in: self.visibility)
+                var finished = remaining
+                for (identity, appID) in uncertain {
+                    if Self.attribute(identity.element, kAXMinimizedAttribute) == true {
+                        finished.record(identity, appID: appID)
+                    }
                 }
-                self.isDesktopShown = self.desktopWindows.hasTargets(in: self.visibility)
-                self.changingDesktop = false
-                self.refresh()
+                self.finishDesktop(finished, restoring: undo, visibility: visibility, retries: 4)
+            }
+        }
+    }
+
+    // Large batches can time out while the target app animates earlier windows.
+    // Retry only unresolved targets, yielding the action queue between passes.
+    nonisolated private func finishDesktop(_ saved: DesktopRestore<WindowIdentity>, restoring: Bool,
+                                           visibility: AppVisibility, retries: Int) {
+        var remaining = saved
+        if restoring && !restoreCancelled.load(ordering: .relaxed) {
+            remaining.restore(in: visibility) { needsDesktopRestore($0) }
+            if retries > 0 && remaining.hasTargets(in: visibility) {
+                actions.asyncAfter(deadline: .now() + .milliseconds(350)) { [weak self, remaining] in
+                    self?.finishDesktop(remaining, restoring: true, visibility: visibility, retries: retries - 1)
+                }
+                return
+            }
+        }
+        Task { @MainActor [weak self, remaining] in
+            guard let self else { return }
+            self.desktopWindows = remaining
+            if restoring && !self.restoreCancelled.load(ordering: .relaxed) {
+                self.desktopWindows.finishRestore(in: self.visibility)
+            }
+            self.isDesktopShown = self.desktopWindows.hasTargets(in: self.visibility)
+            self.changingDesktop = false
+            self.refresh()
+            if let queued = self.pendingDesktopToggle {
+                self.pendingDesktopToggle = nil
+                self.toggleDesktop(preparePreviews: queued)
             }
         }
     }
@@ -341,9 +387,13 @@ final class WindowStore: ObservableObject {
         return frames
     }
 
-    nonisolated private static func sameFrame(_ a: CGRect, _ b: CGRect) -> Bool {
-        abs(a.minX - b.minX) <= 3 && abs(a.minY - b.minY) <= 3 &&
-        abs(a.width - b.width) <= 3 && abs(a.height - b.height) <= 3
+    nonisolated static func canShowDesktop(_ bounds: CGRect, open: [CGRect], visible: [CGRect]) -> Bool {
+        let matches = visible.filter { PreviewWindowMatch.framesMatch($0, bounds) }
+        guard !matches.isEmpty else { return false }
+        // A visible frame can also match a window on another Space. Only
+        // minimize an identical stack when every member is accounted for.
+        let peers = open.filter { other in matches.contains { PreviewWindowMatch.framesMatch($0, other) } }
+        return peers.count == 1 || (peers.count == matches.count && peers.allSatisfy { $0 == bounds })
     }
 
     func hasWindow(_ id: UInt64) -> Bool { windows.contains { $0.id == id } }
@@ -536,6 +586,9 @@ final class WindowStore: ObservableObject {
             if !windows.isEmpty { publishWindows() }
             return
         }
+        // Batch animations can leave AX lists incomplete longer than the
+        // inventory's retention interval. Completion requests a fresh scan.
+        guard !changingDesktop else { return }
         guard !scanning else {
             shouldRescan = true
             return
@@ -553,12 +606,13 @@ final class WindowStore: ObservableObject {
         let ids = Self.applicationIDs(apps)
 
         scanning = true
+        let generation = desktopGeneration
         scanner.async { [weak self] in
             let result = Self.scan(candidates)
             Task { @MainActor in
                 guard let self else { return }
                 self.scanning = false
-                if self.isTrusted {
+                if self.isTrusted && !self.changingDesktop && generation == self.desktopGeneration {
                     self.appIDs = ids
                     self.reconcile(result, names: names)
                 }
@@ -571,9 +625,7 @@ final class WindowStore: ObservableObject {
     }
 
     private func reconcile(_ result: ScanResult, names: [pid_t: String]) {
-        // A scan started before Show Desktop may still report the old state.
-        // Completing a desktop change always requests a fresh scan.
-        if !changingDesktop && !shouldRescan {
+        if !shouldRescan {
             desktopWindows.discardQuitApps { names[$0.pid] != nil }
             desktopWindows.cancelIfChanged(open: result.confirmedOpen)
             let canRestore = desktopWindows.hasTargets(in: visibility)

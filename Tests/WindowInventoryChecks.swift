@@ -68,6 +68,11 @@ enum WindowInventoryChecks {
         precondition(inventory.windows(names: names, displays: displays).map(\.id) == updated.map(\.id))
         inventory.move(updated[0].id, relativeTo: updated[0].id, after: true)
         precondition(inventory.windows(names: names, displays: displays).map(\.id) == updated.map(\.id))
+        inventory.reconcile([observe(second, frame: left)], unreachable: [], at: 3.12, running: [first.pid, second.pid])
+        precondition(inventory.identity(for: updated[0].id) == nil)
+        inventory.reconcile([observe(second, frame: left), observe(first, frame: left, minimized: true)],
+                            unreachable: [], at: 3.15, running: [first.pid, second.pid])
+        precondition(inventory.windows(names: names, displays: displays).map(\.id) == updated.map(\.id))
         inventory.reconcile([observe(second, frame: left, focused: true)], unreachable: [50], at: 3.2)
 
         inventory.reconcile([], unreachable: [50], at: 6.3)

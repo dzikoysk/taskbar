@@ -229,7 +229,7 @@ final class ScreenPanels: NSObject, NSWindowDelegate {
                 let host = NSHostingView(rootView: view.modifier(ShelfSurface()))
                 // Only display changes should resize the controls, never their contents.
                 host.sizingOptions = []
-                panel.controls.contentView = host
+                panel.install(host, in: panel.controls)
                 panel.layout(in: frame)
                 panels[id] = panel
                 panel.orderFrontRegardless()
@@ -368,13 +368,22 @@ private final class ShelfPanel: NSPanel, NSWindowDelegate {
         ignoresMouseEvents = true
         let backdrop = NSHostingView(rootView: BarBackdrop())
         backdrop.sizingOptions = []
-        contentView = backdrop
+        install(backdrop, in: self)
         hasShadow = true
         setAccessibilityElement(false)
         controls.hasShadow = false
         controls.delegate = self
         controls.acceptsMouseMovedEvents = true
         controls.setAccessibilityLabel("Taskbar")
+    }
+
+    // A root NSHostingView resets window limits when the backing scale changes.
+    // Keep AppKit in charge of the panel size on mixed-scale displays.
+    func install(_ host: NSView, in panel: NSPanel) {
+        guard let container = panel.contentView else { return }
+        host.frame = container.bounds
+        host.autoresizingMask = [.width, .height]
+        container.addSubview(host)
     }
 
     func windowDidResize(_ notification: Notification) {

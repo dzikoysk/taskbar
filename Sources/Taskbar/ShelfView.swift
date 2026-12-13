@@ -80,14 +80,14 @@ struct ShelfView: View {
                 let label = store.isDesktopShown
                     ? (catalog.isPresenting ? "Restore Presentation Windows" : "Restore Windows")
                     : "Show Desktop"
-                DesktopButton(label: label, enabled: store.isTrusted && !store.changingDesktop) {
+                DesktopButton(label: label, enabled: store.isTrusted) {
                     dismissPopup()
                     toggleDesktop()
                 }
                 .frame(width: 12, height: Self.controlHeight)
                 .background {
                     RoundedRectangle(cornerRadius: 8)
-                        .fill(palette.foreground.opacity(hoveringDesktop ? 0.09 : 0))
+                        .fill(palette.foreground.opacity(store.changingDesktop ? 0.22 : hoveringDesktop ? 0.09 : 0))
                     Rectangle().fill(palette.foreground.opacity(0.2)).frame(width: 1, height: 22)
                 }
                 .onHover { hoveringDesktop = $0 }
@@ -383,6 +383,11 @@ private struct DesktopButton: NSViewRepresentable {
 
         override var mouseDownCanMoveWindow: Bool { false }
         override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+        // Moving focus between apps during minimization can interrupt a
+        // button's tracking loop. Handle each press once, before mouse-up.
+        override func mouseDown(with event: NSEvent) {
+            if isEnabled { activateDesktop() }
+        }
         @objc func activateDesktop() { toggle?() }
     }
 

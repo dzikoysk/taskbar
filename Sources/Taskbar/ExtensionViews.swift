@@ -70,6 +70,27 @@ struct ExtensionButton: View {
 }
 
 struct LayoutSettings: View {
+    @State private var centers: [String: CGFloat] = [:]
+    @GestureState private var destination: String?
+
+    private func reorder(_ id: String) -> some Gesture {
+        DragGesture(minimumDistance: 5, coordinateSpace: .global)
+            .updating($destination) { value, target, _ in
+                target = nearest(to: (centers[id] ?? value.startLocation.y) + value.translation.height)
+            }
+            .onEnded { value in
+                guard let target = nearest(to: (centers[id] ?? value.startLocation.y) + value.translation.height),
+                      let from = store.order.firstIndex(of: id),
+                      let to = store.order.firstIndex(of: target), from != to else { return }
+                store.move([from], to: to > from ? to + 1 : to)
+            }
+    }
+
+    private func nearest(to y: CGFloat) -> String? {
+        centers.filter { store.order.contains($0.key) }
+            .min { abs($0.value - y) < abs($1.value - y) }?.key
+    }
+
     @ObservedObject var store: ExtensionStore
     let manage: () -> Void
     var options = BarOptions()
@@ -83,6 +104,9 @@ struct LayoutSettings: View {
                 ForEach(store.order, id: \.self) { id in
                     HStack(spacing: 10) {
                         Image(systemName: "line.3.horizontal").foregroundStyle(.secondary)
+                            .frame(width: 20, height: 24)
+                            .contentShape(Rectangle())
+                            .highPriorityGesture(reorder(id))
                         Text(ExtensionStore.nativeNames[id] ?? store.plugins[id]?.name ?? id)
                             .fontWeight(id == "windows" ? .semibold : .regular).lineLimit(1)
                         if let plugin = store.plugins[id] {
@@ -100,6 +124,10 @@ struct LayoutSettings: View {
                     }
                     .buttonStyle(.borderless)
                     .padding(.vertical, 4)
+                    .background(destination == id ? Color.accentColor.opacity(0.18) : .clear)
+                    .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).midY }
+                        action: { centers[id] = $0 }
+                    .onDisappear { centers[id] = nil }
                 }
                 .onMove(perform: store.move)
             }
@@ -353,7 +381,7 @@ private struct ExtensionRow: View {
                 ? "The entire project folder \"\(name)\" and all its files will move to the Trash."
                 : "The file \"\(name)\" will move to the Trash."
             return Alert(title: Text("Remove extension?"),
-                         message: Text(verbatim: detail + " Taskbar will keep its settings and saved data."),
+                         message: Text(verbatim: detail + " Script settings and saved data will remain. Layout and visibility will reset."),
                          primaryButton: .destructive(Text("Move to Trash")) {
                              do {
                                  try store.remove(item)

@@ -3,7 +3,7 @@
 ## Before sharing source
 
 1. Confirm the project name and bundle identifier for distribution. Keep the identifier stable across updates.
-2. Select an open-source license, include its full text and confirm the copyright holder. Set up a private reporting channel and link it from SECURITY.md.
+2. Check the MIT license and confirm the copyright holder. Set up a private reporting channel and link it from SECURITY.md.
 3. Review the exact files to publish. Exclude local settings, usage data, signing material, build output and backups. Test a clean copy containing only the reviewed source.
 4. Run all four [development checks](#rebuilding-and-checks) on Apple Silicon. Verify the app launches with no permissions and the two usage indicators disabled.
 5. Update the version and build number in Resources/Info.plist for each release.
@@ -32,9 +32,19 @@ bash Scripts/release.sh stable
 
 Append a Markdown file path to the second command to embed release notes. The script snapshots the app, checks its signature and update settings, builds the ZIP, generates a signed appcast, and verifies both signatures. It writes the ZIP, SHA-256 checksum and `appcast.xml` to `dist/releases/<version>-<build>-stable/`. It never uploads anything. Avoid publishing partially generated outputs or reusing an existing tag.
 
-3. On GitHub, create a draft release tagged `v<version>` for the reviewed commit. Attach all three files **unchanged**. Check that the signed enclosure URL matches the ZIP asset name and tag. Publish it as the latest stable release when ready.
-4. Verify that `https://github.com/dzikoysk/taskbar/releases/latest/download/appcast.xml` and its ZIP can be fetched anonymously. Private GitHub assets require authentication. Until they are public, share the ZIP manually. The app carries no GitHub credentials.
-5. If offering Beta, replace the rolling beta release's `appcast.xml` with the same signed stable feed when stable supersedes beta. Its ZIP URL stays pinned to the stable tag.
+3. Build the drag-and-drop installer from the verified ZIP. The Python environment is only needed on the packaging Mac. Use the actual version and build in place of this example.
+
+```sh
+python3 -m venv .build/dmg-env
+.build/dmg-env/bin/pip install dmgbuild==2.0.0 ds_store==1.3.4 mac_alias==2.2.4
+bash Scripts/installer.sh dist/releases/0.1.0-2-stable/Taskbar-0.1.0-2-macOS-arm64.zip
+```
+
+Open the DMG on a test Mac and verify the Applications shortcut, layout and first launch. The DMG is the primary manual download. Sparkle still uses the ZIP.
+
+4. On GitHub, create a draft release tagged `v<version>` for the reviewed commit. Attach the DMG, ZIP, both SHA-256 files and appcast.xml **unchanged**. Check that the signed enclosure URL matches the ZIP asset name and tag. Publish it as the latest stable release when ready.
+5. Verify that `https://github.com/dzikoysk/taskbar/releases/latest/download/appcast.xml` and its ZIP can be fetched anonymously. Private GitHub assets require authentication. Until they are public, share the ZIP manually. The app carries no GitHub credentials.
+6. If offering Beta, replace the rolling beta release's `appcast.xml` with the same signed stable feed when stable supersedes beta. Its ZIP URL stays pinned to the stable tag.
 
 ### Optional beta channel
 
@@ -52,6 +62,21 @@ Use two builds and an isolated bundle identifier, account and feed. Verify a fre
 - Change each theme and tray option. Test both Command keys alone and with shortcuts. Pin an app twice using different menus and check that each pin works independently. Try icon-only and exclusion, restart, then restore the app.
 - Move two windows of the same app to different screens. Change the main display with a window minimized, then disconnect and reconnect a screen. Confirm the pinned tray, drawer and popups appear only on the main display.
 - Exercise previously installed and first-run paths. Verify that upgrading a signed build preserves the intended app identity and user preferences. Confirm uninstall instructions on a separate test account.
+
+### Live window checks
+
+Run the signed Taskbar build with Accessibility granted. Compile the disposable window app from the repository root.
+
+```sh
+mkdir -p .build
+swiftc -swift-version 6 -parse-as-library Tests/LiveWindows.swift -o .build/live-windows
+.build/live-windows --space
+.build/live-windows
+```
+
+- Use `--space` with one display and window fitting enabled. It briefly fills the desktop, enters a full-screen Space and returns. It checks the 32-point clearance, panel visibility and restoration. Leave focus on the test window until the command exits.
+- Run without arguments for twelve sample windows. Enable window numbers, arrange QA 1, 2, 3 and 12 in the corresponding slots, then focus a different window. Hold Command, press 1, wait two seconds, then press 2 and 3. Verify QA 1 → QA 12 → QA 3 in the log while Command remains held. Release Command between ⌘1 and ⌘2 to verify the reset. This part requires physical keyboard input.
+- Check the minimized QA 9 thumbnail and two differently colored open windows. In a second desktop Space, check that Show Desktop and Restore leave windows on the original desktop alone. The fixture logs its own window states and exits after ten minutes. To end early, return to the terminal running it and press Control-C.
 
 ## Rebuilding and checks
 

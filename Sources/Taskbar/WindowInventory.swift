@@ -50,6 +50,7 @@ struct WindowInventory<Identifier: WindowIdentifier> {
         running: Set<pid_t> = []
     ) {
         missing = missing.filter { running.contains($0.key.pid) && $0.value.until > time }
+        order.removeAll { entries[$0] == nil && missing[$0] == nil }
         var next: [Identifier: Entry] = [:]
         for window in windows where next[window.identity] == nil {
             var entry: Entry
@@ -57,7 +58,6 @@ struct WindowInventory<Identifier: WindowIdentifier> {
                 entry = existing
             } else if let previous = missing.removeValue(forKey: window.identity) {
                 entry = Entry(id: previous.id, identity: window.identity)
-                order.append(window.identity)
             } else {
                 nextID += 1
                 entry = Entry(id: nextID, identity: window.identity)
@@ -85,7 +85,7 @@ struct WindowInventory<Identifier: WindowIdentifier> {
             if expiry > time { missing[identity] = (entry.id, expiry) }
         }
         entries = next
-        order.removeAll { entries[$0] == nil }
+        order.removeAll { entries[$0] == nil && missing[$0] == nil }
     }
 
     mutating func clear() {

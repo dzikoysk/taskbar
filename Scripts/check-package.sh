@@ -9,7 +9,7 @@ fi
 work="$(mktemp -d "${TMPDIR:-/tmp}/Taskbar package.XXXXXXXX")"
 trap 'rm -rf -- "$work"' EXIT
 cd "$work"
-cp -R "$root"/{Package.swift,Resources,Scripts,Sources} .
+cp -R "$root"/{LICENSE,Package.swift,Resources,Scripts,Sources} .
 export TASKBAR_SIGN_IDENTITY=-
 unset TASKBAR_DISTRIBUTION_IDENTITY
 app=dist/Taskbar.app
@@ -36,6 +36,11 @@ grep -q 'symbolic link' "$work/log"
 unlink "$app"
 
 bash Scripts/build-app.sh
+cmp LICENSE "$app/Contents/Resources/Taskbar-LICENSE.txt"
+if LC_ALL=C grep -aFq -e "$work/" -e "$(pwd -P)/" -e "/Users/" "$app/Contents/MacOS/Taskbar"; then
+    echo "Found the build directory in the executable." >&2
+    exit 1
+fi
 codesign --verify --strict "$app"
 signature="$(codesign -dvv "$app" 2>&1)"
 grep -q 'Identifier=io.taskbar.app' <<<"$signature"
@@ -79,6 +84,15 @@ if [[ "${1:-}" == --updates ]]; then
     [[ "$(plutil -extract SUAutomaticallyUpdate raw -o - "$app/Contents/Info.plist")" == false ]]
     [[ "$(plutil -extract SUPublicEDKey raw -o - "$app/Contents/Info.plist" | base64 -D | wc -c)" -eq 32 ]]
     "$app/Contents/MacOS/TaskbarUpdater" </dev/null
+    # Exercise release preflight without accessing a signing key.
+    printf '\n' >> Resources/Extensions/runtime.js
+    if bash Scripts/release.sh stable > "$work/log" 2>&1; then exit 1; fi
+    grep -q 'stale extension resources' "$work/log"
+    cp "$app/Contents/Resources/Extensions/runtime.js" Resources/Extensions/runtime.js
+    plutil -replace CFBundleVersion -string 999999999 Resources/Info.plist
+    if bash Scripts/release.sh stable > "$work/log" 2>&1; then exit 1; fi
+    grep -q 'Stale app version' "$work/log"
+    echo "Verified release rejection for stale extension files and build numbers."
     if otool -L "$binary" | grep -q Sparkle; then exit 1; fi
     echo "Verified opt-in defaults, updater startup, signatures and framework isolation."
 fi

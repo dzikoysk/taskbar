@@ -251,6 +251,15 @@ final class TaskbarShortcuts: ObservableObject {
         }
     }
 
+    private func scheduleFocus(_ target: SlotInput.Selection) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.port != nil, self.store.isTrusted,
+                  self.store.slots.target(target.number) == target.id,
+                  let window = self.store.windows.first(where: { $0.id == target.id }) else { return }
+            self.focus(window)
+        }
+    }
+
     private func consume(_ kind: CGEventType, event: CGEvent) -> Bool {
         switch kind {
         case .tapDisabledByTimeout, .tapDisabledByUserInput:
@@ -267,23 +276,13 @@ final class TaskbarShortcuts: ObservableObject {
             let key = Int(event.getIntegerValueField(.keyboardEventKeycode))
             let held = flags.contains(.command)
             updateNumbers(held: held, waitForTap: activePreferences?.sharesCommand == true)
-            if !held && (key == kVK_Command || key == kVK_RightCommand) {
-                if let id = input.release(in: store.slots) {
-                    DispatchQueue.main.async { [weak self] in
-                        guard let self, self.port != nil, self.store.isTrusted,
-                              let window = self.store.windows.first(where: { $0.id == id }) else { return }
-                        self.focus(window)
-                    }
-                }
-            } else {
-                input.cancel()
-            }
+            input.cancel()
             checkLauncher(key: key, flags: flags, time: Double(event.timestamp) / 1e9)
         case .keyDown:
             tap.cancel()
             let flags = NSEvent.ModifierFlags(rawValue: UInt(event.flags.rawValue))
             return input.keyDown(Int(event.getIntegerValueField(.keyboardEventKeycode)), flags: flags,
-                                 repeating: event.getIntegerValueField(.keyboardEventAutorepeat) != 0, slots: store.slots)
+                                 repeating: event.getIntegerValueField(.keyboardEventAutorepeat) != 0, slots: store.slots, focus: scheduleFocus)
         case .keyUp:
             tap.cancel()
             return input.keyUp(Int(event.getIntegerValueField(.keyboardEventKeycode)))

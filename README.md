@@ -23,8 +23,8 @@ Switch directly between windows of the same app. Hover for a preview, drag to re
 
 ## Installation
 
-1. Download the ZIP from [GitHub Releases](https://github.com/dzikoysk/taskbar/releases) or [build from source](#build-from-source).
-2. Unzip it, move **Taskbar.app** to **Applications** and open it.
+1. Download the **DMG** from [GitHub Releases](https://github.com/dzikoysk/taskbar/releases) or [build from source](#build-from-source).
+2. Open the DMG, drag **Taskbar** to **Applications**, then open it there. If you prefer the ZIP, unzip it and move the app to the same folder.
 3. Right-click the bar and choose **Taskbar Settings → Access**. Enable **Accessibility** for window controls and optionally **Screen Recording** for previews.
 
 Taskbar starts at login by default. Change this in **Settings → Behavior**.

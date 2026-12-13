@@ -31,8 +31,9 @@ enum WindowSlotChecks {
         }
 
         var input = SlotInput()
+        var focused: [UInt64] = []
         func press(_ key: Int, _ flags: NSEvent.ModifierFlags = .command, in order: WindowSlots? = nil) -> Bool {
-            input.keyDown(key, flags: flags, repeating: false, slots: order ?? slots)
+            input.keyDown(key, flags: flags, repeating: false, slots: order ?? slots) { focused.append($0.id) }
         }
         for flags: NSEvent.ModifierFlags in [[], .shift, [.command, .shift], [.command, .option],
                                              [.command, .control], [.command, .function]] {
@@ -40,21 +41,34 @@ enum WindowSlotChecks {
         }
         precondition(!press(kVK_ANSI_C) && !press(kVK_ANSI_0) && !press(kVK_ANSI_5))
         precondition(press(kVK_ANSI_2))
-        precondition(input.keyDown(kVK_ANSI_2, flags: .command, repeating: true, slots: slots))
-        precondition(input.selection?.number == 2 && input.release(in: slots) == 22)
+        precondition(input.keyDown(kVK_ANSI_2, flags: .command, repeating: true, slots: slots) { focused.append($0.id) })
+        precondition(input.selection?.number == 2 && focused == [22])
         precondition(input.keyUp(kVK_ANSI_2) && !input.keyUp(kVK_ANSI_2))
-        precondition(press(kVK_ANSI_Keypad3, [.command, .numericPad]) && input.release(in: slots) == 33)
-        precondition(press(kVK_ANSI_1) && input.release(in: moved) == nil)
-        precondition(press(kVK_ANSI_1) && press(kVK_Escape) && input.keyUp(kVK_Escape) && input.release(in: slots) == nil)
-        precondition(!press(kVK_Escape))
-        precondition(press(kVK_ANSI_2) && !press(kVK_ANSI_C) && input.release(in: slots) == nil)
-        precondition(press(kVK_ANSI_1) && press(kVK_ANSI_9) && input.release(in: slots) == nil)
+        precondition(press(kVK_ANSI_Keypad3, [.command, .numericPad]) && focused.last == 33)
+        precondition(!press(kVK_Escape) && !input.keyUp(kVK_Escape) && input.selection == nil)
+        precondition(press(kVK_ANSI_2) && !press(kVK_ANSI_C) && input.selection == nil)
+        precondition(press(kVK_ANSI_1) && !press(kVK_ANSI_9) && input.selection == nil)
         let many = WindowSlots(windows: (1...12).map { window(UInt64($0 + 100), 1) }, displays: displays)
-        for (key, expected) in [(kVK_ANSI_0, 110), (kVK_ANSI_1, 111), (kVK_ANSI_2, 112)] {
-            precondition(press(kVK_ANSI_1, in: many) && input.keyUp(kVK_ANSI_1))
-            precondition(press(key, in: many) && input.keyUp(key))
-            precondition(input.release(in: many) == UInt64(expected))
+        func sequence(_ keys: [Int], in order: WindowSlots, expected: [UInt64]) {
+            input.cancel()
+            focused.removeAll()
+            for (index, key) in keys.enumerated() {
+                precondition(press(key, in: order))
+                precondition(focused == Array(expected.prefix(index + 1)))
+                precondition(input.keyUp(key))
+            }
+            precondition(focused == expected)
         }
-        print("Window numbers: verified display order, reordering, visibility, modifiers, key repeats, cancellation and two-digit shortcuts.")
+        sequence([kVK_ANSI_1, kVK_ANSI_2], in: slots, expected: [11, 22])
+        sequence([kVK_ANSI_1, kVK_ANSI_2, kVK_ANSI_3], in: many, expected: [101, 112, 103])
+        sequence([kVK_ANSI_1, kVK_ANSI_8], in: many, expected: [101, 108])
+        sequence([kVK_ANSI_5, kVK_ANSI_6, kVK_ANSI_1, kVK_ANSI_0], in: many, expected: [105, 106, 101, 110])
+        sequence([kVK_ANSI_1, kVK_ANSI_1], in: many, expected: [101, 111])
+        sequence([kVK_ANSI_1], in: many, expected: [101])
+        input.cancel() // Command released
+        precondition(press(kVK_ANSI_2, in: many) && focused == [101, 102])
+        precondition(press(kVK_ANSI_1, in: moved) && press(kVK_ANSI_2, in: many) && focused.last == 102)
+        precondition(!press(kVK_ANSI_0, in: many) && input.selection == nil)
+        print("Window numbers: verified immediate combination, fallback, release reset, reordering and repeat handling.")
     }
 }

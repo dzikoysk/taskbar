@@ -52,7 +52,7 @@ check_output() {
     fi
 }
 check_output
-swift build --configuration release --arch arm64
+swift build --configuration release --arch arm64 -Xswiftc -DTASKBAR_BUNDLE
 binary_dir="$(swift build --configuration release --arch arm64 --show-bin-path)"
 check_output
 mkdir -p "$output"
@@ -80,7 +80,10 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 swift Scripts/Icon.swift "$stage/Taskbar.iconset"
 iconutil --convert icns --output "$app/Contents/Resources/Taskbar.icns" "$stage/Taskbar.iconset"
 install -m 755 "$binary_dir/Taskbar" "$app/Contents/MacOS/Taskbar"
+# Remove local source and object paths before signing the packaged executable.
+strip -S "$app/Contents/MacOS/Taskbar"
 install -m 644 "$root/Resources/Info.plist" "$app/Contents/Info.plist"
+install -m 644 LICENSE "$app/Contents/Resources/Taskbar-LICENSE.txt"
 mkdir "$app/Contents/Resources/Extensions"
 install -m 644 Resources/Extensions/* "$app/Contents/Resources/Extensions/"
 [[ "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app/Contents/Info.plist")" == io.taskbar.app ]]

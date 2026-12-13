@@ -195,7 +195,7 @@ struct TaskbarSettings: View {
                         "Enable Accessibility in Access to use window numbers.")
                         .font(.callout).foregroundStyle(.orange)
                 } else {
-                    Text("Hold ⌘, type a window number and release ⌘ to switch. Assigned numbers override app shortcuts such as browser tab selection.")
+                    Text("Hold ⌘ and press 1 then 2 to focus 1, then 12 if available or 2 otherwise. Release ⌘ to reset. Assigned shortcuts override browser tabs.")
                         .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -254,14 +254,7 @@ struct TaskbarSettings: View {
                     Text(app.name).lineLimit(1).help(app.name)
                     Spacer()
                     AppPinButtons(catalog: catalog, app: app)
-                    Picker("Display \(app.name)", selection: Binding(
-                        get: { catalog.modes[app.id] ?? .windows },
-                        set: { catalog.setMode($0, for: app) }
-                    )) {
-                        ForEach(AppDisplayMode.allCases, id: \.self) { mode in Text(mode.rawValue).tag(mode) }
-                    }
-                    .labelsHidden()
-                    .frame(width: 168)
+                    AppModePicker(catalog: catalog, app: app).frame(width: 168)
                     PresentationChoice(catalog: catalog, app: app)
                         .toggleStyle(.checkbox)
                 }
@@ -294,19 +287,28 @@ private struct PresentationChoice: View {
     }
 }
 
+private struct AppModePicker: View {
+    @ObservedObject var catalog: AppCatalog
+    let app: ShelfApp
+
+    var body: some View {
+        Picker("Display \(app.name)", selection: Binding(
+            get: { catalog.modes[app.id] ?? .windows },
+            set: { catalog.setMode($0, for: app) }
+        )) {
+            ForEach(AppDisplayMode.allCases, id: \.self) { mode in Text(mode.rawValue).tag(mode) }
+        }
+        .labelsHidden()
+    }
+}
+
 struct AppModeMenu: View {
     @ObservedObject var catalog: AppCatalog
     let app: ShelfApp
 
     var body: some View {
         Menu("Taskbar display") {
-            ForEach(AppDisplayMode.allCases, id: \.self) { mode in
-                Button { catalog.setMode(mode, for: app) } label: {
-                    if (catalog.modes[app.id] ?? .windows) == mode {
-                        Label(mode.rawValue, systemImage: "checkmark")
-                    } else { Text(mode.rawValue) }
-                }
-            }
+            AppModePicker(catalog: catalog, app: app).pickerStyle(.inline)
             Divider()
             PresentationChoice(catalog: catalog, app: app, title: "Show in Presentation Mode")
         }

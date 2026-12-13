@@ -18,12 +18,29 @@ read_info() { plutil -extract "$1" raw -o - "$info"; }
 codesign --verify --deep --strict "$app"
 [[ "$(read_info CFBundleIdentifier)" == io.taskbar.app ]]
 [[ -x "$app/Contents/MacOS/TaskbarUpdater" ]] || { echo "Build with --updates first." >&2; exit 1; }
+cmp LICENSE "$app/Contents/Resources/Taskbar-LICENSE.txt"
+for executable in "$app"/Contents/MacOS/*; do
+    if LC_ALL=C grep -aFq -e '/Users/' -e "$root/" "$executable"; then
+        echo "Local path in packaged executable. Rebuild before releasing." >&2
+        exit 1
+    fi
+done
 # Keep the maintainer's machine-local certificate out of the shared copy.
 codesign --force --sign - --options runtime --timestamp=none \
     --entitlements "$root/Resources/Taskbar.entitlements" "$app"
 codesign --verify --deep --strict "$app"
 version="$(read_info CFBundleShortVersionString)"
 build="$(read_info CFBundleVersion)"
+for key in CFBundleVersion CFBundleShortVersionString; do
+    [[ "$(read_info "$key")" == "$(plutil -extract "$key" raw -o - Resources/Info.plist)" ]] || {
+        echo "Stale app version. Rebuild with --updates." >&2
+        exit 1
+    }
+done
+diff -qr -x .DS_Store Resources/Extensions "$app/Contents/Resources/Extensions" || {
+    echo "Missing or stale extension resources. Rebuild with --updates." >&2
+    exit 1
+}
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$build" =~ ^[1-9][0-9]*$ ]] || {
     echo 'Use a numeric x.y.z version and a positive integer build.' >&2
     exit 1

@@ -91,6 +91,9 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
         let displayIDs = NSScreen.screens.compactMap(Self.displayID)
         try require(!displayIDs.isEmpty, "AppKit sees no displays.")
         controller.update()
+        // Allow both hosting views to finish their first layout, including any
+        // backing-scale change on a secondary display, before checking limits.
+        try await Task.sleep(for: .milliseconds(150))
         try require(store.primaryDisplayID == CGMainDisplayID(), "Wrong primary display after setup.")
 
         let bars = NSApp.windows.filter { $0.isVisible && $0.accessibilityLabel() == "Taskbar" }
@@ -110,7 +113,7 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
             try require(!bar.canBecomeKey, "The shelf can steal keyboard focus on display \(display).")
             for panel in [bar, background] {
                 try require(panel.minSize == panel.frame.size && panel.maxSize == panel.frame.size,
-                            "Dragging the desktop edge could resize a shelf panel.")
+                            "Display \(display) panel \(panel.frame) has limits \(panel.minSize) to \(panel.maxSize).")
             }
             let original = bar.frame
             var resized = original
@@ -159,6 +162,9 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
             try await Task.sleep(for: .milliseconds(50))
         }
         try require(!catalog.isLoading && !catalog.apps.isEmpty, "The drawer did not load any applications.")
+        if let host = bars.first(where: { $0.screen.flatMap(Self.displayID) == CGMainDisplayID() })?.contentView {
+            try await checkCrowdedTray(host)
+        }
         guard let app = catalog.apps.first(where: { !catalog.pinnedIDs.contains($0.id) }) else {
             throw Failure("The drawer did not list an unpinned app.")
         }
@@ -303,6 +309,30 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
         print("Presentation: verified opt-in, persistence, app rules, pins, search and restoration.")
     }
 
+    private func checkCrowdedTray(_ host: NSView) async throws {
+        let count = Int(host.bounds.width / 30) + 10
+        let samples = (0..<count).map { ShelfApp(url: URL(fileURLWithPath: "/tmp/TrayQA-\($0).app")) }
+        for sample in samples { catalog.togglePin(sample) }
+        try await Task.sleep(for: .milliseconds(150))
+        try require(catalog.pinnedApps.count >= count, "Overflow fixture failed to fill the tray.")
+        try checkDesktopEdge(host)
+        func scrolls(_ view: NSView) -> [NSScrollView] {
+            if let scroll = view as? NSScrollView { return [scroll] }
+            return view.subviews.flatMap { scrolls($0) }
+        }
+        let overflow = scrolls(host).first { ($0.documentView?.bounds.width ?? 0) > host.bounds.width }
+        guard let overflow, let document = overflow.documentView else { throw Failure("No scrollable overflow tray.") }
+        try require(overflow.bounds.width > 30 && overflow.bounds.width < host.bounds.width / 2,
+                    "Overflow tray consumed the window strip.")
+        document.scrollToVisible(CGRect(x: document.bounds.maxX - 1, y: 0, width: 1, height: 1))
+        try await Task.sleep(for: .milliseconds(100))
+        try require(document.visibleRect.maxX >= document.bounds.maxX - 1, "Last tray control unreachable.")
+        for sample in samples { catalog.togglePin(sample) }
+        try await Task.sleep(for: .milliseconds(150))
+        try checkDesktopEdge(host)
+        print("Tray: verified overflow, last control and desktop edge with \(count) additional pins.")
+    }
+
     private func checkDesktopEdge(_ host: NSView) throws {
         func button(in view: NSView) -> NSButton? {
             if let button = view as? NSButton, button.accessibilityIdentifier() == "ShowDesktop" {
@@ -322,7 +352,24 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
     }
 
     private func checkDesktopRestore() throws {
+        let frame = CGRect(x: 0, y: 30, width: 900, height: 640)
+        let stack = [frame, frame]
+        try require(WindowStore.canShowDesktop(frame, open: stack, visible: stack), "Skipped visible stacked windows.")
+        try require(!WindowStore.canShowDesktop(frame, open: stack, visible: [frame]), "Ambiguous Space membership.")
+        try require(!WindowStore.canShowDesktop(frame, open: [frame, frame.offsetBy(dx: 4, dy: 0)],
+            visible: [frame.offsetBy(dx: 2, dy: 0)]), "One visible window matched two targets.")
         let normal = AppVisibility(modes: ["slides": .icon, "chat": .excluded])
+        var batch = DesktopRestore<Int>()
+        var attempts: [Int: Int] = [:]
+        for id in 1...12 { batch.record(id, appID: "editor") }
+        for _ in 0..<4 {
+            batch.restore(in: normal) { id in
+                attempts[id, default: 0] += 1
+                return id > 10 && attempts[id]! < 4
+            }
+        }
+        try require(!batch.hasTargets(in: normal) && (1...12).allSatisfy { attempts[$0] == ($0 > 10 ? 4 : 1) },
+                    "Late restores repeated completed windows or lost pending windows.")
         var presenting = normal
         presenting.isPresenting = true
         var desktop = DesktopRestore<Int>()

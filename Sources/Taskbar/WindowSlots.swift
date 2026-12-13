@@ -43,7 +43,7 @@ struct WindowSlots: Equatable {
     }
 }
 
-// Commit on Command release so every window is reachable, including 10 and up.
+// Each digit focuses immediately. Extend the current number only while its window still owns that slot.
 struct SlotInput {
     struct Selection: Equatable {
         let number: Int
@@ -58,33 +58,29 @@ struct SlotInput {
     ]
     private var consumed = Set<Int>()
     private(set) var selection: Selection?
-    private var invalid = false
 
-    mutating func keyDown(_ key: Int, flags: NSEvent.ModifierFlags, repeating: Bool, slots: WindowSlots) -> Bool {
+    mutating func keyDown(_ key: Int, flags: NSEvent.ModifierFlags, repeating: Bool, slots: WindowSlots,
+                          focus: (Selection) -> Void) -> Bool {
         if repeating { return consumed.contains(key) }
         consumed.remove(key)
-        if key == kVK_Escape && (selection != nil || invalid) {
-            cancel()
-            consumed.insert(key)
-            return true
-        }
         guard flags.intersection([.command, .shift, .control, .option, .function]) == .command,
               let digit = Self.digits[key] else {
             cancel()
             return false
         }
-        let prefix = selection?.number ?? 0
-        let next = prefix * 10 + digit
-        guard !invalid, let id = slots.target(next) else {
-            if selection == nil && !invalid { return false }
-            // An out-of-range continuation must not focus the shorter prefix.
-            invalid = true
-            selection = nil
-            consumed.insert(key)
-            return true
+        var number = digit
+        if let previous = selection, slots.target(previous.number) == previous.id {
+            let combined = previous.number * 10 + digit
+            if slots.target(combined) != nil { number = combined }
         }
-        selection = Selection(number: next, id: id)
+        guard let id = slots.target(number) else {
+            cancel()
+            return false
+        }
+        let target = Selection(number: number, id: id)
+        selection = target
         consumed.insert(key)
+        focus(target)
         return true
     }
 
@@ -94,12 +90,5 @@ struct SlotInput {
 
     mutating func cancel() {
         selection = nil
-        invalid = false
-    }
-
-    mutating func release(in slots: WindowSlots) -> ShelfWindow.ID? {
-        defer { cancel() }
-        guard let selection, slots.target(selection.number) == selection.id else { return nil }
-        return selection.id
     }
 }

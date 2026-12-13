@@ -36,4 +36,4 @@ Check the extension row for errors. Use `console.log(...)` and **Options and con
 
 To share it, copy this whole folder. The recipient can put it directly in their extensions directory, review the script and enable it.
 
-To remove it, open **Settings > Extensions**, click the trash icon beside **Show Source** and confirm **Move to Trash**. This moves the whole project folder, including any extra files. Taskbar keeps your settings and saved data. Restore the folder to its original location and enable it again to resume.
+To remove it, open **Settings > Extensions**, click the trash icon beside **Show Source** and confirm **Move to Trash**. This moves the whole project folder, including any extra files. Taskbar keeps script settings and stored data. Layout and visibility reset. Restore the folder to its original location and enable it again to resume.

@@ -50,7 +50,7 @@
       <p class="lead">Install a release or build from source, then set up your first window buttons.</p>
       <section id="install">
         <h2>Installation</h2>
-        <p>You need an Apple Silicon Mac with macOS 26 or later. When available, download the Taskbar arm64 ZIP from <a href="https://github.com/dzikoysk/taskbar/releases">GitHub Releases</a>, unzip it, move Taskbar.app to Applications and open it.</p>
+        <p>You need an Apple Silicon Mac with macOS 26 or later. Download the Taskbar arm64 DMG from <a href="https://github.com/dzikoysk/taskbar/releases">GitHub Releases</a>, open the disk image and drag Taskbar to Applications. Open Taskbar from Applications, then eject the disk image. You can also unzip the ZIP and move the app to Applications.</p>
         <p>These builds have no Apple Developer ID or notarization. If macOS blocks the first launch, review <a href="https://support.apple.com/en-us/102445">Apple’s guidance</a> and proceed only if you trust the source. Stop if macOS reports malware or damage.</p>
         <p>Taskbar starts when you sign in after you first open it from Applications. To change this, right-click the bar and choose <strong>Taskbar Settings → Behavior → Launch at login</strong>. If approval is needed, click <strong>Open Login Items</strong> and turn on Taskbar.</p>
         <p>To build from source instead, you need Swift 6.2 or later. The default build uses only system frameworks.</p>
@@ -94,7 +94,8 @@ open dist/Taskbar.app</code></pre></div>
         <h2>Window numbers</h2>
         <p>In <strong>Settings → Behavior → Window numbers</strong>, choose <strong>While holding ⌘</strong> or <strong>Always</strong>. The default is <strong>Off</strong>. Both enabled modes take over assigned Command-number shortcuts, including browser tab shortcuts.</p>
         <p>When Command also opens Applications, numbers appear after a brief hold. Adjust <strong>Show numbers after</strong> in Behavior from 100 to 350 ms. The default is 180 ms. Once numbers appear, that press counts as a hold. You can type a window number immediately.</p>
-        <p>Hold <kbd>⌘</kbd>, press <kbd>3</kbd> and release <kbd>⌘</kbd> to bring the third window forward. For window 12, keep holding <kbd>⌘</kbd> while you type <kbd>1</kbd> then <kbd>2</kbd>. Press <kbd>Esc</kbd> before releasing to cancel.</p>
+        <p>Hold <kbd>⌘</kbd> and press <kbd>1</kbd> to focus window 1 immediately. Keep holding <kbd>⌘</kbd> and press <kbd>2</kbd> to focus window 12 if it exists, or window 2 otherwise. Each digit takes effect as you press it, however long you pause.</p>
+        <p>Release <kbd>⌘</kbd> to start over. To go from window 1 directly to window 2 when window 12 exists, release <kbd>⌘</kbd> between the two shortcuts. Unassigned digits go to the current app.</p>
         <p>Numbers follow the buttons from left to right, starting on the main display. Dragging a window button changes its number. Minimized windows still count. Pins and icon-only apps do not.</p>
       </section>
       <section id="launcher">
@@ -145,7 +146,7 @@ open dist/Taskbar.app</code></pre></div>
   }
 })</code></pre></div>
         <p>Click <strong>Show Source</strong> to read or copy the JavaScript for any extension, including Codex and Claude. To adapt a built-in, save a copy under a new filename in your extensions folder. Leave the app bundle intact.</p>
-        <p>To remove a local extension, click the trash icon beside <strong>Show Source</strong> and confirm <strong>Move to Trash</strong>. Taskbar moves the single script or the entire project folder and keeps its settings and saved data. To undo, put it back in its original location and enable it again. You can turn off built-in extensions with their switches.</p>
+        <p>To remove a local extension, click the trash icon beside <strong>Show Source</strong> and confirm <strong>Move to Trash</strong>. Taskbar moves the single script or the entire project folder and keeps script settings and stored data. Layout and visibility reset. To undo, put it back in its original location and enable it again. You can turn off built-in extensions with their switches.</p>
         <p>The <a href="https://github.com/dzikoysk/taskbar/blob/main/Resources/Extensions/taskbar.d.ts">type definitions</a> also work with JavaScript editors. Scripts run in a fresh JavaScriptCore process with an eight-second limit. Use <code>taskbar.storage</code> for state between runs. Open <strong>Options and console</strong> to change settings and see the last 20 log messages.</p>
         <h3 id="extension-agents">Build with an AI agent</h3>
         <p>In <strong>Settings → Extensions → Agent Setup</strong>, choose <strong>Copy Agent Prompt</strong>. Paste it into a new local session and finish the last sentence. The command points to your copy of Taskbar. For an app in Applications, try this prompt.</p>

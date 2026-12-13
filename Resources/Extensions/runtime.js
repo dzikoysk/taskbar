@@ -2,7 +2,10 @@
 ((call, settings, action) => {
   let plugin
   let result
+  let handlingAction = false
   const invoke = (name, ...args) => {
+    if ((name === "open" || name === "settings") && !handlingAction)
+      throw new Error("Open links or settings only inside onClick or onMenu")
     const reply = JSON.parse(call(name, JSON.stringify(args)))
     if (reply.error) throw new Error(reply.error)
     return reply.value ?? null
@@ -36,8 +39,15 @@
     if (action === "inspect")
       return {name, description, author, permissions, seconds, settings, icon, clickable: typeof plugin.onClick === "function"}
     taskbar.settings = {...settings, ...taskbar.settings}
-    if (action === "click") await plugin.onClick()
-    if (action.startsWith("menu:")) await plugin.onMenu(action.slice(5))
+    if (action === "click" || action.startsWith("menu:")) {
+      handlingAction = true
+      try {
+        if (action === "click") await plugin.onClick()
+        else await plugin.onMenu(action.slice(5))
+      } finally {
+        handlingAction = false
+      }
+    }
     const view = await plugin.render()
     if (!view || typeof view !== "object" || !(view.text || view.icon || icon))
       throw new Error("render() must return text or an icon")
