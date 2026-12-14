@@ -145,6 +145,9 @@ struct TaskbarSettings: View {
                 Button("Open Screen Recording Settings…", action: WindowPreviews.openCaptureSettings)
             }
             Divider()
+            Text("Audio mixer").font(.headline)
+            Text("Adjusting an app’s volume may require system audio access. Taskbar processes audio locally and never saves it.")
+            Divider()
             Text("Spotify").font(.headline)
             Text("macOS may ask for Automation access the first time you use a Spotify playback button.")
             Spacer(minLength: 0)

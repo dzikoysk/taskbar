@@ -138,7 +138,10 @@ struct ShelfSurface: ViewModifier {
             .environment(\.shelfPalette, palette)
             .background {
                 if let cornerRadius {
+                    // Extend the lower corners and border past the clip for a flush join in solid and glass themes.
                     ShelfBackground(palette: palette, glass: appearance.usesGlass, cornerRadius: cornerRadius)
+                        .padding(.bottom, -2 * cornerRadius)
+                        .clipped()
                 } else {
                     // A fully transparent control window can pass mouse hits through gaps.
                     appearance.usesGlass ? Color.black.opacity(0.01) : palette.background

@@ -36,6 +36,7 @@
       <a href="#windows">Window controls</a>
       <a href="#slots">Window numbers</a>
       <a href="#launcher">Launcher and pins</a>
+      <a href="#mixer">Audio mixer</a>
       <a href="#customize">Themes and app rules</a>
       <a href="#presentation">Presentation Mode</a>
       <a href="#displays">Multiple displays</a>
@@ -104,6 +105,13 @@ open dist/Taskbar.app</code></pre></div>
         <p>Under <strong>Settings → Behavior → Open Applications</strong>, choose <strong>⌃ Control</strong> to double-tap Control instead, or <strong>Off</strong> to disable the shortcut. Numbered windows still use <kbd>⌘</kbd>.</p>
         <p>The pin adds a shortcut to the right of the taskbar. The star adds it to <strong>Quick Access</strong>, available by right-clicking an empty part of the main bar. Pinning to either location also puts the app at the top of the launcher. All other visible apps follow alphabetically.</p>
         <p>A red dot reflects a badge on the app's macOS Dock tile. An unread message inside an app only appears here if the app publishes a Dock badge.</p>
+      </section>
+      <section id="mixer">
+        <h2>Audio mixer</h2>
+        <p>Click the speaker on the bar. In <strong>Applications</strong>, General changes the current output volume. Apps appear when they play audio. Drag a slider to reduce an app’s volume or click its speaker to mute it. Taskbar remembers these levels. Return an app to 100% and unmute it to stop processing its audio.</p>
+        <p>macOS may request system audio access the first time you adjust an app. Audio stays in memory. Apps using multiple outputs and some audio formats are unsupported. When playback starts, changes device or Taskbar quits, audio may play at normal volume. Use the app’s own mute for sensitive audio.</p>
+        <p>In <strong>Devices</strong>, select an input or output for now. Star one of each to restore it at startup and when devices reconnect. Click a star again to clear the preference.</p>
+        <p>To keep listening through Bluetooth headphones without using their microphone, star another input and disable the headphones under Input. Taskbar reserves idle, separate devices while it runs. Shared or busy devices can only be avoided until exclusive access is possible. They remain listed in macOS and apps may route to them directly.</p>
       </section>
       <section id="customize">
         <h2>Themes and app rules</h2>

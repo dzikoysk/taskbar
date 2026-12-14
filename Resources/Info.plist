@@ -24,6 +24,8 @@
 	<true/>
 	<key>NSHighResolutionCapable</key>
 	<true/>
+	<key>NSAudioCaptureUsageDescription</key>
+	<string>Taskbar processes app audio locally to adjust its volume. Audio is never saved or sent anywhere.</string>
 	<key>NSAppleEventsUsageDescription</key>
 	<string>Taskbar sends playback commands to Spotify when you use its preview controls.</string>
 </dict>

@@ -136,7 +136,19 @@ struct AppPinButtons: View {
                         action: @escaping () -> Void) -> some View {
         let label = locked ? "\(app.name) is always an icon" :
             (selected ? "Unpin \(app.name) from \(location)" : "Pin \(app.name) to \(location)")
-        return Button(action: action) {
+        return ShelfPinButton(symbol: symbol, selected: selected, label: label, action: action)
+            .disabled(locked)
+    }
+}
+
+struct ShelfPinButton: View {
+    let symbol: String
+    let selected: Bool
+    let label: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
             Image(systemName: selected ? "\(symbol).fill" : symbol)
                 .foregroundStyle(selected ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
                 .frame(width: 26, height: 26)
@@ -144,7 +156,6 @@ struct AppPinButtons: View {
                 .contentShape(.rect)
         }
         .buttonStyle(.plain)
-        .disabled(locked)
         .accessibilityLabel(label)
         .accessibilityAddTraits(selected ? .isSelected : [])
         .help(label)
@@ -246,52 +257,5 @@ struct CalendarPopup: View {
         .buttonStyle(ShelfButtonStyle(selected: selected))
         .accessibilityLabel(date.formatted(.dateTime.weekday(.wide).month(.wide).day().year()))
         .accessibilityAddTraits(selected ? .isSelected : [])
-    }
-}
-
-struct SoundPopup: View {
-    @ObservedObject var catalog: AppCatalog
-    @State private var output: SoundOutput?
-    private let refresh = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
-    let dismiss: () -> Void
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 9) {
-            Text("Sound Output").font(.headline)
-            if let output {
-                Text(output.name).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
-                if let volume = output.volume, output.canSetVolume {
-                    Slider(
-                        value: Binding(get: { self.output?.volume ?? volume }, set: {
-                            self.output?.setVolume($0)
-                            self.output = SoundOutput.current()
-                        }),
-                        in: 0...1
-                    )
-                    .accessibilityLabel("Output Volume")
-                } else {
-                    Text("Volume is controlled by this device.").font(.caption).foregroundStyle(.secondary)
-                }
-                if let muted = output.isMuted, output.canMute {
-                    Button(muted ? "Unmute" : "Mute") {
-                        output.setMuted(!muted)
-                        self.output = SoundOutput.current()
-                    }
-                }
-            } else {
-                Text("No audio output is available.").font(.subheadline).foregroundStyle(.secondary)
-            }
-            Spacer(minLength: 0)
-            if !catalog.isPresenting || catalog.visibility.includes("com.apple.systempreferences") {
-                Button("Sound Settings…") {
-                    if let url = URL(string: "x-apple.systempreferences:com.apple.Sound-Settings.extension") {
-                        NSWorkspace.shared.open(url)
-                    }
-                    dismiss()
-                }
-            }
-        }
-        .onAppear { output = SoundOutput.current() }
-        .onReceive(refresh) { _ in output = SoundOutput.current() }
     }
 }

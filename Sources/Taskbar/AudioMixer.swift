@@ -1,0 +1,249 @@
+import AppKit
+import CoreAudio
+
+struct MixerApplication: Identifiable {
+    let id: String
+    let name: String
+    let icon: NSImage
+    var processes: [UInt32]
+    var outputs: Set<UInt32>
+
+    var route: MixerRoute? {
+        guard outputs.count == 1, let output = outputs.first,
+              let uid = SoundOutput.string(output, kAudioDevicePropertyDeviceUID),
+              let rate = SoundOutput.get(output, SoundOutput.address(kAudioDevicePropertyNominalSampleRate,
+                  scope: SoundOutput.global), initial: Double.zero) else { return nil }
+        return MixerRoute(processes: processes.sorted(), output: output, uid: uid, rate: rate)
+    }
+
+    @MainActor static func active() -> [Self] {
+        var groups = [String: Self]()
+        for object in SoundOutput.ids(SoundOutput.system, kAudioHardwarePropertyProcessObjectList)
+            where SoundOutput.ids(object, kAudioProcessPropertyIsRunningOutput) == [1] {
+            guard let raw = SoundOutput.ids(object, kAudioProcessPropertyPID).first,
+                  raw != UInt32(getpid()), let app = NSRunningApplication(processIdentifier: pid_t(bitPattern: raw)),
+                  let executable = app.executableURL else { continue }
+            // Browser audio often lives inside a nested helper bundle.
+            var parent = executable
+            var outer: URL?
+            while parent.pathComponents.count > 1 {
+                if parent.pathExtension == "app" { outer = parent }
+                parent.deleteLastPathComponent()
+            }
+            guard let bundleURL = outer ?? app.bundleURL, let bundle = Bundle(url: bundleURL),
+                  let id = bundle.bundleIdentifier, id != Bundle.main.bundleIdentifier else { continue }
+            if groups[id] == nil {
+                let name = bundle.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String
+                    ?? bundleURL.deletingPathExtension().lastPathComponent
+                groups[id] = Self(id: id, name: name, icon: NSWorkspace.shared.icon(forFile: bundleURL.path),
+                                  processes: [], outputs: [])
+            }
+            groups[id]?.processes.append(object)
+            groups[id]?.outputs.formUnion(SoundOutput.ids(object, kAudioProcessPropertyDevices, scope: AudioSide.output.scope))
+        }
+        return groups.values.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+}
+
+@MainActor
+final class AudioMixer: ObservableObject {
+    static let shared = AudioMixer()
+    @Published private(set) var output: SoundOutput?
+    @Published private(set) var applications: [MixerApplication] = []
+    @Published private(set) var devices: [MixerDevice] = []
+    @Published private(set) var current = [AudioSide: UInt32]()
+    @Published private(set) var rules: MixerRules
+    @Published private(set) var levels: [String: MixLevel]
+    @Published private(set) var errors = [String: String]()
+    @Published private(set) var reservations = DeviceReservations()
+    @Published var warning: String?
+    private var taps = [String: MixerTap]()
+    private var failed = [String: MixerRoute]()
+    private var timer: Timer?
+    private var open = false
+    private var firstScan = true
+    private var lastSwitch = [AudioSide: Date]()
+    private let defaults: UserDefaults
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        rules = (try? JSONDecoder().decode(MixerRules.self, from: defaults.data(forKey: "mixerDevices") ?? Data())) ?? MixerRules()
+        levels = (try? JSONDecoder().decode([String: MixLevel].self, from: defaults.data(forKey: "mixerLevels") ?? Data())) ?? [:]
+    }
+
+    func refreshOutput() { output = SoundOutput.current() }
+
+    func start() {
+        updateTimer()
+        refresh()
+    }
+
+    func setOpen(_ visible: Bool) {
+        open = visible
+        if visible { warning = nil }
+        start()
+    }
+
+    func stop() {
+        timer?.invalidate()
+        timer = nil
+        taps.removeAll()
+        reservations.stop()
+    }
+
+    private func updateTimer() {
+        let needed = open || rules != MixerRules() || !levels.isEmpty || !reservations.held.isEmpty
+        if !needed { timer?.invalidate(); timer = nil; return }
+        guard timer == nil else { return }
+        let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.refresh() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        self.timer = timer
+    }
+
+    private func refresh() {
+        if open || rules != MixerRules() || !reservations.held.isEmpty {
+            let previous = devices
+            devices = MixerDevice.connected()
+            for side in AudioSide.allCases {
+                let list = devices.filter { $0.side == side }
+                let changed = list != previous.filter { $0.side == side }
+                current[side] = side.current
+                if let replacement = rules.replacement(for: current[side], among: list, applyPreference: firstScan || changed),
+                   Date().timeIntervalSince(lastSwitch[side] ?? .distantPast) > 2 {
+                    select(replacement)
+                }
+            }
+            reservations.sync(devices, rules: rules)
+            firstScan = false
+            if open { output = SoundOutput.current() }
+        }
+        guard open || !levels.isEmpty else { return }
+        applications = MixerApplication.active()
+        let live = Set(applications.map(\.id))
+        taps = taps.filter { live.contains($0.key) }
+        failed = failed.filter { live.contains($0.key) }
+        errors = errors.filter { live.contains($0.key) }
+        for app in applications where levels[app.id] != nil { apply(app) }
+    }
+
+    func select(_ device: MixerDevice) {
+        warning = nil
+        guard !rules.disabled.contains(device.id),
+              SoundOutput.string(device.object, kAudioDevicePropertyDeviceUID) == device.uid,
+              SoundOutput.write(device.object, to: SoundOutput.system, key: device.side.defaultKey) else {
+            warning = "Couldn’t switch devices. Check Sound Settings."
+            return
+        }
+        lastSwitch[device.side] = Date()
+        current[device.side] = device.object
+        output = SoundOutput.current()
+    }
+
+    func favorite(_ device: MixerDevice) {
+        guard !rules.disabled.contains(device.id) else { return }
+        warning = nil
+        let key = device.side.rawValue
+        rules.preferred[key] = rules.preferred[key] == device.id ? nil : device.id
+        saveDevices()
+    }
+
+    func toggleDisabled(_ device: MixerDevice) {
+        warning = nil
+        if rules.disabled.contains(device.id) {
+            reservations.release(device.id)
+            guard reservations.held[device.id] == nil else {
+                warning = "Couldn’t release this device. Try again."
+                return
+            }
+            rules.disabled.remove(device.id)
+        } else {
+            let list = devices.filter { $0.side == device.side }
+            var proposed = rules
+            proposed.disabled.insert(device.id)
+            if device.side.current == device.object {
+                guard let alternative = proposed.replacement(for: device.object, among: list, applyPreference: false) else {
+                    warning = "Connect another device before disabling the only available one."
+                    return
+                }
+                select(alternative)
+                guard warning == nil else { return }
+            }
+            if proposed.preferred[device.side.rawValue] == device.id { proposed.preferred[device.side.rawValue] = nil }
+            rules = proposed
+        }
+        reservations.sync(devices, rules: rules)
+        saveDevices()
+    }
+
+    func resetDevices() {
+        rules = MixerRules()
+        reservations.stop()
+        warning = reservations.held.isEmpty ? nil : "Couldn’t release a device. Quit Taskbar to release it."
+        saveDevices()
+    }
+
+    private func saveDevices() {
+        defaults.set(try? JSONEncoder().encode(rules), forKey: "mixerDevices")
+        updateTimer()
+    }
+
+    func setLevel(_ level: MixLevel, for app: MixerApplication) {
+        levels[app.id] = level == MixLevel() ? nil : level
+        defaults.set(try? JSONEncoder().encode(levels), forKey: "mixerLevels")
+        apply(app)
+        updateTimer()
+    }
+
+    func retry(_ app: MixerApplication) {
+        failed[app.id] = nil
+        apply(app)
+    }
+
+    func resetApps() {
+        taps.removeAll()
+        levels.removeAll()
+        failed.removeAll()
+        errors.removeAll()
+        defaults.removeObject(forKey: "mixerLevels")
+        updateTimer()
+    }
+
+    private func apply(_ app: MixerApplication) {
+        let id = app.id
+        guard let level = levels[id] else {
+            taps[id] = nil
+            errors[id] = nil
+            failed[id] = nil
+            return
+        }
+        guard let route = app.route else {
+            taps[id] = nil
+            errors[id] = "This app needs a single audio output."
+            return
+        }
+        if let tap = taps[id], tap.route == route {
+            if tap.healthy { tap.gain.set(level.gain); return }
+            taps[id] = nil
+            failed[id] = route
+            errors[id] = "Audio unavailable. Check system audio access."
+            return
+        }
+        taps[id] = nil
+        guard failed[id] != route else { return }
+        let tap = MixerTap(route: route)
+        do {
+            try tap.start(level)
+            taps[id] = tap
+            errors[id] = nil
+            failed[id] = nil
+        } catch {
+            failed[id] = route
+            switch error {
+            case MixerTap.Failure.unsupported: errors[id] = "Unsupported output format. Using normal playback."
+            default: errors[id] = "Allow system audio recording in Privacy & Security."
+            }
+        }
+    }
+}

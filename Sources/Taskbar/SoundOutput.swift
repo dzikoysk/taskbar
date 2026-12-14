@@ -64,7 +64,7 @@ struct SoundOutput: Equatable {
         return [address(selector, channel: 1), address(selector, channel: 2)].filter { hasProperty(device, $0) }
     }
 
-    private static func address(
+    static func address(
         _ selector: AudioObjectPropertySelector,
         scope: AudioObjectPropertyScope = kAudioDevicePropertyScopeOutput,
         channel: AudioObjectPropertyElement = kAudioObjectPropertyElementMain
@@ -77,14 +77,14 @@ struct SoundOutput: Equatable {
         return AudioObjectHasProperty(object, &property)
     }
 
-    private static func settable(_ object: AudioObjectID, _ property: AudioObjectPropertyAddress) -> Bool {
+    static func settable(_ object: AudioObjectID, _ property: AudioObjectPropertyAddress) -> Bool {
         var property = property
         var result: DarwinBoolean = false
         let status = AudioObjectIsPropertySettable(object, &property, &result)
         return status == noErr && result.boolValue
     }
 
-    private static func get<T>(_ object: AudioObjectID, _ property: AudioObjectPropertyAddress, initial: T) -> T? {
+    static func get<T>(_ object: AudioObjectID, _ property: AudioObjectPropertyAddress, initial: T) -> T? {
         var property = property
         var value = initial
         var size = UInt32(MemoryLayout<T>.size)

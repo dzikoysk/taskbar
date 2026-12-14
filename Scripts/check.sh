@@ -33,6 +33,10 @@ swiftc -swift-version 6 -target arm64-apple-macosx26.0 \
     Tests/ExtensionChecks.swift -o "$checks/extension-checks"
 "$checks/extension-checks"
 
+swiftc -swift-version 6 -target arm64-apple-macosx26.0 -parse-as-library \
+    Sources/Taskbar/{SoundOutput,MixerDevices,MixerTap,AudioMixer}.swift Tests/MixerChecks.swift -o "$checks/mixer-checks"
+"$checks/mixer-checks"
+
 if [[ "${1:-}" == --desktop ]]; then
     swiftc \
         -swift-version 6 \

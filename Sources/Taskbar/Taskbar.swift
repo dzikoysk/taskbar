@@ -54,6 +54,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         store.start()
+        AudioMixer.shared.start()
         catalog.startBadgeUpdates()
         panels.update()
         panels.usage.start()
@@ -119,6 +120,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         launcherHintSubscription = nil
         screenSubscription = nil
         store.stop()
+        AudioMixer.shared.stop()
         catalog.stopBadgeUpdates()
         panels.extensions.stop()
         panels.usage.stop()
@@ -288,7 +290,7 @@ final class ScreenPanels: NSObject, NSWindowDelegate {
         let size = CGSize(width: min(kind.size.width, usable.width), height: min(kind.size.height, usable.height))
         let control = kind == .drawer ? "launcher" : (kind == .calendar ? "clock" : "sound")
         let x = extensions.leading.contains(control) ? shelf.frame.minX : shelf.frame.maxX - size.width
-        let y = min(shelf.frame.maxY + 8, usable.maxY - size.height)
+        let y = min(shelf.frame.maxY, usable.maxY - size.height)
         let frame = CGRect(x: max(usable.minX, x), y: max(usable.minY, y), width: size.width, height: size.height)
         let panel = ShelfPopupPanel(contentRect: frame, dismiss: dismiss)
         let view = content.padding(14)
@@ -415,7 +417,7 @@ private final class ShelfPopupPanel: NSPanel {
         super.init(contentRect: contentRect, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         backgroundColor = .clear
         isOpaque = false
-        hasShadow = true
+        hasShadow = false
         isFloatingPanel = true
         hidesOnDeactivate = false
         level = .popUpMenu

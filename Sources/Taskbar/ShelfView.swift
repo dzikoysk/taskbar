@@ -10,7 +10,7 @@ enum ShelfPopup {
         switch self {
         case .drawer: CGSize(width: 336, height: 408)
         case .calendar: CGSize(width: 300, height: 300)
-        case .sound: CGSize(width: 286, height: 166)
+        case .sound: CGSize(width: 386, height: 424)
         }
     }
 }

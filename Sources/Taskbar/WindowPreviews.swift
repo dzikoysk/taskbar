@@ -169,13 +169,13 @@ final class WindowPreviews {
         let hasMedia = SpotifyControls.isAvailable(for: window.pid)
         let size = CGSize(width: min(268, usable.width), height: (image == nil ? 64 : 184) + (hasMedia ? 50 : 0))
         let left = min(max(anchor - size.width / 2, usable.minX), usable.maxX - size.width)
-        let bottom = min(shelf.frame.maxY + 6, usable.maxY - size.height)
+        let bottom = min(shelf.frame.maxY, usable.maxY - size.height)
         let frame = CGRect(x: left, y: bottom, width: size.width, height: size.height)
         let panel = self.panel ?? NSPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.setFrame(frame, display: false)
         panel.backgroundColor = .clear
         panel.isOpaque = false
-        panel.hasShadow = true
+        panel.hasShadow = false
         panel.hidesOnDeactivate = false
         panel.level = .floating
         panel.collectionBehavior = [.moveToActiveSpace, .ignoresCycle, .fullScreenNone]

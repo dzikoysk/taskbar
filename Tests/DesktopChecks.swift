@@ -139,6 +139,8 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
                 guard let popup = popups.first else { throw Failure("Couldn’t open \(kind).") }
                 try require(popup.screen.flatMap(Self.displayID) == display, "\(kind) opened on the wrong display.")
                 try require(screen.visibleFrame.contains(popup.frame), "\(kind) is outside the visible frame.")
+                try require(abs(popup.frame.minY - background.frame.maxY) < 0.5 && !popup.hasShadow,
+                            "\(kind) must meet the visible shelf without casting a shadow over it.")
                 let expectedEdge = kind == .drawer ? bar.frame.minX : bar.frame.maxX
                 let actualEdge = kind == .drawer ? popup.frame.minX : popup.frame.maxX
                 try require(abs(expectedEdge - actualEdge) <= 1, "\(kind) is aligned to the wrong edge.")
