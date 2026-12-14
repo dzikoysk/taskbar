@@ -1,6 +1,8 @@
 const desktop = document.querySelector('#desktop')
 const drawer = document.querySelector('#drawer')
 const launcher = document.querySelector('#launcher')
+const sound = document.querySelector('#sound')
+const mixer = document.querySelector('#demo-mixer')
 const reveal = document.querySelector('#reveal')
 const preview = document.querySelector('#preview')
 const thumbnail = preview.querySelector('.thumbnail')
@@ -21,10 +23,23 @@ function hidePreview() {
 function showDrawer(open) {
   drawer.hidden = !open
   launcher.setAttribute('aria-expanded', String(open))
-  if (open) hidePreview()
+  if (open) {
+    hidePreview()
+    showMixer(false)
+  }
+}
+
+function showMixer(open) {
+  mixer.hidden = !open
+  sound.setAttribute('aria-expanded', String(open))
+  if (open) {
+    hidePreview()
+    showDrawer(false)
+  }
 }
 
 function update() {
+  showMixer(false)
   hidePreview()
   showDrawer(false)
   for (const win of windows) {
@@ -60,7 +75,7 @@ function activate(id, toggle = false) {
 }
 
 function showPreview(button) {
-  if (!drawer.hidden || button.hidden) return
+  if (!drawer.hidden || !mixer.hidden || button.hidden) return
   previewId = button.dataset.window
   const label = button.textContent.trim()
   const copy = byId(previewId).cloneNode(true)
@@ -126,10 +141,13 @@ function toggleDesktop() {
   update()
 }
 document.addEventListener('click', event => {
+  if (!event.target.closest('#sound, #demo-mixer')) showMixer(false)
   if (!event.target.closest('#launcher, #drawer')) showDrawer(false)
 })
 document.addEventListener('keydown', event => {
   if (event.key !== 'Escape') return
+  if (!mixer.hidden) sound.focus({preventScroll:true})
+  showMixer(false)
   if (!drawer.hidden) launcher.focus({preventScroll:true})
   showDrawer(false)
   hidePreview()
@@ -251,8 +269,14 @@ const scenes = [
     pointer.setAttribute('hidden', '')
     activate('terminal')
   }],
+  [800, 'Open the volume mixer', () => {
+    pointer.removeAttribute('hidden')
+    pointAt(sound)
+  }],
+  [2200, 'Set a different volume for each app', () => showMixer(true)],
   [850, 'Use the far right edge to show the desktop', () => {
     pointer.removeAttribute('hidden')
+    showMixer(false)
     pointAt(reveal)
   }],
   [1700, 'Show desktop', toggleDesktop],
@@ -305,3 +329,99 @@ desktop.addEventListener('focusin', takeOver)
 desktop.addEventListener('pointermove', takeOver)
 document.addEventListener('keydown', event => { if (event.key === 'Escape') takeOver() })
 document.addEventListener('visibilitychange', () => { if (document.hidden) takeOver() })
+
+// Both examples are local simulations. No audio or hardware access is requested.
+function buildMixer(panel) {
+  panel.innerHTML = `
+    <div class="mix-tabs" role="group" aria-label="Mixer view">
+      <button aria-pressed="true">Applications</button><button aria-pressed="false">Devices</button>
+    </div>
+    <div class="levels"></div>
+    <div class="devices" hidden></div>`
+  const levels = panel.querySelector('.levels')
+  const devices = panel.querySelector('.devices')
+  const tabs = panel.querySelectorAll('.mix-tabs button')
+  tabs.forEach((tab, index) => tab.addEventListener('click', () => {
+    levels.hidden = index === 1
+    devices.hidden = index === 0
+    tabs.forEach(button => button.setAttribute('aria-pressed', String(button === tab)))
+  }))
+  const outputName = document.createElement('small')
+  for (const [name, value, mark] of [['General', 72], ['Spotify', 32, '♫'], ['FaceTime', 95, '●'], ['Safari', 56, '↗']]) {
+    const row = document.createElement('div')
+    row.className = 'mix-level'
+    row.innerHTML = `<strong>${name}</strong>
+      <button aria-label="Mute ${name}" aria-pressed="false"></button>
+      <input type="range" min="0" max="100" value="${value}" aria-label="${name} volume">
+      <output>${value}%</output>`
+    if (mark) {
+      const icon = document.createElement('i')
+      icon.textContent = mark
+      icon.setAttribute('aria-hidden', 'true')
+      row.querySelector('strong').prepend(icon)
+    } else row.querySelector('strong').append(outputName)
+    const mute = row.querySelector('button')
+    mute.append(sound.querySelector('svg').cloneNode(true))
+    const slider = row.querySelector('input')
+    const paint = muted => {
+      mute.setAttribute('aria-pressed', String(muted))
+      row.style.setProperty('--level', (muted ? 0 : slider.value) + '%')
+      row.querySelector('output').textContent = (muted ? 0 : slider.value) + '%'
+      slider.setAttribute('aria-valuetext', slider.value + '%')
+    }
+    mute.addEventListener('click', () => paint(mute.getAttribute('aria-pressed') !== 'true'))
+    slider.addEventListener('input', () => paint(false))
+    paint(false)
+    levels.append(row)
+  }
+  for (const [side, names] of [['Output', ['Bluetooth headphones', 'MacBook speakers']], ['Input', ['MacBook microphone', 'Headset microphone']]]) {
+    const group = document.createElement('div')
+    group.innerHTML = `<strong>${side}</strong>`
+    let current = 0, favorite = 0, disabled = -1
+    const rows = names.map((name, index) => {
+      const row = document.createElement('div')
+      row.className = 'mix-device'
+      row.innerHTML = `<button>${name}</button><button></button><button></button>`
+      const [select, star, toggle] = row.children
+      select.onclick = () => { current = index; refresh() }
+      star.onclick = () => { favorite = favorite === index ? -1 : index; refresh() }
+      toggle.onclick = () => {
+        disabled = disabled === index ? -1 : index
+        if (current === disabled) current = 1 - index
+        if (favorite === disabled) favorite = -1
+        refresh()
+      }
+      group.append(row)
+      return row
+    })
+    function refresh() {
+      if (side === 'Output') outputName.textContent = names[current]
+      rows.forEach((row, index) => {
+        const [select, star, toggle] = row.children
+        select.setAttribute('aria-pressed', String(current === index))
+        star.setAttribute('aria-pressed', String(favorite === index))
+        star.textContent = favorite === index ? '★' : '☆'
+        star.title = 'Preferred ' + side.toLowerCase() + ' · ' + names[index]
+        star.setAttribute('aria-label', star.title)
+        select.disabled = star.disabled = disabled === index
+        toggle.disabled = disabled !== -1 && disabled !== index
+        toggle.textContent = disabled === index ? 'Enable' : 'Disable'
+        toggle.setAttribute('aria-label', toggle.textContent + ' ' + names[index])
+      })
+    }
+    refresh()
+    devices.append(group)
+  }
+}
+buildMixer(mixer)
+const sampleMixer = byId('sample-mixer')
+buildMixer(sampleMixer)
+sampleMixer.hidden = false
+sound.hidden = false
+document.querySelector('.mix-tray').prepend(sound.querySelector('svg').cloneNode(true))
+sound.addEventListener('click', event => {
+  showMixer(mixer.hidden)
+  if (event.detail === 0 && !mixer.hidden) {
+    mixer.querySelector('.mix-tabs [aria-pressed=true]').focus({preventScroll:true})
+  }
+})

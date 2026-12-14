@@ -24,7 +24,7 @@ struct InstalledExtension: Identifiable {
 final class ExtensionStore: ObservableObject {
     static let defaultOrder = ["launcher", "windows", "pins", "builtin.codex", "builtin.claude", "sound", "clock"]
     static let nativeNames = ["launcher": "Applications", "windows": "Windows", "pins": "Pinned shortcuts",
-                              "sound": "Sound output", "clock": "Clock and calendar"]
+                              "sound": "Audio mixer", "clock": "Clock and calendar"]
     static let directory = FileManager.default.homeDirectoryForCurrentUser.appending(path: ".config/taskbar/extensions")
 
     @Published private(set) var plugins: [String: InstalledExtension] = [:]

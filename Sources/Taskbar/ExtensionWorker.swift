@@ -35,7 +35,7 @@ struct ExtensionRequest: Codable, Sendable {
     var settings: [String: String] = [:]
     var storage: [String: String] = [:]
     var codex: UsageReading?
-    var claude: UsageReading?
+    var claude: ClaudeUsage.Snapshot?
 }
 
 struct ExtensionReply: Codable, Sendable {
@@ -200,8 +200,13 @@ private final class ScriptBridge {
         switch name {
         case "codex", "claude":
             reply.observed.insert("usage:\(name)")
-            guard let usage = name == "codex" ? request.codex : request.claude, usage.isCurrent else { return NSNull() }
+            let windows = name == "claude" ? request.claude?.current : nil
+            guard let usage = name == "codex" ? request.codex : windows?.first, usage.isCurrent else { return NSNull() }
             var value: [String: Any] = ["percent": usage.percent, "minutes": usage.minutes, "detail": usage.detail]
+            if let windows {
+                value["detail"] = ClaudeUsage.Snapshot.detail(windows)
+                value["stale"] = ClaudeUsage.Snapshot.stale(usage)
+            }
             value["resetsAt"] = usage.resetsAt
             return value
         case "get", "set":

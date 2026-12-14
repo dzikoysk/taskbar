@@ -26,12 +26,18 @@ struct ExtensionChecks {
         precondition(result.item?.text == "Count 0")
         for name in ["codex", "claude"] {
             let code = try ExtensionResources.read(name + ".js")
-            let reading = UsageReading(percent: 13.6, minutes: 300, resetsAt: nil)
-            result = await ExtensionWorker.run(ExtensionRequest(source: code, action: "render", codex: reading, claude: reading))
+            let reading = UsageReading(percent: 13.6, minutes: 300, resetsAt: nil, observedAt: Date().timeIntervalSince1970)
+            result = await ExtensionWorker.run(ExtensionRequest(source: code, action: "render", codex: reading, claude: .init(readings: [reading])))
             precondition(result.item?.text == "14%" && result.observed == ["usage:" + name])
             result = await ExtensionWorker.run(ExtensionRequest(source: code, action: "render"))
             precondition(result.item?.text == "–")
         }
+        let claude = try ExtensionResources.read("claude.js")
+        let now = Date().timeIntervalSince1970
+        let stale = UsageReading(percent: 36, minutes: 300, resetsAt: now + 500, observedAt: now - 1200)
+        let week = UsageReading(percent: 21, minutes: 10080, resetsAt: now + 80000, observedAt: now - 1200)
+        result = await ExtensionWorker.run(ExtensionRequest(source: claude, action: "render", claude: .init(readings: [stale, week])))
+        precondition(result.item?.text == "~36%" && result.item?.tooltip.contains("7d usage: ~21%") == true)
         let script = """
         taskbar.extension({ name: "Test", async render() {
           const value = await Promise.resolve("OK")

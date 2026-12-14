@@ -97,7 +97,7 @@ struct LayoutSettings: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Main display").font(.headline)
+            Text("Control order").font(.headline)
             Text("Drag controls above Windows to put them on the left, or below it to put them on the right.")
                 .foregroundStyle(.secondary)
             List {
@@ -120,7 +120,7 @@ struct LayoutSettings: View {
                             Button { store.move([index], to: index + 2) } label: { Image(systemName: "chevron.down") }
                                 .disabled(index + 1 == store.order.count).accessibilityLabel("Move down")
                         }
-                        visibility(id).frame(width: 54)
+                        visibility(id).frame(width: 144, alignment: .trailing)
                     }
                     .buttonStyle(.borderless)
                     .padding(.vertical, 4)
@@ -132,18 +132,21 @@ struct LayoutSettings: View {
                 .onMove(perform: store.move)
             }
             .listStyle(.bordered)
-            Toggle("Keep Show Desktop at the far right", isOn: options.$desktop)
-                .toggleStyle(.switch).controlSize(.small)
+            HStack {
+                Text("Show Desktop at the far right")
+                Spacer()
+                options.desktop.picker("Show Desktop")
+            }
         }
     }
 
     @ViewBuilder private func visibility(_ id: String) -> some View {
         Group {
             switch id {
-            case "launcher": Toggle("Applications", isOn: options.$launcher)
-            case "pins": Toggle("Pinned shortcuts", isOn: options.$pins)
-            case "clock": Toggle("Clock", isOn: options.$clock)
-            case "sound": Toggle("Sound", isOn: options.$sound)
+            case "launcher": options.launcher.picker("Applications button")
+            case "pins": options.pins.picker("Pinned shortcuts")
+            case "sound": options.sound.picker("Audio mixer")
+            case "clock": options.clock.picker("Clock and calendar")
             case "windows": Text("Flexible").font(.caption).foregroundStyle(.secondary)
             default:
                 if let plugin = store.plugins[id] {

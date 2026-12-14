@@ -11,7 +11,7 @@ struct UsageOptions: Equatable {
 @MainActor
 final class UsageIndicators: ObservableObject {
     @Published private(set) var codex: UsageReading?
-    @Published private(set) var claude: UsageReading?
+    @Published private(set) var claude: ClaudeUsage.Snapshot?
     private var timer: AnyCancellable?
     private var preferences: AnyCancellable?
     private var codexRefresh: Task<Void, Never>?

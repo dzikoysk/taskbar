@@ -26,9 +26,42 @@ enum ClaudeUsage {
         URL.applicationSupportDirectory.appending(path: "Taskbar/ClaudeUsage.json")
     }
 
-    static func read() -> UsageReading? {
+    struct Snapshot: Codable, Equatable, Sendable {
+        let readings: [UsageReading]
+
+        var current: [UsageReading] {
+            let now = Date().timeIntervalSince1970
+            return readings.filter {
+                guard let date = $0.observedAt else { return false }
+                return $0.isCurrent && (0..<3600).contains(now - date)
+            }
+        }
+
+        static func stale(_ reading: UsageReading) -> Bool {
+            Date().timeIntervalSince1970 - (reading.observedAt ?? 0) >= 900
+        }
+
+        static func detail(_ readings: [UsageReading]) -> String {
+            readings.map { reading in
+                let source = reading.resetsAt == nil ? "Desktop" : "Claude Code"
+                let value = (stale(reading) ? "~" : "") + reading.formatted
+                var line = "\(reading.window) usage: \(value)"
+                if let reset = reading.resetsAt {
+                    let date = Date(timeIntervalSince1970: reset)
+                    line += " · Resets " + date.formatted(date: .abbreviated, time: .shortened)
+                }
+                if let observed = reading.observedAt {
+                    let date = Date(timeIntervalSince1970: observed)
+                    line += " · \(source) at " + date.formatted(date: .omitted, time: .shortened)
+                }
+                return line
+            }.joined(separator: "\n")
+        }
+    }
+
+    static func read() -> Snapshot? {
         let history = URL.applicationSupportDirectory.appending(path: "Claude/plan-usage-history.json")
-        return preferredReading(cache: load(cache, maxBytes: 4096), history: load(history, maxBytes: 4_194_304))
+        return snapshot(cache: load(cache, maxBytes: 4096), history: load(history, maxBytes: 4_194_304))
     }
 
     private static func load(_ file: URL, maxBytes: Int) -> Data? {
@@ -37,19 +70,19 @@ enum ClaudeUsage {
         return try? Data(contentsOf: file)
     }
 
-    static func preferredReading(cache: Data?, history: Data?) -> UsageReading? {
+    static func snapshot(cache: Data?, history: Data?) -> Snapshot? {
         let limits = cache.flatMap { try? JSONDecoder().decode([UsageReading].self, from: $0) } ?? []
-        var readings = limits.filter { [300, 10080].contains($0.minutes) && $0.resetsAt != nil }
-        if let history, let sample = desktopReading(history, known: readings) {
-            readings.append(sample)
+        let known = limits.filter { [300, 10080].contains($0.minutes) && $0.resetsAt != nil }
+        let desktop = history.map { desktopReadings($0, known: known) } ?? []
+        let candidates = Snapshot(readings: known + desktop).current
+        // Newest sample per window. On ties keep Code's precise reset time.
+        let readings = [300, 10080].compactMap { minutes in
+            candidates.filter { $0.minutes == minutes }.max { ($0.observedAt ?? 0) < ($1.observedAt ?? 0) }
         }
-        return readings.filter(\.isCurrent).sorted {
-            if $0.minutes != $1.minutes { return $0.minutes < $1.minutes }
-            return ($0.observedAt ?? 0) > ($1.observedAt ?? 0)
-        }.first
+        return readings.isEmpty ? nil : Snapshot(readings: readings)
     }
 
-    private static func desktopReading(_ data: Data, known: [UsageReading]) -> UsageReading? {
+    private static func desktopReadings(_ data: Data, known: [UsageReading]) -> [UsageReading] {
         struct History: Decodable {
             struct Sample: Decodable {
                 struct Usage: Decodable { let fh: Double?; let sd: Double? }
@@ -60,18 +93,18 @@ enum ClaudeUsage {
             let samples: [Sample]
         }
         guard let history = try? JSONDecoder().decode(History.self, from: data), history.version == 2,
-              let sample = history.samples.max(by: { $0.t < $1.t }) else { return nil }
+              let sample = history.samples.max(by: { $0.t < $1.t }) else { return [] }
         let timestamp = sample.t / 1000
-        let age = Date().timeIntervalSince1970 - timestamp
+        var readings: [UsageReading] = []
         // Desktop only reports samples. Never invent a reset time for them.
         for (minutes, value) in [(300, sample.u.fh), (10080, sample.u.sd)] {
-            guard let value, (0...100).contains(value), age >= 0, age < Double(minutes * 60) else { continue }
+            guard let value, (0...100).contains(value) else { continue }
             if known.contains(where: {
                 $0.minutes == minutes && !$0.isCurrent && ($0.resetsAt ?? 0) > timestamp
             }) { continue }
-            return UsageReading(percent: value, minutes: minutes, resetsAt: nil, observedAt: timestamp)
+            readings.append(UsageReading(percent: value, minutes: minutes, resetsAt: nil, observedAt: timestamp))
         }
-        return nil
+        return readings
     }
 
     static func statusReadings(_ input: Data) -> [UsageReading] {

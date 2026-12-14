@@ -115,6 +115,13 @@ final class WindowStore: ObservableObject {
     @Published private(set) var isDesktopShown = false
     @Published private(set) var changingDesktop = false
 
+    #if TASKBAR_DESKTOP_CHECK
+    func setTestWindows(_ fixtures: [ShelfWindow]) {
+        isTrusted = true
+        windows = fixtures
+    }
+    #endif
+
     private let scanner = DispatchQueue(label: "io.taskbar.window-scan", qos: .userInitiated)
     private let actions = DispatchQueue(label: "io.taskbar.window-actions", qos: .userInitiated)
     private var workspaceSubscriptions: Set<AnyCancellable> = []
@@ -173,6 +180,12 @@ final class WindowStore: ObservableObject {
         refreshTimer?.invalidate()
         refreshTimer = nil
         workspaceSubscriptions.removeAll()
+    }
+
+    var hasOtherDisplays: Bool { displays.count > 1 }
+
+    func hasDisplay(_ id: CGDirectDisplayID) -> Bool {
+        displays.contains { $0.id == id }
     }
 
     func setDisplays(_ displays: [ShelfDisplay], shelfHeight: CGFloat) {

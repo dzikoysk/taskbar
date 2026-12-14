@@ -42,14 +42,25 @@ enum UsageChecks {
             return Data(json.utf8)
         }
         func read(_ cache: Data?, _ history: Data?) -> UsageReading? {
-            ClaudeUsage.preferredReading(cache: cache, history: history)
+            ClaudeUsage.snapshot(cache: cache, history: history)?.current.first
         }
         let encoder = JSONEncoder()
         let cached = try! encoder.encode(both)
         precondition(read(cached, sample(60))?.percent == 13.6)
         precondition(read(cached, nil)?.formatted == "14%")
         precondition(read(nil, sample(60))?.percent == 21)
-        precondition(read(nil, sample(20_000))?.window == "7d")
+        precondition(read(nil, sample(3600)) == nil)
+        precondition(!ClaudeUsage.Snapshot.stale(read(nil, sample(890))!))
+        precondition(ClaudeUsage.Snapshot.stale(read(nil, sample(901))!))
+        let desktop = ClaudeUsage.snapshot(cache: nil, history: sample(120))!.current
+        precondition(desktop.map(\.percent) == [21, 2])
+        precondition(!ClaudeUsage.Snapshot.detail(desktop).contains("Resets"))
+        let code = ClaudeUsage.snapshot(cache: cached, history: sample(20))!.current
+        precondition(code.map(\.percent) == [13.6, 7])
+        precondition(ClaudeUsage.Snapshot.detail(code).components(separatedBy: "Resets").count == 3)
+        let old = UsageReading(percent: 8, minutes: 300, resetsAt: now + 300, observedAt: now - 4000)
+        precondition(read(try! encoder.encode([old]), nil) == nil)
+        precondition(read(try! encoder.encode([old]), sample(50))?.percent == 21)
         precondition(read(nil, sample(605_000)) == nil)
         precondition(read(nil, sample(-3600)) == nil)
         precondition(read(nil, sample(60, version: 3)) == nil)

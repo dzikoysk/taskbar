@@ -1,15 +1,53 @@
 import AppKit
 import SwiftUI
 
+struct ControlPlacement: DynamicProperty {
+    enum Location: String, CaseIterable {
+        case main = "Main display"
+        case other = "Other displays"
+        case all = "All displays"
+        case hidden = "Hidden"
+    }
+
+    @AppStorage private var main: Bool
+    @AppStorage private var other: Bool
+
+    init(_ key: String, store: UserDefaults? = nil) {
+        // Keep the existing switch as the main display preference.
+        _main = AppStorage(wrappedValue: true, key, store: store)
+        _other = AppStorage(wrappedValue: false, key + "OnOtherDisplays", store: store)
+    }
+
+    func shows(onMain: Bool) -> Bool { onMain ? main : other }
+
+    var location: Location {
+        get { main ? (other ? .all : .main) : (other ? .other : .hidden) }
+        nonmutating set {
+            main = newValue == .main || newValue == .all
+            other = newValue == .other || newValue == .all
+        }
+    }
+
+    func picker(_ name: String) -> some View {
+        Picker(name, selection: Binding(get: { location }, set: { location = $0 })) {
+            ForEach(Location.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+        }
+        .labelsHidden()
+        .pickerStyle(.menu)
+        .controlSize(.small)
+        .frame(width: 144)
+    }
+}
+
 struct BarOptions: DynamicProperty {
     static var previewsEnabled: Bool { UserDefaults.standard.object(forKey: "windowThumbnails") as? Bool ?? true }
     static var fitEnabled: Bool { UserDefaults.standard.object(forKey: "fitWindows") as? Bool ?? true }
 
-    @AppStorage("showLauncher") var launcher = true
-    @AppStorage("showPins") var pins = true
-    @AppStorage("showSound") var sound = true
-    @AppStorage("showClock") var clock = true
-    @AppStorage("showDesktopButton") var desktop = true
+    var launcher = ControlPlacement("showLauncher")
+    var pins = ControlPlacement("showPins")
+    var sound = ControlPlacement("showSound")
+    var clock = ControlPlacement("showClock")
+    var desktop = ControlPlacement("showDesktopButton")
     @AppStorage(LauncherShortcut.key) var launcherShortcut = LauncherShortcut.read(from: .standard)
     @AppStorage(ShortcutPreferences.delayKey) var numberDelay = ShortcutPreferences.defaultDelay
     @AppStorage(SlotMode.key) var slotMode = SlotMode.off
@@ -103,14 +141,14 @@ struct TaskbarSettings: View {
                  : "Changing a color saves it in Custom. Text adjusts to the background.")
                 .font(.callout).foregroundStyle(.secondary)
             Divider()
-            Text("Main display").font(.headline)
-            shortcut("Applications button", symbol: "square.grid.2x2", isOn: options.$launcher)
-            shortcut("Pinned shortcuts", symbol: "pin", isOn: options.$pins)
-            shortcut("Sound output", symbol: "speaker.wave.2", isOn: options.$sound)
-            shortcut("Clock and calendar", symbol: "clock", isOn: options.$clock)
-            shortcut("Show Desktop button", symbol: "macwindow", isOn: options.$desktop)
+            Text("Taskbar controls").font(.headline)
+            shortcut("Applications button", symbol: "square.grid.2x2", placement: options.launcher)
+            shortcut("Pinned shortcuts", symbol: "pin", placement: options.pins)
+            shortcut("Audio mixer", symbol: "speaker.wave.2", placement: options.sound)
+            shortcut("Clock and calendar", symbol: "clock", placement: options.clock)
+            shortcut("Show Desktop", symbol: "macwindow", placement: options.desktop)
             Spacer(minLength: 0)
-            Label("Other displays show their windows and any extensions you choose for all displays.", systemImage: "display.2")
+            Label("Other displays share these settings. Window buttons stay on their own display.", systemImage: "display.2")
                 .foregroundStyle(.secondary)
                 .font(.callout)
                 .fixedSize(horizontal: false, vertical: true)
@@ -118,12 +156,12 @@ struct TaskbarSettings: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private func shortcut(_ name: String, symbol: String, isOn: Binding<Bool>) -> some View {
+    private func shortcut(_ name: String, symbol: String, placement: ControlPlacement) -> some View {
         HStack(spacing: 10) {
             Image(systemName: symbol).frame(width: 18).foregroundStyle(.secondary)
             Text(name)
             Spacer()
-            Toggle(name, isOn: isOn).labelsHidden().toggleStyle(.switch).controlSize(.small)
+            placement.picker(name)
         }
     }
 

@@ -15,6 +15,17 @@ enum ShelfPopup {
     }
 }
 
+private struct ShelfHitHeight: EnvironmentKey {
+    static let defaultValue: CGFloat? = nil
+}
+
+private extension EnvironmentValues {
+    var shelfHitHeight: CGFloat? {
+        get { self[ShelfHitHeight.self] }
+        set { self[ShelfHitHeight.self] = newValue }
+    }
+}
+
 struct ShelfView: View {
     static let height: CGFloat = 32
     static let resizeBorder: CGFloat = 4
@@ -38,11 +49,19 @@ struct ShelfView: View {
     let displayID: CGDirectDisplayID
     let openSettings: () -> Void
     private var isPrimary: Bool { displayID == store.primaryDisplayID }
+    private var showsDesktopButton: Bool {
+        if options.desktop.shows(onMain: isPrimary) { return true }
+        // Keep undo reachable if the last visible button was hidden or disconnected.
+        let hasOtherButton = store.hasOtherDisplays && options.desktop.shows(onMain: false)
+        return isPrimary && !hasOtherButton && (store.isDesktopShown || store.changingDesktop)
+    }
+
     let show: (ShelfPopup) -> Void
     let dismissPopup: () -> Void
     let hoverWindow: (ShelfWindow, Bool) -> Void
     let toggleWindow: (ShelfWindow) -> Void
     let toggleDesktop: () -> Void
+    let launchShortcut: (ShelfApp) -> Void
 
     var body: some View {
         HStack(spacing: 8) {
@@ -55,7 +74,7 @@ struct ShelfView: View {
             }
             windowArea
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .frame(height: Self.buttonHeight)
+                .frame(height: Self.controlHeight)
             if isPrimary {
                 if let error = store.actionError ?? catalog.launchError {
                     Button {
@@ -76,7 +95,7 @@ struct ShelfView: View {
                 }
             }
             controls(extensions.trailing)
-            if isPrimary && (options.desktop || store.isDesktopShown || store.changingDesktop) {
+            if showsDesktopButton {
                 let label = store.isDesktopShown
                     ? (catalog.isPresenting ? "Restore Presentation Windows" : "Restore Windows")
                     : "Show Desktop"
@@ -93,15 +112,16 @@ struct ShelfView: View {
                 .onHover { hoveringDesktop = $0 }
             }
         }
+        .environment(\.shelfHitHeight, Self.controlHeight)
         .padding(.leading, 8)
         .frame(height: Self.controlHeight)
         .contentShape(.rect)
         .contextMenu {
-            if isPrimary {
+            if isPrimary || options.launcher.shows(onMain: false) {
                 ForEach(catalog.quickAccessApps) { app in
                     Button {
                         dismissPopup()
-                        catalog.launch(app) {}
+                        launchShortcut(app)
                     } label: {
                         Label { Text(app.name) } icon: { Image(nsImage: app.menuIcon) }
                     }
@@ -147,6 +167,9 @@ struct ShelfView: View {
                 .foregroundStyle(palette.symbol)
                 .buttonStyle(ShelfButtonStyle())
                 .help("Open Accessibility settings. If Taskbar is already enabled, remove the old entry and add this build.")
+        } else {
+            // Reserve the window area so trailing controls stay at the screen edge.
+            Color.clear
         }
     }
 
@@ -253,13 +276,15 @@ struct ShelfView: View {
     }
 
     @ViewBuilder private func controls(_ ids: [String]) -> some View {
-        let pins = catalog.pinnedApps.filter { options.pins || catalog.modes[$0.id] == .icon }
+        let pins = catalog.pinnedApps.filter {
+            options.pins.shows(onMain: isPrimary) || (isPrimary && catalog.modes[$0.id] == .icon)
+        }
         let visible = ids.filter { id in
             switch id {
-            case "launcher": return isPrimary && options.launcher
-            case "pins": return isPrimary && !pins.isEmpty
-            case "sound": return isPrimary && options.sound
-            case "clock": return isPrimary && options.clock
+            case "launcher": return options.launcher.shows(onMain: isPrimary)
+            case "pins": return !pins.isEmpty
+            case "sound": return options.sound.shows(onMain: isPrimary)
+            case "clock": return options.clock.shows(onMain: isPrimary)
             default:
                 guard let plugin = extensions.plugins[id] else { return false }
                 return plugin.enabled && (isPrimary || plugin.allDisplays) && (!catalog.isPresenting || plugin.present)
@@ -339,7 +364,7 @@ struct ShelfView: View {
                 let badged = catalog.dockBadges.contains(app.id)
                 Button {
                     dismissPopup()
-                    catalog.launch(app) {}
+                    launchShortcut(app)
                 } label: {
                     Image(nsImage: app.icon)
                         .resizable()
@@ -423,6 +448,7 @@ struct ShelfButtonStyle: ButtonStyle {
     private struct Surface: View {
         let configuration: Configuration
         let selected: Bool
+        @Environment(\.shelfHitHeight) private var hitHeight
         @State private var hovered = false
         @Environment(\.shelfPalette) private var palette
 
@@ -433,6 +459,8 @@ struct ShelfButtonStyle: ButtonStyle {
                         .fill(selected ? palette.highlight.opacity(configuration.isPressed ? 0.30 : 0.20)
                                        : palette.foreground.opacity(configuration.isPressed ? 0.17 : hovered ? 0.09 : 0))
                 }
+                // Expand the click target without stretching the visible highlight.
+                .frame(height: hitHeight)
                 .contentShape(.rect)
                 .onHover { hovered = $0 }
         }

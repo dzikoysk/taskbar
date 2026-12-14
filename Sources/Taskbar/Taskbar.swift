@@ -226,7 +226,8 @@ final class ScreenPanels: NSObject, NSWindowDelegate {
                             guard let self else { return }
                             await self.previews.prepareToShowDesktop()
                         }
-                    }
+                    },
+                    launchShortcut: { [catalog] app in catalog.launch(app) {} }
                 )
                 let host = NSHostingView(rootView: view.modifier(ShelfSurface()))
                 // Only display changes should resize the controls, never their contents.
@@ -262,7 +263,7 @@ final class ScreenPanels: NSObject, NSWindowDelegate {
     }
 
     func showPopup(_ kind: ShelfPopup, on id: CGDirectDisplayID) {
-        guard id == store.primaryDisplayID else { return }
+        guard store.hasDisplay(id) else { return }
         previews.dismiss()
         let wasOpen = openPopup?.kind == kind && openPopup?.display == id
         closePopup()

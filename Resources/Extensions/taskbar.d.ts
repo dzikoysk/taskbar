@@ -17,6 +17,7 @@ interface TaskbarUsage {
   percent: number
   minutes: number
   detail: string
+  stale?: boolean // Claude sample is at least 15 minutes old
   resetsAt?: number // Unix seconds
 }
 declare const taskbar: {

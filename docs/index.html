@@ -3,12 +3,12 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Taskbar for macOS | A Windows-style Dock alternative</title>
-  <meta name="description" content="Try a classic Windows-style taskbar on Mac. Get separate buttons for each window, hover previews, numbered shortcuts and a compact panel on every display.">
+  <title>Taskbar for macOS | Open-source Dock alternative</title>
+  <meta name="description" content="Switch between windows of the same app, preview them on hover and adjust per-app volume with Taskbar, an open-source Dock alternative for macOS.">
   <link rel="canonical" href="./">
   <meta property="og:type" content="website">
   <meta property="og:title" content="Taskbar for macOS">
-  <meta property="og:description" content="A compact Mac Dock alternative with one button per window. Try the interactive demo.">
+  <meta property="og:description" content="Every window gets its own button. Hover for a preview or use ⌘3 to switch to the third window.">
   <meta property="og:image" content="preview.png">
   <meta property="og:image:alt" content="Two Finder windows with separate buttons on the macOS taskbar">
   <meta name="twitter:card" content="summary_large_image">
@@ -23,12 +23,12 @@
     "applicationCategory": "UtilitiesApplication",
     "description": "A native Mac taskbar with separate window buttons, a keyboard launcher and a panel on each display.",
     "screenshot": "preview.png",
-    "featureList": ["Ungrouped window buttons", "Window previews", "Numbered keyboard shortcuts", "Presentation Mode", "Multi-monitor taskbars", "Keyboard app launcher", "JavaScript extensions with live reload"]
+    "featureList": ["Per-app volume control", "Bluetooth microphone and output preferences", "Ungrouped window buttons", "Window previews", "Numbered keyboard shortcuts", "Presentation Mode", "Multi-monitor taskbars", "Keyboard app launcher", "JavaScript extensions with live reload"]
   }
   </script>
   <link rel="icon" href="taskbar.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="style.css?v=2">
-  <script defer src="demo.js"></script>
+  <link rel="stylesheet" href="style.css?v=3">
+  <script defer src="demo.js?v=3"></script>
 </head>
 <body>
   <a class="skip" href="#main">Skip to content</a>
@@ -44,9 +44,9 @@
   <main id="main">
     <section class="intro">
       <h1>A classic taskbar for <em>macOS.</em></h1>
-      <p>A Mac Dock alternative that gives every window its own button. Switch directly between documents, folders and projects in the same app.</p>
+      <p>Each window gets its own button. Switch between two Finder windows with one click.</p>
       <div class="actions">
-        <a class="cta" href="guide.html#install">Get started <span aria-hidden="true">→</span></a>
+        <a class="cta" href="guide.html#install">Install Taskbar <span aria-hidden="true">→</span></a>
         <a class="secondary" href="#features">Explore features</a>
       </div>
     </section>
@@ -71,6 +71,7 @@
               <div class="files"><div><i class="folder"></i>Atlas</div><div><i class="folder"></i>Cascade</div><div><i class="folder"></i>Studio</div></div>
             </section>
           </div>
+          <div id="demo-mixer" class="mix" hidden></div>
           <div id="drawer" hidden><strong>Applications</strong></div>
           <div id="preview" hidden>
             <div class="preview-head"><strong></strong><button type="button" aria-label="Close demo window">×</button></div>
@@ -85,6 +86,11 @@
             <button type="button" data-window="terminal"><i class="console"></i><span>Terminal</span></button>
             <button type="button" data-window="notes"><i class="memo"></i><span>Notes</span></button>
           </div>
+          <button type="button" id="sound" aria-label="Demo volume mixer" aria-controls="demo-mixer" aria-expanded="false" title="Volume mixer" hidden>
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M3 9h4l5-4v14l-5-4H3zM16 9q3 3 0 6M19 5q6 7 0 14"/>
+            </svg>
+          </button>
           <span class="time" aria-hidden="true">18:42<small>12 Jun</small></span>
           <button type="button" id="reveal" aria-label="Show demo desktop" title="Show desktop"></button>
         </div>
@@ -112,7 +118,7 @@
           </span>
         </span>
       </figcaption>
-      <noscript>Enable JavaScript to try the demo. The full guide works without it.</noscript>
+      <noscript>Enable JavaScript to try the demo.</noscript>
     </figure>
     <section id="features" aria-label="Features">
       <article>
@@ -124,7 +130,7 @@
       <article>
         <div class="diagram keys" aria-hidden="true"><kbd>⌘</kbd><kbd>3</kbd></div>
         <h2>Switch by number</h2>
-        <p>Press ⌘3 to focus the third window. Numbers follow the order of your buttons. Show them all the time, only while holding Command, or turn them off.</p>
+        <p>Turn on window numbers and press ⌘3 to switch to the third window. Drag a button to change its number.</p>
         <a href="guide.html#slots">Window shortcuts →</a>
       </article>
       <article>
@@ -136,19 +142,19 @@
           <path d="M22 10.5 33 17 22 23.5Z" fill="currentColor"/>
         </svg>
         <h2>Presentation Mode</h2>
-        <p>Choose which apps stay on the bar when you share your screen. Keep your editor and browser visible and hide chat apps and badges.</p>
+        <p>Choose which apps appear on the bar while sharing your screen. Taskbar hides notification badges automatically.</p>
         <a href="guide.html#presentation">Choose what to show →</a>
       </article>
       <article>
         <div class="diagram screens" aria-hidden="true"><i></i><i></i></div>
         <h2>A bar on every display</h2>
-        <p>Move a window to another screen and its button follows. Your clock, pins and launcher stay on the main display.</p>
+        <p>Move a window to another screen and its button follows. Choose where your clock, pins and launcher appear.</p>
         <a href="guide.html#displays">Display setup →</a>
       </article>
       <article>
         <div class="diagram keys" aria-hidden="true"><kbd>⌘</kbd><i></i></div>
         <h2>Search your apps</h2>
-        <p>Double-tap Command and start typing. Choose a result with the arrow keys and press Return. Prefer Control? Switch keys in Settings.</p>
+        <p>Double-tap Command, type an app name and press Return. You can use Control instead.</p>
         <a href="guide.html#launcher">Launcher shortcuts →</a>
       </article>
       <article>
@@ -157,31 +163,49 @@
           <path d="M18 14l-7 6 7 6m16-12 7 6-7 6m-5-15-6 18" fill="none"/>
         </svg>
         <h2>JavaScript extensions</h2>
-        <p>Build your own taskbar button in a single JavaScript file. Save it to see changes live, or try the built-in Codex and Claude usage indicators.</p>
+        <p>Add a button with a single JavaScript file. Save your changes to reload it. Taskbar includes extensions for Codex and Claude usage.</p>
         <a href="guide.html#extensions">Create an extension →</a>
       </article>
     </section>
+    <section id="audio" aria-labelledby="audio-title">
+      <div>
+        <h2 id="audio-title">Per-app volume mixer</h2>
+        <p>Turn down Spotify without lowering the volume of your call. Taskbar remembers the volume you set for each app.</p>
+        <p>Listen through Bluetooth headphones and use your Mac’s built-in microphone. Star both in Devices to remember your choices.</p>
+        <a href="guide.html#mixer">How the mixer works →</a>
+      </div>
+      <figure aria-label="Interactive volume mixer">
+        <div class="mix-scene" data-theme="slate">
+          <div class="mix" id="sample-mixer" hidden></div>
+          <div class="mix-tray" aria-hidden="true">18:42</div>
+        </div>
+      </figure>
+    </section>
     <section class="questions" aria-labelledby="questions-title">
-      <h2 id="questions-title">Switching to Taskbar</h2>
+      <h2 id="questions-title">Common questions</h2>
       <div>
         <details>
           <summary>Can I keep the macOS Dock?</summary>
-          <p>Yes. Taskbar sits above a visible Dock at the bottom of the screen. If you prefer a single bar, you can <a href="guide.html#dock">set the Dock to hide automatically</a>.</p>
+          <p>Yes. Taskbar sits above the Dock when it’s at the bottom of the screen. You can also <a href="guide.html#dock">hide the Dock automatically</a>.</p>
         </details>
         <details>
-          <summary>Can I ungroup windows like on the classic Windows taskbar?</summary>
-          <p>Windows are ungrouped by default. Open two Finder windows and each gets a labeled button. Drag them apart, hover to preview either folder or click its button to <a href="guide.html#windows">switch windows</a>.</p>
+          <summary>Does Taskbar group windows by app?</summary>
+          <p>By default, each window has its own button, like the classic Windows taskbar. Choose <a href="guide.html#customize">Always as icon</a> for apps you want to keep under one icon.</p>
         </details>
         <details>
-          <summary>Is there a Mac equivalent of Dash to Panel on Linux?</summary>
-          <p>If you use the <a href="https://extensions.gnome.org/extension/1160/dash-to-panel/">Dash to Panel</a> extension for GNOME, you can set up a similar layout on macOS. Put the launcher, open windows, favorite apps and clock on one bar. <a href="guide.html#displays">Other displays</a> show only their own windows.</p>
+          <summary>Can I stop my Mac from switching to a Bluetooth microphone?</summary>
+          <p>Open <a href="guide.html#mixer">Devices</a> in the mixer. Star your Mac’s microphone and disable the headset under Input. Apps may still use the headset mic directly if it’s shared or already in use.</p>
+        </details>
+        <details>
+          <summary>Can I get a layout like Dash to Panel on Linux?</summary>
+          <p>Yes. Like GNOME’s <a href="https://extensions.gnome.org/extension/1160/dash-to-panel/">Dash to Panel</a>, Taskbar puts the launcher, windows, pinned apps and clock on one bar. <a href="guide.html#displays">Other displays</a> get their own window buttons.</p>
         </details>
       </div>
     </section>
     <section class="outro">
-      <h2>Build Taskbar on your Mac.</h2>
-      <p>Apple Silicon · macOS 26 or later · Swift 6.2 or later</p>
-      <a class="cta" href="guide.html#install">Installation guide <span aria-hidden="true">→</span></a>
+      <h2>Install Taskbar</h2>
+      <p>Apple silicon · macOS 26 or later</p>
+      <a class="cta" href="guide.html#install">Download and setup <span aria-hidden="true">→</span></a>
     </section>
   </main>
   <footer>

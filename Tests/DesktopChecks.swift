@@ -14,6 +14,10 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
     private lazy var controller = ScreenPanels(store: store, catalog: catalog)
 
     static func main() {
+        if CommandLine.arguments.dropFirst() == ["--extension-worker"] {
+            ExtensionWorker.main()
+            return
+        }
         let application = NSApplication.shared
         let checks = DesktopChecks()
         application.delegate = checks
@@ -90,6 +94,7 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
         try checkPalette()
         let displayIDs = NSScreen.screens.compactMap(Self.displayID)
         try require(!displayIDs.isEmpty, "AppKit sees no displays.")
+        try await checkButtonEdges()
         controller.update()
         // Allow both hosting views to finish their first layout, including any
         // backing-scale change on a secondary display, before checking limits.
@@ -131,10 +136,6 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
             for kind in [ShelfPopup.drawer, .calendar, .sound] {
                 controller.showPopup(kind, on: display)
                 let popups = NSApp.windows.filter { $0.isVisible && $0.level == .popUpMenu }
-                if display != CGMainDisplayID() {
-                    try require(popups.isEmpty, "A utility bar opened a global popup.")
-                    continue
-                }
                 try require(popups.count == 1, "Expected one \(kind) popup on display \(display). Found \(popups.count).")
                 guard let popup = popups.first else { throw Failure("Couldn’t open \(kind).") }
                 try require(popup.screen.flatMap(Self.displayID) == display, "\(kind) opened on the wrong display.")
@@ -148,6 +149,24 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
             }
         }
 
+        let desktop = BarOptions().desktop
+        let savedPlacement = desktop.location
+        defer { desktop.location = savedPlacement }
+        for choice in [ControlPlacement.Location.all, .other, .hidden, .main] {
+            desktop.location = choice
+            try await Task.sleep(for: .milliseconds(150))
+            for bar in bars {
+                guard let host = bar.contentView else { throw Failure("Missing controls.") }
+                let main = bar.screen.flatMap(Self.displayID) == CGMainDisplayID()
+                if choice == .all || choice == (main ? .main : .other) {
+                    try checkDesktopEdge(host)
+                } else {
+                    let corner = NSPoint(x: host.bounds.width - 1, y: 1)
+                    try require(host.hitTest(corner)?.accessibilityIdentifier() != "ShowDesktop",
+                                "Hidden desktop button still intercepts clicks.")
+                }
+            }
+        }
         let defaultsBeforeGlass = UserDefaults.standard.object(forKey: ShelfAppearance.glassKey)
         defer { UserDefaults.standard.set(defaultsBeforeGlass, forKey: ShelfAppearance.glassKey) }
         for glass in [true, false] {
@@ -177,6 +196,19 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
         let suite = "io.taskbar.desktop-check.\(UUID().uuidString)"
         guard let defaults = UserDefaults(suiteName: suite) else { throw Failure("Couldn’t use isolated test preferences.") }
         defer { defaults.removePersistentDomain(forName: suite) }
+        let key = "showClock"
+        let placement = ControlPlacement(key, store: defaults)
+        try require(placement.location == .main, "Fresh controls should appear only on the main display.")
+        defaults.set(false, forKey: key)
+        try require(ControlPlacement(key, store: defaults).location == .hidden, "Lost legacy hidden preference.")
+        for (choice, main, other) in [(ControlPlacement.Location.all, true, true), (.other, false, true),
+                                      (.hidden, false, false), (.main, true, false)] {
+            placement.location = choice
+            let saved = ControlPlacement(key, store: defaults)
+            try require(saved.location == choice && saved.shows(onMain: true) == main &&
+                        saved.shows(onMain: false) == other, "Incorrect display placement for \(choice).")
+            try require(ControlPlacement("showSound", store: defaults).location == .main, "Changed another control.")
+        }
         try checkUpdatePreferences(defaults)
         try require(ShortcutPreferences(defaults: defaults).mode == .off, "Window numbers should require opt-in.")
         try require(ShortcutPreferences(defaults: defaults).launcher == .command, "Unexpected launcher default.")
@@ -247,7 +279,7 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
         let fakePrimary = CGMainDisplayID() &+ 123
         store.setDisplays([ShelfDisplay(id: fakePrimary, bounds: .zero, isPrimary: true)], shelfHeight: 32)
         controller.showPopup(.drawer, on: CGMainDisplayID())
-        try require(!NSApp.windows.contains { $0.isVisible && $0.level == .popUpMenu }, "Former primary opened the drawer.")
+        try require(!NSApp.windows.contains { $0.isVisible && $0.level == .popUpMenu }, "Disconnected display opened the drawer.")
 
         let backgrounds = bars.compactMap(\.parent)
         controller.update()
@@ -257,7 +289,7 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
         controller.close()
         try require((bars + backgrounds).allSatisfy { !$0.isVisible }, "A shelf panel survived shutdown.")
 
-        print("Desktop: verified \(bars.count) bars, primary-only popups, settings, app modes and independent pins.")
+        print("Desktop: verified \(bars.count) bars, display-local popups, settings, app modes and independent pins.")
         print("Desktop runner trusted for Accessibility: \(AXIsProcessTrusted())")
     }
 
@@ -333,6 +365,94 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
         try await Task.sleep(for: .milliseconds(150))
         try checkDesktopEdge(host)
         print("Tray: verified overflow, last control and desktop edge with \(count) additional pins.")
+    }
+
+    private func checkButtonEdges() async throws {
+        let suite = "io.taskbar.edge-check.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        let folder = FileManager.default.temporaryDirectory.appending(path: suite)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: folder)
+        }
+        let id = "local.counter.js"
+        try ExtensionResources.read("starter.js").write(to: folder.appending(path: "counter.js"), atomically: true, encoding: .utf8)
+        defaults.set(["launcher", "pins", "sound", "clock", id, "windows"], forKey: "barOrder")
+        defaults.set(true, forKey: "extension.enabled." + id)
+        defaults.set(true, forKey: "extension.displays." + id)
+        defaults.set([], forKey: "pinnedApplicationIDs")
+        let apps = AppCatalog(defaults: defaults)
+        let pin = ShelfApp(url: folder.appending(path: "Fixture.app"))
+        apps.togglePin(pin)
+        let extensions = ExtensionStore(usage: controller.usage, directory: folder, defaults: defaults)
+        extensions.start()
+        defer { extensions.stop() }
+        var clicks = 0
+        func checkCount() async throws {
+            let expected = "Count \(clicks)"
+            for _ in 0..<100 {
+                if extensions.plugins[id]?.item?.text == expected { return }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            throw Failure("Expected extension to show \(expected).")
+        }
+        try await checkCount()
+        for key in ["showLauncher", "showPins", "showSound", "showClock"] {
+            ControlPlacement(key, store: defaults).location = .all
+        }
+        for screen in NSScreen.screens {
+            guard let display = Self.displayID(screen) else { throw Failure("Missing screen ID.") }
+            let fixtures = WindowStore()
+            fixtures.setTestWindows([1, 2].map { id in
+                ShelfWindow(id: id, pid: getpid(), appName: "Fixture", title: "Test", frame: nil,
+                            displayID: display, isMinimized: id == 2, isFocused: id == 1)
+            })
+            var hits: [UInt64] = []
+            var popups: [ShelfPopup] = []
+            var pins: [String] = []
+            let shelf = ShelfView(store: fixtures, catalog: apps, extensions: extensions,
+                                  shortcuts: controller.shortcuts, displayID: display, openSettings: {},
+                                  show: { popups.append($0) }, dismissPopup: {}, hoverWindow: { _, _ in },
+                                  toggleWindow: { hits.append($0.id) }, toggleDesktop: {},
+                                  launchShortcut: { pins.append($0.id) })
+            let frame = screen.visibleFrame.divided(atDistance: ShelfView.height - ShelfView.resizeBorder,
+                                                    from: .minYEdge).slice
+            let panel = NSPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel],
+                                backing: .buffered, defer: false)
+            defer {
+                panel.orderOut(nil)
+                panel.contentView = nil
+            }
+            let host = NSHostingView(rootView: shelf.modifier(ShelfSurface()).defaultAppStorage(defaults))
+            host.sizingOptions = []
+            panel.contentView = host
+            panel.orderFrontRegardless()
+            try await Task.sleep(for: .milliseconds(150))
+            for y in [frame.height / 2, 0.5 / screen.backingScaleFactor] {
+                hits.removeAll()
+                popups.removeAll()
+                pins.removeAll()
+                let stride = TaskStripLayout.maximumWidth + TaskStripLayout.spacing
+                // Centers of launcher, pin, sound, clock, counter and two window buttons.
+                for x in [CGFloat(26), 62, 96, 144, 205, 335, 335 + stride] {
+                    for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                        guard let event = NSEvent.mouseEvent(with: type, location: NSPoint(x: x, y: y),
+                            modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                            windowNumber: panel.windowNumber, context: nil, eventNumber: 1,
+                            clickCount: 1, pressure: 1) else { throw Failure("Missing mouse event.") }
+                        panel.sendEvent(event)
+                    }
+                }
+                try await Task.sleep(for: .milliseconds(50))
+                try require(popups == [.drawer, .sound, .calendar], "Popup clicks at y=\(y) reached \(popups).")
+                try require(pins == [pin.id], "Pin missed at y=\(y).")
+                clicks += 1
+                try await checkCount()
+                try require(hits == [1, 2], "Window clicks at y=\(y) on display \(display) reached \(hits).")
+            }
+        }
+        print("Launcher, pin, sound, clock, extension and windows: verified center and last pixel on \(NSScreen.screens.count) displays.")
     }
 
     private func checkDesktopEdge(_ host: NSView) throws {

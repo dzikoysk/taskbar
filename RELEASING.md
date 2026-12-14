@@ -60,7 +60,7 @@ Use two builds and an isolated bundle identifier, account and feed. Verify a fre
 
 - Check window switching, minimizing, restoring, closing, reordering and Show Desktop with disposable windows. Test hover previews with permission off and on. Turn thumbnails off and verify old images disappear.
 - Change each theme and tray option. Test both Command keys alone and with shortcuts. Pin an app twice using different menus and check that each pin works independently. Try icon-only and exclusion, restart, then restore the app.
-- Move two windows of the same app to different screens. Change the main display with a window minimized, then disconnect and reconnect a screen. Confirm the pinned tray, drawer and popups appear only on the main display.
+- Move two windows of the same app to different screens. Change the main display with a window minimized, then disconnect and reconnect a screen. Verify the default main-only controls and change each placement. Check that popups open on the display where you click.
 - Exercise previously installed and first-run paths. Verify that upgrading a signed build preserves the intended app identity and user preferences. Confirm uninstall instructions on a separate test account.
 
 ### Live window checks

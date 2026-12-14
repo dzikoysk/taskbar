@@ -6,7 +6,7 @@ taskbar.extension({
   refresh: "10s",
   render() {
     const usage = taskbar.usage.claude()
-    if (!usage) return { text: "–", tooltip: "Open Claude’s Usage settings or use Claude Code to update the reading." }
-    return { text: Math.round(usage.percent) + "%", tooltip: "Claude " + usage.detail }
+    if (!usage) return { text: "–", tooltip: "No recent usage. Open Claude in the macOS menu bar or use an interactive Claude Code session." }
+    return { text: (usage.stale ? "~" : "") + Math.round(usage.percent) + "%", tooltip: "Claude\n" + usage.detail }
   }
 })
