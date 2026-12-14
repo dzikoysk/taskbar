@@ -77,7 +77,14 @@ struct UpdateSettings: View {
             HStack(spacing: 12) {
                 Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 56, height: 56)
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("Taskbar").font(.title2.bold())
+                    HStack(spacing: 8) {
+                        Text("Taskbar").font(.title2.bold())
+                        if Bundle.main.infoDictionary?["TaskbarDevelopment"] as? Bool == true {
+                            Text("DEV").font(.caption.bold()).foregroundStyle(Color.accentColor)
+                                .padding(.horizontal, 6).padding(.vertical, 2)
+                                .background(Color.accentColor.opacity(0.14), in: Capsule())
+                        }
+                    }
                     Text("Version \(version) (build \(build))").foregroundStyle(.secondary)
                 }
                 Spacer()

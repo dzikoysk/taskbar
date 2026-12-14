@@ -44,4 +44,6 @@ bash Scripts/build-app.sh
 open dist/Taskbar.app
 ```
 
+For local development, use `make dev` to build, sign and restart the copy in `dist`. `make build` compiles without replacing the app. `make test` runs the automated checks.
+
 [Build and release notes](RELEASING.md) · [MIT license](LICENSE)

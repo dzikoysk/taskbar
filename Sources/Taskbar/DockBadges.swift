@@ -2,12 +2,11 @@ import ApplicationServices
 import Foundation
 
 enum DockBadges {
-    static func read(from pid: pid_t, for apps: [ShelfApp], previous: Set<String>) -> Set<String>? {
+    static func read(from pid: pid_t, for wanted: Set<String>, pins: [ShelfApp], previous: Set<String>) -> Set<String>? {
         let root = AXUIElementCreateApplication(pid)
         _ = AXUIElementSetMessagingTimeout(root, 0.35)
         guard let children: [AXUIElement] = attribute(root, kAXChildrenAttribute) else { return nil }
-        let wanted = Set(apps.map(\.id))
-        let paths = Dictionary(apps.map { ($0.url.resolvingSymlinksInPath(), $0.id) }, uniquingKeysWith: { first, _ in first })
+        let paths = Dictionary(pins.map { ($0.url.resolvingSymlinksInPath(), $0.id) }, uniquingKeysWith: { first, _ in first })
         var matches: Set<String> = []
         guard let items = applicationItems(in: children, depth: 3) else { return nil }
         for item in items {

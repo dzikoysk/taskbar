@@ -31,6 +31,13 @@ final class PreviewCache {
 
     func frame(for id: ID) -> PreviewFrame? { saved.object(forKey: NSNumber(value: id)) }
 
+    func needsRetry(_ windows: [ShelfWindow]) -> Bool {
+        windows.contains { window in
+            window.frame != nil && jobs[window.id] == nil && frame(for: window.id) == nil &&
+                (!window.isMinimized || attempted[window.id]?.window.isMinimized != true)
+        }
+    }
+
     func clear() {
         onFrame = nil
         jobs.values.forEach { $0.cancel() }

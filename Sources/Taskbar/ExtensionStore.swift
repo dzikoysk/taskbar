@@ -34,7 +34,10 @@ final class ExtensionStore: ObservableObject {
     private let defaults: UserDefaults
     private let usage: UsageIndicators
     private var readings: AnyCancellable?
-    private var watcher: Task<Void, Never>?
+    private let files = FileChanges()
+    private var discovery: Task<Void, Never>?
+    private var wakeup: AnyCancellable?
+    private var rediscover = false
     private var removalRevision = 0
     private var jobs: [String: Task<Void, Never>] = [:]
     private var pending: [String: [String]] = [:]
@@ -51,7 +54,7 @@ final class ExtensionStore: ObservableObject {
     var trailing: [String] { Array(order.drop(while: { $0 != "windows" }).dropFirst()) }
 
     func start() {
-        guard watcher == nil else { return }
+        guard readings == nil else { return }
         let changes = usage.$codex.map { _ in "codex" }.merge(with: usage.$claude.map { _ in "claude" })
         readings = changes.receive(on: RunLoop.main).sink { [weak self] name in
             guard let self else { return }
@@ -60,22 +63,42 @@ final class ExtensionStore: ObservableObject {
                 run(plugin.id, action: "render")
             }
         }
-        watcher = Task { [weak self, directory] in
-            while !Task.isCancelled {
-                let revision = self?.removalRevision
-                let files = await Task.detached(priority: .utility) { Self.discover(directory) }.value
-                guard !Task.isCancelled else { return }
-                // A scan started before a removal can still contain the trashed script.
-                guard revision == self?.removalRevision else { continue }
-                self?.update(files.scripts, localAvailable: files.localAvailable)
-                try? await Task.sleep(for: .seconds(1))
+        discoverChanges()
+    }
+
+    private func discoverChanges() {
+        guard readings != nil else { return }
+        guard discovery == nil else { rediscover = true; return }
+        let revision = removalRevision
+        discovery = Task { [weak self, directory] in
+            let result = await Task.detached(priority: .utility) { Self.discover(directory) }.value
+            guard !Task.isCancelled, let self else { return }
+            discovery = nil
+            if revision != removalRevision || rediscover {
+                rediscover = false
+                discoverChanges()
+                return
             }
+            var paths: Set<URL> = [directory]
+            for script in result.scripts where script.id.hasPrefix("local.") {
+                paths.insert(script.file)
+                paths.insert(script.file.deletingLastPathComponent())
+            }
+            // Close the gap between discovering a new path and subscribing to it.
+            if files.watch(paths, changed: { [weak self] in self?.discoverChanges() }) {
+                discoverChanges()
+                return
+            }
+            update(result.scripts, localAvailable: result.localAvailable)
         }
     }
 
     func stop() {
-        watcher?.cancel()
-        watcher = nil
+        files.stop()
+        discovery?.cancel()
+        discovery = nil
+        rediscover = false
+        wakeup = nil
         readings = nil
         for job in jobs.values { job.cancel() }
         jobs.removeAll()
@@ -192,6 +215,7 @@ final class ExtensionStore: ObservableObject {
     }
 
     private func schedule() {
+        wakeup = nil
         for plugin in installed where jobs.count < 4 && jobs[plugin.id] == nil {
             if plugin.manifest == nil {
                 if plugin.error == nil { run(plugin.id, action: "inspect") }
@@ -199,6 +223,12 @@ final class ExtensionStore: ObservableObject {
                 run(plugin.id, action: "render")
             }
         }
+        // Each completing job schedules the next waiting extension.
+        guard jobs.count < 4, let due = installed.lazy.filter({
+            $0.enabled && $0.manifest != nil && self.jobs[$0.id] == nil
+        }).map(\.nextRun).min(), due != .distantFuture else { return }
+        wakeup = Just(()).delay(for: .seconds(max(0.05, due.timeIntervalSinceNow)), scheduler: DispatchQueue.main)
+            .sink { [weak self] in self?.schedule() }
     }
 
     private func enabledKey(_ id: String) -> String {
@@ -345,6 +375,7 @@ final class ExtensionStore: ObservableObject {
         defaults.removeObject(forKey: enabledKey(id))
         cancel(id)
         plugins[id] = nil
+        discoverChanges()
         return folder
     }
 

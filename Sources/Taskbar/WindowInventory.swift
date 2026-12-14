@@ -1,6 +1,19 @@
 import CoreGraphics
 import Foundation
 
+struct WindowPolling {
+    static let activeInterval: TimeInterval = 0.25
+    static let idleInterval: TimeInterval = 4
+    private var activeUntil: TimeInterval = 0
+
+    mutating func interval(at time: TimeInterval, activity: Bool, subscribed: Bool) -> TimeInterval {
+        // Keep scanning through the one-second window confirmation period.
+        if activity { activeUntil = time + 1.5 }
+        if time < activeUntil { return Self.activeInterval }
+        return subscribed ? Self.idleInterval : 2
+    }
+}
+
 protocol WindowIdentifier: Hashable {
     var pid: pid_t { get }
 }
@@ -22,12 +35,14 @@ struct ShelfWindow: Equatable, Identifiable {
     let displayID: CGDirectDisplayID?
     let isMinimized: Bool
     let isFocused: Bool
+    var isConfirmed = true
 }
 
 struct WindowInventory<Identifier: WindowIdentifier> {
     private struct Entry {
         let id: UInt64
         var identity: Identifier
+        var confirmAfter: TimeInterval?
         var title: String?
         var lastFrame: CGRect?
         var lastDisplayID: CGDirectDisplayID?
@@ -40,7 +55,7 @@ struct WindowInventory<Identifier: WindowIdentifier> {
     private var entries: [Identifier: Entry] = [:]
     // Keep only the identity for brief gaps in AX lists. Missing windows must not
     // be actionable or occupy a slot while waiting for the next scan.
-    private var missing: [Identifier: (id: UInt64, until: TimeInterval)] = [:]
+    private var missing: [Identifier: (id: UInt64, until: TimeInterval, confirmed: Bool)] = [:]
     private var order: [Identifier] = []
 
     var pendingPreviewIDs: Set<UInt64> { Set(missing.values.map(\.id)) }
@@ -56,11 +71,15 @@ struct WindowInventory<Identifier: WindowIdentifier> {
             var entry: Entry
             if let existing = entries[window.identity] {
                 entry = existing
+                if let deadline = entry.confirmAfter, time >= deadline {
+                    entry.confirmAfter = nil
+                }
             } else if let previous = missing.removeValue(forKey: window.identity) {
-                entry = Entry(id: previous.id, identity: window.identity)
+                entry = Entry(id: previous.id, identity: window.identity,
+                              confirmAfter: previous.confirmed ? nil : time + 1)
             } else {
                 nextID += 1
-                entry = Entry(id: nextID, identity: window.identity)
+                entry = Entry(id: nextID, identity: window.identity, confirmAfter: time + 1)
                 order.append(window.identity)
             }
             entry.identity = window.identity
@@ -82,7 +101,7 @@ struct WindowInventory<Identifier: WindowIdentifier> {
         }
         for (identity, entry) in entries where next[identity] == nil && running.contains(identity.pid) {
             let expiry = (entry.unavailableSince ?? time) + 3
-            if expiry > time { missing[identity] = (entry.id, expiry) }
+            if expiry > time { missing[identity] = (entry.id, expiry, entry.confirmAfter == nil) }
         }
         entries = next
         order.removeAll { entries[$0] == nil && missing[$0] == nil }
@@ -100,6 +119,15 @@ struct WindowInventory<Identifier: WindowIdentifier> {
         let identity = order.remove(at: from)
         let targetIndex = from < to ? to - 1 : to
         order.insert(identity, at: after ? targetIndex + 1 : targetIndex)
+    }
+
+    func id(for identity: Identifier) -> UInt64? { entries[identity]?.id }
+
+    mutating func updateTitle(_ title: String?, for identity: Identifier, id: UInt64) -> Bool {
+        guard let title, !title.isEmpty, let entry = entries[identity],
+              entry.id == id, entry.title != title else { return false }
+        entries[identity]?.title = title
+        return true
     }
 
     func identity(for id: UInt64) -> Identifier? {
@@ -129,7 +157,8 @@ struct WindowInventory<Identifier: WindowIdentifier> {
                 frame: window.lastFrame,
                 displayID: display,
                 isMinimized: window.isMinimized,
-                isFocused: window.isFocused
+                isFocused: window.isFocused,
+                isConfirmed: window.confirmAfter == nil
             )
         }
     }

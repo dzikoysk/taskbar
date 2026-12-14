@@ -63,6 +63,7 @@ final class AppCatalog: ObservableObject {
     private var launches: AnyCancellable?
     private var badgeTimer: AnyCancellable?
     private var readingBadges = false
+    private weak var badgeWindows: WindowStore?
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -152,7 +153,8 @@ final class AppCatalog: ObservableObject {
         return NSWorkspace.shared.urlForApplication(withBundleIdentifier: id).map(ShelfApp.init)
     }
 
-    func startBadgeUpdates() {
+    func startBadgeUpdates(for store: WindowStore) {
+        badgeWindows = store
         refreshBadges()
         badgeTimer = Timer.publish(every: 2, on: .main, in: .common).autoconnect().sink { [weak self] _ in
             self?.refreshBadges()
@@ -161,6 +163,25 @@ final class AppCatalog: ObservableObject {
 
     func stopBadgeUpdates() { badgeTimer = nil }
 
+    private var windowAppIDs: Set<String> {
+        guard let store = badgeWindows else { return [] }
+        return Set(store.taskWindows.compactMap { store.applicationID(for: $0) })
+    }
+
+    #if TASKBAR_DESKTOP_CHECK
+    func setTestBadges(_ ids: Set<String>, for store: WindowStore) {
+        badgeWindows = store
+        applyBadges(ids)
+    }
+    #endif
+
+    private func applyBadges(_ read: Set<String>?) {
+        guard !isPresenting else { return }
+        let current = windowAppIDs.union(pinnedApps.map(\.id))
+        let next = (read ?? dockBadges).intersection(current)
+        if dockBadges != next { dockBadges = next }
+    }
+
     private func refreshBadges() {
         if isPresenting {
             if !dockBadges.isEmpty { dockBadges = [] }
@@ -168,7 +189,8 @@ final class AppCatalog: ObservableObject {
         }
         guard !readingBadges else { return }
         let pins = pinnedApps
-        guard !pins.isEmpty, AXIsProcessTrusted(),
+        let wanted = windowAppIDs.union(pins.map(\.id))
+        guard !wanted.isEmpty, AXIsProcessTrusted(),
               let dock = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock").first else {
             if !dockBadges.isEmpty { dockBadges = [] }
             return
@@ -177,12 +199,12 @@ final class AppCatalog: ObservableObject {
         let previous = dockBadges
         readingBadges = true
         Task { [weak self] in
-            let read = await Task.detached(priority: .utility) { DockBadges.read(from: pid, for: pins, previous: previous) }.value
+            let read = await Task.detached(priority: .utility) {
+                DockBadges.read(from: pid, for: wanted, pins: pins, previous: previous)
+            }.value
             guard let self else { return }
             self.readingBadges = false
-            guard !self.isPresenting else { return }
-            let next = (read ?? self.dockBadges).intersection(self.pinnedApps.map(\.id))
-            if self.dockBadges != next { self.dockBadges = next }
+            self.applyBadges(read)
         }
     }
 

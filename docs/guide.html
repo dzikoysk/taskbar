@@ -62,6 +62,7 @@
 cd taskbar
 bash Scripts/build-app.sh
 open dist/Taskbar.app</code></pre></div>
+        <p>For local development, run <code>make dev</code> to build and restart the copy in <code>dist</code>. Check for the <strong>DEV</strong> badge under Settings → Updates.</p>
         <p>The build uses ad hoc signing by default. For a permanent install, skip the last command and move <code>dist/Taskbar.app</code> to Applications before opening it. Grant permissions to the copy you plan to use.</p>
       </section>
       <section id="access">
@@ -101,8 +102,8 @@ open dist/Taskbar.app</code></pre></div>
         <h2>Launcher and pins</h2>
         <p>Double-tap either <kbd>⌘</kbd> key or click the grid on the left. Use the same key for both taps. Type an app name, use <kbd>↑</kbd> and <kbd>↓</kbd> to select a result and press <kbd>Return</kbd> to open it. Press <kbd>Esc</kbd> to dismiss the launcher.</p>
         <p>Under <strong>Settings → Behavior → Open Applications</strong>, choose <strong>⌃ Control</strong> to double-tap Control instead, or <strong>Off</strong> to disable the shortcut. Numbered windows still use <kbd>⌘</kbd>.</p>
-        <p>The pin adds a shortcut to the taskbar. The star adds it to <strong>Quick Access</strong>, available by right-clicking the main bar or any bar with the Applications button. Pinning to either location also puts the app at the top of the launcher. All other visible apps follow alphabetically.</p>
-        <p>A red dot reflects a badge on the app's macOS Dock tile. An unread message inside an app only appears here if the app publishes a Dock badge.</p>
+        <p>The pin adds a shortcut to the taskbar. The star adds it to <strong>Quick Access</strong>, available by right-clicking empty space on any taskbar. The menu also includes <strong>Applications…</strong> if the launcher button is visible on any connected display. Pinning to either location also puts the app at the top of the launcher. All other visible apps follow alphabetically.</p>
+        <p>A red dot appears on the tray icon and each window button when the app has a badge in the macOS Dock. Presentation Mode hides these dots. An unread message inside an app only appears here if the app publishes a Dock badge.</p>
       </section>
       <section id="mixer">
         <h2>Audio mixer</h2>
@@ -193,6 +194,9 @@ below 20% and opens Battery settings when clicked.</code></pre></div>
       </section>
       <section id="troubleshooting">
         <h2>Troubleshooting</h2>
+        <details><summary>New windows stopped appearing after a rebuild</summary>
+          <p>Right-click empty space on any bar and choose <strong>Restart Taskbar</strong>. You can also find it in the Taskbar menu in the macOS menu bar. Your settings are saved, but window order resets.</p>
+        </details>
         <details><summary>Access is enabled but no windows appear</summary>
           <p>Check the Access tab in the running copy. Rebuilding with ad hoc signing or changing signers can invalidate an old permission entry. Quit Taskbar, remove only its affected entry from Privacy &amp; Security, add the current app and reopen it.</p>
         </details>

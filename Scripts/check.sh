@@ -18,6 +18,7 @@ swiftc \
     Sources/Taskbar/PreviewCache.swift \
     Sources/Taskbar/ClaudeUsage.swift \
     Sources/Taskbar/CodexUsage.swift \
+    Sources/Taskbar/FileChanges.swift \
     Sources/Taskbar/UsageIndicators.swift \
     Tests/UsageChecks.swift \
     Tests/DisplayLayoutChecks.swift \
@@ -29,7 +30,7 @@ swiftc \
 
 swiftc -swift-version 6 -target arm64-apple-macosx26.0 \
     -module-cache-path "$root/.build/window-checks-cache" \
-    Sources/Taskbar/{ClaudeUsage,CodexUsage,UsageIndicators,ExtensionWorker,ExtensionStore,ExtensionGuide}.swift \
+    Sources/Taskbar/{ClaudeUsage,CodexUsage,FileChanges,UsageIndicators,ExtensionWorker,ExtensionStore,ExtensionGuide}.swift \
     Tests/ExtensionChecks.swift -o "$checks/extension-checks"
 "$checks/extension-checks"
 
@@ -47,4 +48,28 @@ if [[ "${1:-}" == --desktop ]]; then
         Tests/DesktopChecks.swift \
         -o "$checks/desktop-checks"
     "$checks/desktop-checks"
+
+    probe="$checks/RestartProbe.app/Contents"
+    mkdir -p "$probe/MacOS"
+    cp Resources/Info.plist "$probe/Info.plist"
+    plutil -replace CFBundleIdentifier -string io.taskbar.restartprobe "$probe/Info.plist"
+    plutil -replace CFBundleExecutable -string RestartProbe "$probe/Info.plist"
+    plutil -replace CFBundleName -string RestartProbe "$probe/Info.plist"
+    swiftc -swift-version 6 -target arm64-apple-macosx26.0 -parse-as-library \
+        Sources/Taskbar/AppRestart.swift Tests/RestartProbe.swift -o "$probe/MacOS/RestartProbe"
+    codesign -s - "$checks/RestartProbe.app"
+    touch "$checks/events"
+    "$probe/MacOS/RestartProbe"
+    for _ in {1..60}; do
+        if [[ $(grep -c '^stop ' "$checks/events") == 2 ]]; then break; fi
+        sleep 0.25
+    done
+    awk '
+        NR == 1 { original = $2 }
+        $1 == "launch" && NR > 1 { replacement = $2 }
+        $1 == "stop" && $2 == original { stopped = 1 }
+        $1 == "ready" && $2 == replacement { readyAfterStop = stopped }
+        END { exit !(NR == 6 && original != replacement && readyAfterStop && $1 == "stop" && $2 == replacement) }
+    ' "$checks/events" || { cat "$checks/events"; exit 1; }
+    echo "Restart: one replacement started after the original finished cleanup."
 fi

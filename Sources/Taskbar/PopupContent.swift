@@ -211,7 +211,7 @@ struct CalendarPopup: View {
                     month = day
                 }
                 Spacer()
-                if !catalog.isPresenting || catalog.visibility.includes("com.apple.iCal") {
+                if catalog.visibility.includes("com.apple.iCal") {
                     Button("Open Calendar") {
                         guard let calendar = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.iCal") else { return }
                         NSWorkspace.shared.openApplication(at: calendar, configuration: .init())

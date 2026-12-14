@@ -53,9 +53,16 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        Task {
+            await AppRestart.waitForPreviousCopy()
+            start()
+        }
+    }
+
+    private func start() {
         store.start()
         AudioMixer.shared.start()
-        catalog.startBadgeUpdates()
+        catalog.startBadgeUpdates(for: store)
         panels.update()
         panels.usage.start()
         panels.extensions.start()
@@ -90,6 +97,9 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         access.target = self
         menu.addItem(access)
         menu.addItem(.separator())
+        let restart = NSMenuItem(title: "Restart Taskbar", action: #selector(restartTaskbar), keyEquivalent: "")
+        restart.target = self
+        menu.addItem(restart)
         let quit = NSMenuItem(title: "Quit Taskbar", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         quit.target = NSApp
         menu.addItem(quit)
@@ -131,6 +141,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         store.openAccessibilitySettings()
     }
 
+    @objc private func restartTaskbar() { AppRestart.restart() }
     @objc private func openLauncher() { panels.toggleLauncher() }
     @objc private func checkForUpdates() { panels.updates.check() }
     @objc private func openSettings() { panels.showSettings() }

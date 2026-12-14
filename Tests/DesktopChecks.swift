@@ -95,6 +95,8 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
         let displayIDs = NSScreen.screens.compactMap(Self.displayID)
         try require(!displayIDs.isEmpty, "AppKit sees no displays.")
         try await checkButtonEdges()
+        let shortcut = ShelfApp(url: URL(fileURLWithPath: "/tmp/Quick Access Fixture.app"))
+        catalog.toggleQuickAccess(shortcut)
         controller.update()
         // Allow both hosting views to finish their first layout, including any
         // backing-scale change on a secondary display, before checking limits.
@@ -120,6 +122,7 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
                 try require(panel.minSize == panel.frame.size && panel.maxSize == panel.frame.size,
                             "Display \(display) panel \(panel.frame) has limits \(panel.minSize) to \(panel.maxSize).")
             }
+            try await checkBarMenu(bar, shortcut: shortcut, hasOtherDisplays: displayIDs.count > 1)
             let original = bar.frame
             var resized = original
             resized.size.width -= 254
@@ -347,15 +350,23 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
         let count = Int(host.bounds.width / 30) + 10
         let samples = (0..<count).map { ShelfApp(url: URL(fileURLWithPath: "/tmp/TrayQA-\($0).app")) }
         for sample in samples { catalog.togglePin(sample) }
-        try await Task.sleep(for: .milliseconds(150))
         try require(catalog.pinnedApps.count >= count, "Overflow fixture failed to fill the tray.")
-        try checkDesktopEdge(host)
         func scrolls(_ view: NSView) -> [NSScrollView] {
             if let scroll = view as? NSScrollView { return [scroll] }
             return view.subviews.flatMap { scrolls($0) }
         }
-        let overflow = scrolls(host).first { ($0.documentView?.bounds.width ?? 0) > host.bounds.width }
-        guard let overflow, let document = overflow.documentView else { throw Failure("No scrollable overflow tray.") }
+        var overflow: NSScrollView?
+        for _ in 0..<40 {
+            try await Task.sleep(for: .milliseconds(50))
+            host.layoutSubtreeIfNeeded()
+            overflow = scrolls(host).first { ($0.documentView?.bounds.width ?? 0) > host.bounds.width }
+            if overflow != nil { break }
+        }
+        guard let overflow, let document = overflow.documentView else {
+            let widths = scrolls(host).compactMap { $0.documentView?.bounds.width }
+            throw Failure("No scrollable overflow tray. Host width \(host.bounds.width), scroll widths \(widths).")
+        }
+        try checkDesktopEdge(host)
         try require(overflow.bounds.width > 30 && overflow.bounds.width < host.bounds.width / 2,
                     "Overflow tray consumed the window strip.")
         document.scrollToVisible(CGRect(x: document.bounds.maxX - 1, y: 0, width: 1, height: 1))
@@ -365,6 +376,44 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
         try await Task.sleep(for: .milliseconds(150))
         try checkDesktopEdge(host)
         print("Tray: verified overflow, last control and desktop edge with \(count) additional pins.")
+    }
+
+    private func checkBarMenu(_ bar: NSWindow, shortcut: ShelfApp, hasOtherDisplays: Bool) async throws {
+        let launcher = BarOptions().launcher
+        let saved = launcher.location
+        defer { launcher.location = saved }
+        let point = NSPoint(x: bar.frame.width / 2, y: bar.frame.height / 2)
+        func menuTitles() async throws -> [String] {
+            try await Task.sleep(for: .milliseconds(100))
+            guard let event = NSEvent.mouseEvent(with: .rightMouseDown, location: point, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: bar.windowNumber,
+                context: nil, eventNumber: 1, clickCount: 1, pressure: 1),
+                let menu = bar.contentView?.hitTest(point)?.menu(for: event)
+            else { throw Failure("No taskbar context menu.") }
+            menu.update()
+            return menu.items.map(\.title)
+        }
+        for placement in ControlPlacement.Location.allCases {
+            launcher.location = placement
+            let titles = try await menuTitles()
+            try require(titles.contains("Restart Taskbar"), "Missing Restart Taskbar for \(placement).")
+            try require(titles.contains(shortcut.name), "Missing Quick Access with launcher on \(placement).")
+            let expected = placement == .main || placement == .all || (placement == .other && hasOtherDisplays)
+            try require(titles.contains("Applications…") == expected, "Wrong Applications menu for \(placement).")
+        }
+        catalog.setMode(.excluded, for: shortcut)
+        let excluded = try await menuTitles()
+        try require(!excluded.contains(shortcut.name), "Excluded app leaked into Quick Access.")
+        catalog.setMode(.windows, for: shortcut)
+        catalog.isPresenting = true
+        let hidden = try await menuTitles()
+        try require(hidden.contains("Restart Taskbar"), "Missing restart in Presentation Mode.")
+        try require(!hidden.contains(shortcut.name), "Unselected app leaked into Presentation Mode.")
+        catalog.setPresented(true, for: shortcut)
+        let visible = try await menuTitles()
+        try require(visible.contains(shortcut.name), "Presentation app missing from Quick Access.")
+        catalog.isPresenting = false
+        catalog.setPresented(false, for: shortcut)
     }
 
     private func checkButtonEdges() async throws {
@@ -407,7 +456,9 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
             fixtures.setTestWindows([1, 2].map { id in
                 ShelfWindow(id: id, pid: getpid(), appName: "Fixture", title: "Test", frame: nil,
                             displayID: display, isMinimized: id == 2, isFocused: id == 1)
-            })
+            }, applicationIDs: [getpid(): "unpin.fixture"])
+            apps.setTestBadges(["unpin.fixture", pin.id, "unrelated"], for: fixtures)
+            try require(apps.dockBadges == [pin.id, "unpin.fixture"], "Wrong tray and unpinned window badges.")
             var hits: [UInt64] = []
             var popups: [ShelfPopup] = []
             var pins: [String] = []
@@ -451,6 +502,13 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
                 try await checkCount()
                 try require(hits == [1, 2], "Window clicks at y=\(y) on display \(display) reached \(hits).")
             }
+            apps.setTestBadges([], for: fixtures)
+            try require(apps.dockBadges.isEmpty, "A cleared badge stayed visible.")
+            apps.setTestBadges(["unpin.fixture", pin.id], for: fixtures)
+            apps.isPresenting = true
+            apps.setTestBadges(["unpin.fixture", pin.id], for: fixtures)
+            try require(apps.dockBadges.isEmpty, "A late Dock read leaked badges into Presentation Mode.")
+            apps.isPresenting = false
         }
         print("Launcher, pin, sound, clock, extension and windows: verified center and last pixel on \(NSScreen.screens.count) displays.")
     }
@@ -585,15 +643,19 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
             fixtures.togglePin(ShelfApp(url: URL(fileURLWithPath: "/tmp/\(name).app")))
         }
         var launches: [String] = []
-        controller.toggleLauncher()
-        guard let panel = NSApp.windows.first(where: { $0.isVisible && $0.level == .popUpMenu }) else {
-            throw Failure("No drawer for keyboard test.")
+        func openDrawer() async throws -> NSWindow {
+            controller.toggleLauncher()
+            guard let panel = NSApp.windows.first(where: { $0.isVisible && $0.level == .popUpMenu }) else {
+                throw Failure("No drawer for keyboard test.")
+            }
+            try await Task.sleep(for: .milliseconds(150))
+            try require(panel.firstResponder is NSTextView, "The launcher did not focus the search field.")
+            panel.contentView = NSHostingView(rootView: DrawerView(catalog: fixtures) { launches.append($0.name) })
+            try await Task.sleep(for: .milliseconds(150))
+            try require(panel.firstResponder is NSTextView, "Search did not take keyboard focus.")
+            return panel
         }
-        try await Task.sleep(for: .milliseconds(150))
-        try require(panel.firstResponder is NSTextView, "The launcher did not focus the search field.")
-        panel.contentView = NSHostingView(rootView: DrawerView(catalog: fixtures) { launches.append($0.name) })
-        try await Task.sleep(for: .milliseconds(150))
-        try require(panel.firstResponder is NSTextView, "Search did not take keyboard focus.")
+        var panel = try await openDrawer()
         func key(_ characters: String, _ code: Int) async throws {
             guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero,
                 modifierFlags: code == kVK_DownArrow || code == kVK_UpArrow ? [.numericPad, .function] : [],
@@ -608,10 +670,18 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
         try await key("\u{f701}", kVK_DownArrow)
         try await key("\u{f700}", kVK_UpArrow)
         try await key("\r", kVK_Return)
+        try require(launches == ["Ab2"], "Unexpected drawer launches: \(launches)")
+        // A successful launch closes the drawer. Start the next search with a fresh field.
+        controller.toggleLauncher()
+        panel = try await openDrawer()
         try await key("a", kVK_ANSI_A)
         try await key("\u{f701}", kVK_DownArrow)
         try await key("b", kVK_ANSI_B)
         try await key("\r", kVK_Return)
+        try require(launches == ["Ab2", "Ab1"], "Unexpected drawer launches: \(launches)")
+        // A successful launch closes the drawer. Start the next search with a fresh field.
+        controller.toggleLauncher()
+        panel = try await openDrawer()
         try await key("z", kVK_ANSI_Z)
         try await key("\r", kVK_Return)
         try require(launches == ["Ab2", "Ab1"], "Unexpected drawer launches: \(launches)")

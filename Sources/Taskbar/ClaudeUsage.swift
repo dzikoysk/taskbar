@@ -22,7 +22,7 @@ struct UsageReading: Codable, Equatable, Sendable {
 }
 
 enum ClaudeUsage {
-    private static var cache: URL {
+    static var cache: URL {
         URL.applicationSupportDirectory.appending(path: "Taskbar/ClaudeUsage.json")
     }
 
@@ -59,8 +59,9 @@ enum ClaudeUsage {
         }
     }
 
+    static var history: URL { URL.applicationSupportDirectory.appending(path: "Claude/plan-usage-history.json") }
+
     static func read() -> Snapshot? {
-        let history = URL.applicationSupportDirectory.appending(path: "Claude/plan-usage-history.json")
         return snapshot(cache: load(cache, maxBytes: 4096), history: load(history, maxBytes: 4_194_304))
     }
 

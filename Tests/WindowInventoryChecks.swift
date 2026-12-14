@@ -7,6 +7,17 @@ enum WindowInventoryChecks {
     }
 
     static func run() {
+        var polling = WindowPolling()
+        precondition(polling.interval(at: 0, activity: false, subscribed: true) == 4)
+        precondition(polling.interval(at: 10, activity: true, subscribed: true) == 0.25)
+        precondition(polling.interval(at: 11.25, activity: false, subscribed: true) == 0.25)
+        precondition(polling.interval(at: 11.4, activity: true, subscribed: true) == 0.25)
+        precondition(polling.interval(at: 12, activity: false, subscribed: true) == 0.25)
+        precondition(polling.interval(at: 13, activity: false, subscribed: true) == 4)
+        precondition(polling.interval(at: 20, activity: true, subscribed: true) == 0.25)
+
+        precondition(polling.interval(at: 22, activity: false, subscribed: false) == 2)
+
         let first = Identity(pid: 50, window: 1)
         let second = Identity(pid: 50, window: 2)
         let otherApp = Identity(pid: 51, window: 1)
@@ -26,12 +37,43 @@ enum WindowInventoryChecks {
 
         inventory.reconcile([observe(first, frame: right), observe(second, frame: left), observe(otherApp, frame: right)],
                             unreachable: [], at: 1)
+        var timing = WindowInventory<Identity>()
+        func sample(_ time: Double, _ snapshots: [WindowSnapshot<Identity>], unreachable: Set<pid_t> = []) -> [ShelfWindow] {
+            timing.reconcile(snapshots, unreachable: unreachable, at: time, running: [50])
+            return timing.windows(names: names, displays: displays)
+        }
+        let main = observe(first, frame: right)
+        let popup = observe(second, frame: left, title: nil)
+        let early = sample(0, [main, popup])
+        precondition(early.count == 2 && !early.contains(where: \.isConfirmed))
+        precondition(sample(0.999, [main, popup]).filter(\.isConfirmed).isEmpty)
+        let ready = sample(1, [observe(first, frame: right, minimized: true)])
+        precondition(ready.count == 1 && ready[0].isConfirmed && ready[0].isMinimized && ready[0].id == early[0].id)
+        precondition(sample(1.25, [main, popup]).filter(\.isConfirmed).map(\.id) == [early[0].id])
+        precondition(sample(2.25, [], unreachable: [50]).filter(\.isConfirmed).count == 1)
+        precondition(sample(2.5, [main, popup]).filter(\.isConfirmed).count == 2)
+        precondition(sample(2.75, []).isEmpty)
+        precondition(sample(3, [main]).first?.isConfirmed == true)
+        timing.clear()
+        precondition(sample(4, [main]).first?.isConfirmed == false)
+        print("Window timing: verified one-second confirmation, short popups, early minimize and scan gaps.")
+
         let initial = inventory.windows(names: names, displays: displays)
         precondition(initial.map(\.appName) == ["Editor", "Editor", "Terminal"])
         precondition(initial.map(\.title) == ["Untitled", "Untitled", "Untitled"])
         precondition(Set(initial.map(\.id)).count == 3)
         precondition(initial.map(\.displayID) == [1, 2, 1])
         precondition(initial.map { inventory.identity(for: $0.id) } == [first, second, otherApp])
+        let originalID = initial[0].id
+        precondition(inventory.id(for: first) == originalID)
+        precondition(inventory.updateTitle("New channel", for: first, id: originalID))
+        precondition(!inventory.updateTitle("New channel", for: first, id: originalID))
+        precondition(!inventory.updateTitle(nil, for: first, id: originalID))
+        precondition(!inventory.updateTitle("", for: first, id: originalID))
+        precondition(!inventory.updateTitle("Stale", for: second, id: originalID))
+        let renamed = inventory.windows(names: names, displays: displays)
+        precondition(renamed.map(\.title) == ["New channel", "Untitled", "Untitled"])
+        precondition(renamed.map(\.id) == initial.map(\.id))
         checkPreviewMatch(initial[0], left: left, right: right)
 
         inventory.reconcile([
@@ -91,6 +133,7 @@ enum WindowInventoryChecks {
         inventory.reconcile([], unreachable: [], at: 10, running: [50])
         inventory.reconcile([observe(first, frame: right)], unreachable: [], at: 13, running: [50])
         precondition(inventory.windows(names: names, displays: displays)[0].id != original.id)
+        precondition(!inventory.updateTitle("Stale", for: first, id: original.id))
         inventory.reconcile([], unreachable: [], at: 14, running: [])
         precondition(inventory.pendingPreviewIDs.isEmpty)
         print("Window inventory: verified routing, transient gaps, expiry and app exit.")

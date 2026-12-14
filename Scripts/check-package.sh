@@ -36,6 +36,7 @@ grep -q 'symbolic link' "$work/log"
 unlink "$app"
 
 bash Scripts/build-app.sh
+[[ "$(plutil -extract TaskbarDevelopment raw -o - "$app/Contents/Info.plist")" == true ]]
 cmp LICENSE "$app/Contents/Resources/Taskbar-LICENSE.txt"
 if LC_ALL=C grep -aFq -e "$work/" -e "$(pwd -P)/" -e "/Users/" "$app/Contents/MacOS/Taskbar"; then
     echo "Found the build directory in the executable." >&2
@@ -76,6 +77,7 @@ if [[ "${1:-}" == --updates ]]; then
     cp "$root"/.build/Sparkle-*.tar.xz .build/ 2>/dev/null || true
     bash Scripts/build-app.sh --updates
     codesign --verify --deep --strict "$app"
+    if plutil -extract TaskbarDevelopment raw -o - "$app/Contents/Info.plist" &>/dev/null; then exit 1; fi
     [[ -s "$app/Contents/Resources/Sparkle-LICENSE.txt" ]]
     [[ -x "$app/Contents/MacOS/TaskbarUpdater" ]]
     [[ "$(plutil -extract SURequireSignedFeed raw -o - "$app/Contents/Info.plist")" == true ]]

@@ -124,6 +124,16 @@ struct ExtensionChecks {
         try await wait { manager.plugins[projectID]?.item?.text == "Count 0" }
         manager.run(projectID, action: "click")
         try await wait { manager.plugins[projectID]?.item?.text == "Count 1" }
+        // A second render must wake up without another file change.
+        let periodic = """
+        taskbar.extension({name:"Clock", permissions:["storage"], refresh:"1s", render(){
+          const n = Number(taskbar.storage.get("ticks") || "0")
+          taskbar.storage.set("ticks", String(n + 1))
+          return {text: "Tick " + n}
+        }})
+        """
+        try periodic.write(to: index, atomically: true, encoding: .utf8)
+        try await wait { manager.plugins[projectID]?.item?.text == "Tick 1" }
         try example.replacingOccurrences(of: #""Count""#, with: #""Tasks""#).write(to: index, atomically: true, encoding: .utf8)
         try await wait { manager.plugins[projectID]?.item?.text == "Tasks 1" }
         for protected in ["builtin.codex", "builtin.claude", "unknown"] {

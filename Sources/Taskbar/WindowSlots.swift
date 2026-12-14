@@ -24,7 +24,7 @@ struct WindowSlots: Equatable {
     private let positions: [ShelfWindow.ID: Int]
 
     init(windows: [ShelfWindow], displays: [ShelfDisplay]) {
-        let groups = Dictionary(grouping: windows, by: \.displayID)
+        let groups = Dictionary(grouping: windows.filter(\.isConfirmed), by: \.displayID)
         let screens = displays.sorted { a, b in
             if a.isPrimary != b.isPrimary { return a.isPrimary }
             if a.bounds.minX != b.bounds.minX { return a.bounds.minX < b.bounds.minX }

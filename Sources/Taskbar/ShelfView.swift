@@ -117,20 +117,21 @@ struct ShelfView: View {
         .frame(height: Self.controlHeight)
         .contentShape(.rect)
         .contextMenu {
-            if isPrimary || options.launcher.shows(onMain: false) {
-                ForEach(catalog.quickAccessApps) { app in
-                    Button {
-                        dismissPopup()
-                        launchShortcut(app)
-                    } label: {
-                        Label { Text(app.name) } icon: { Image(nsImage: app.menuIcon) }
-                    }
+            ForEach(catalog.quickAccessApps) { app in
+                Button {
+                    dismissPopup()
+                    launchShortcut(app)
+                } label: {
+                    Label { Text(app.name) } icon: { Image(nsImage: app.menuIcon) }
                 }
-                if !catalog.quickAccessApps.isEmpty { Divider() }
+            }
+            if !catalog.quickAccessApps.isEmpty { Divider() }
+            if options.launcher.shows(onMain: true) || (store.hasOtherDisplays && options.launcher.shows(onMain: false)) {
                 Button("Applications…") { show(.drawer) }
             }
             presentationToggle
             Button("Taskbar Settings…", action: openSettings)
+            Button("Restart Taskbar", action: AppRestart.restart)
         }
     }
 
@@ -140,7 +141,7 @@ struct ShelfView: View {
 
     @ViewBuilder private var windowArea: some View {
         if store.isTrusted {
-            let windows = store.windows.filter { $0.displayID == displayID }
+            let windows = store.taskWindows.filter { $0.displayID == displayID }
             if windows.isEmpty && isPrimary {
                 Text(catalog.needsPresentationApps ? "Presentation Mode · Choose apps in Settings → Applications" : "No open windows")
                     .font(.system(size: 12))
@@ -190,6 +191,8 @@ struct ShelfView: View {
     }
 
     private func windowButton(_ window: ShelfWindow, width: CGFloat, index: Int, count: Int) -> some View {
+        let badged = store.applicationID(for: window).map(catalog.dockBadges.contains) ?? false
+        let state = window.isMinimized ? "Minimized" : window.isFocused ? "Active" : "Open"
         let isDragging = drag?.id == window.id
         let slot = !shortcuts.unavailable && options.slotMode != .off ? store.slots.number(for: window.id) : nil
         let badge = options.slotMode.showsNumbers(commandHeld: shortcuts.numbersRevealed) ? slot : nil
@@ -204,16 +207,20 @@ struct ShelfView: View {
                     Image(nsImage: store.icon(for: window.pid))
                         .resizable()
                         .frame(width: 18, height: 18)
+                        .opacity(window.isMinimized ? 0.62 : 1)
+                        .overlay(alignment: .topTrailing) {
+                            if badged { notificationDot }
+                        }
                         .offset(x: compact ? -4 : 0, y: compact ? -2 : 0)
                     if showsTitle {
                         Text(window.title)
+                            .opacity(window.isMinimized ? 0.62 : 1)
                             .font(.system(size: 12, weight: window.isFocused ? .semibold : .regular))
                             .lineLimit(1)
                             .truncationMode(.tail)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
-                .opacity(window.isMinimized ? 0.62 : 1)
                 if let badge, !compact {
                     numberBadge(badge, for: window.id, compact: false)
                 }
@@ -229,7 +236,7 @@ struct ShelfView: View {
         .buttonStyle(ShelfButtonStyle(selected: window.isFocused))
         .accessibilityLabel("\(window.appName), \(window.title)")
         .accessibilityHint(slot.map { "Command + \($0)" } ?? "")
-        .accessibilityValue(window.isMinimized ? "Minimized" : window.isFocused ? "Active" : "Open")
+        .accessibilityValue(badged ? "\(state), Dock badge" : state)
         .onHover { hoverWindow(window, $0) }
         .onDisappear { hoverWindow(window, false) }
         .highPriorityGesture(reorderGesture(for: window, width: width))
@@ -358,6 +365,15 @@ struct ShelfView: View {
         }
     }
 
+    private var notificationDot: some View {
+        Circle().fill(.red)
+            .frame(width: 7, height: 7)
+            .padding(1).background(palette.background, in: Circle())
+            .offset(x: 2, y: -2)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+
     private func pinButtons(_ pins: [ShelfApp]) -> some View {
         HStack(spacing: 3) {
             ForEach(pins) { app in
@@ -370,12 +386,7 @@ struct ShelfView: View {
                         .resizable()
                         .frame(width: 19, height: 19)
                         .overlay(alignment: .topTrailing) {
-                            if badged {
-                                Circle().fill(.red)
-                                    .frame(width: 7, height: 7)
-                                    .padding(1).background(palette.background, in: Circle())
-                                    .offset(x: 2, y: -2)
-                            }
+                            if badged { notificationDot }
                         }
                         .frame(width: 30, height: Self.buttonHeight)
                 }

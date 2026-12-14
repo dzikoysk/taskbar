@@ -16,6 +16,8 @@ final class UsageIndicators: ObservableObject {
     private var preferences: AnyCancellable?
     private var codexRefresh: Task<Void, Never>?
     private var claudeRefresh: Task<Void, Never>?
+    private let claudeFiles = FileChanges()
+    private var claudeDirty = false
     private var lastCodexRead: Date?
 
     func start() {
@@ -25,14 +27,13 @@ final class UsageIndicators: ObservableObject {
             .prepend(UsageOptions())
             .removeDuplicates()
             .sink { [weak self] options in self?.update(options) }
-        timer = Timer.publish(every: 10, on: .main, in: .common).autoconnect().sink { [weak self] _ in
-            self?.update(UsageOptions())
-        }
     }
 
     func stop() {
         timer = nil
         preferences = nil
+        claudeFiles.stop()
+        claudeDirty = false
         codexRefresh?.cancel()
         claudeRefresh?.cancel()
         codexRefresh = nil
@@ -40,18 +41,25 @@ final class UsageIndicators: ObservableObject {
         lastCodexRead = nil
     }
 
-    private func update(_ options: UsageOptions) {
+    private func update(_ options: UsageOptions, tick: Bool = false) {
+        if !tick {
+            timer = nil
+            if options.codex || options.claude {
+                timer = Timer.publish(every: 10, on: .main, in: .common).autoconnect().sink { [weak self] _ in
+                    self?.update(UsageOptions(), tick: true)
+                }
+            }
+        }
         if !options.claude {
+            claudeFiles.stop()
+            claudeDirty = false
             claudeRefresh?.cancel()
             claudeRefresh = nil
             if claude != nil { claude = nil }
-        } else if claudeRefresh == nil {
-            claudeRefresh = Task { [weak self] in
-                let result = await Task.detached(priority: .utility) { UsageOptions().claude ? ClaudeUsage.read() : nil }.value
-                guard !Task.isCancelled, let self else { return }
-                self.claudeRefresh = nil
-                if UsageOptions().claude, self.claude != result { self.claude = result }
-            }
+        } else if !tick {
+            refreshClaude()
+        } else if let snapshot = claude, snapshot.current.count != snapshot.readings.count {
+            refreshClaude()
         }
 
         guard options.codex else {
@@ -72,6 +80,24 @@ final class UsageIndicators: ObservableObject {
             self.codexRefresh = nil
             if UsageOptions().codex {
                 self.codex = result?.isCurrent == true ? result : nil
+            }
+        }
+    }
+
+    private func refreshClaude() {
+        guard UsageOptions().claude else { return }
+        guard claudeRefresh == nil else { claudeDirty = true; return }
+        claudeFiles.watch([ClaudeUsage.cache, ClaudeUsage.history]) { [weak self] in
+            self?.refreshClaude()
+        }
+        claudeRefresh = Task { [weak self] in
+            let result = await Task.detached(priority: .utility) { UsageOptions().claude ? ClaudeUsage.read() : nil }.value
+            guard !Task.isCancelled, let self else { return }
+            self.claudeRefresh = nil
+            if UsageOptions().claude, self.claude != result { self.claude = result }
+            if self.claudeDirty {
+                self.claudeDirty = false
+                self.refreshClaude()
             }
         }
     }

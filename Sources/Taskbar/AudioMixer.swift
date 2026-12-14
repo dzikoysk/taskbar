@@ -45,6 +45,30 @@ struct MixerApplication: Identifiable {
     }
 }
 
+private struct AudioChange: Hashable {
+    let object: AudioObjectID
+    let selector: AudioObjectPropertySelector
+    var scope = SoundOutput.global
+    var address: AudioObjectPropertyAddress { SoundOutput.address(selector, scope: scope) }
+}
+
+private final class AudioListener {
+    let change: AudioChange
+    let callback: AudioObjectPropertyListenerBlock
+
+    init?(_ change: AudioChange, callback: @escaping AudioObjectPropertyListenerBlock) {
+        self.change = change
+        self.callback = callback
+        var address = change.address
+        guard AudioObjectAddPropertyListenerBlock(change.object, &address, .main, callback) == noErr else { return nil }
+    }
+
+    deinit {
+        var address = change.address
+        AudioObjectRemovePropertyListenerBlock(change.object, &address, .main, callback)
+    }
+}
+
 @MainActor
 final class AudioMixer: ObservableObject {
     static let shared = AudioMixer()
@@ -60,6 +84,9 @@ final class AudioMixer: ObservableObject {
     private var taps = [String: MixerTap]()
     private var failed = [String: MixerRoute]()
     private var timer: Timer?
+    private var listeners: [AudioChange: AudioListener] = [:]
+    private var pendingRefresh: Task<Void, Never>?
+    private var running = false
     private var open = false
     private var firstScan = true
     private var lastSwitch = [AudioSide: Date]()
@@ -74,7 +101,7 @@ final class AudioMixer: ObservableObject {
     func refreshOutput() { output = SoundOutput.current() }
 
     func start() {
-        updateTimer()
+        running = true
         refresh()
     }
 
@@ -85,24 +112,76 @@ final class AudioMixer: ObservableObject {
     }
 
     func stop() {
-        timer?.invalidate()
-        timer = nil
+        running = false
+        stopMonitoring()
         taps.removeAll()
         reservations.stop()
     }
 
-    private func updateTimer() {
+    private func stopMonitoring() {
+        listeners.removeAll()
+        pendingRefresh?.cancel()
+        pendingRefresh = nil
+        timer?.invalidate()
+        timer = nil
+    }
+
+    private func enqueueRefresh() {
+        guard running, timer != nil, pendingRefresh == nil else { return }
+        pendingRefresh = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(80))
+            guard !Task.isCancelled, let self else { return }
+            self.pendingRefresh = nil
+            self.refresh()
+        }
+    }
+
+    private func updateMonitoring() {
+        guard running else { return }
         let needed = open || rules != MixerRules() || !levels.isEmpty || !reservations.held.isEmpty
-        if !needed { timer?.invalidate(); timer = nil; return }
-        guard timer == nil else { return }
-        let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.refresh() }
+        guard needed else { stopMonitoring(); return }
+        var changes = Set([kAudioHardwarePropertyDevices, kAudioHardwarePropertyDefaultInputDevice,
+                           kAudioHardwarePropertyDefaultOutputDevice].map {
+            AudioChange(object: SoundOutput.system, selector: $0)
+        })
+        for device in devices where device.exclusive && rules.disabled.contains(device.id) {
+            changes.insert(AudioChange(object: device.object, selector: kAudioDevicePropertyHogMode))
+            changes.insert(AudioChange(object: device.object, selector: kAudioDevicePropertyDeviceIsRunning))
+        }
+        if open || !levels.isEmpty {
+            changes.insert(AudioChange(object: SoundOutput.system, selector: kAudioHardwarePropertyProcessObjectList))
+            for process in SoundOutput.ids(SoundOutput.system, kAudioHardwarePropertyProcessObjectList) {
+                changes.insert(AudioChange(object: process, selector: kAudioProcessPropertyIsRunningOutput))
+                changes.insert(AudioChange(object: process, selector: kAudioProcessPropertyDevices, scope: AudioSide.output.scope))
+            }
+        }
+        listeners = listeners.filter { changes.contains($0.key) }
+        let existing = listeners.count
+        for change in changes where listeners[change] == nil {
+            listeners[change] = AudioListener(change) { [weak self] _, _ in
+                Task { @MainActor in self?.enqueueRefresh() }
+            }
+        }
+        // Playback can start between reading the process list and attaching listeners.
+        defer { if listeners.count > existing { enqueueRefresh() } }
+        // Keep checking live tap health, failed registrations and device switch cooldowns.
+        let settling = lastSwitch.values.contains { Date().timeIntervalSince($0) < 2 }
+        let frequent = open || !taps.isEmpty || listeners.count < changes.count || settling
+        let interval: TimeInterval = frequent ? 1 : 10
+        guard timer?.timeInterval != interval else { return }
+        timer?.invalidate()
+        let timer = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.running, self.timer != nil else { return }
+                self.refresh()
+            }
         }
         RunLoop.main.add(timer, forMode: .common)
         self.timer = timer
     }
 
     private func refresh() {
+        defer { updateMonitoring() }
         if open || rules != MixerRules() || !reservations.held.isEmpty {
             let previous = devices
             devices = MixerDevice.connected()
@@ -186,14 +265,14 @@ final class AudioMixer: ObservableObject {
 
     private func saveDevices() {
         defaults.set(try? JSONEncoder().encode(rules), forKey: "mixerDevices")
-        updateTimer()
+        updateMonitoring()
     }
 
     func setLevel(_ level: MixLevel, for app: MixerApplication) {
         levels[app.id] = level == MixLevel() ? nil : level
         defaults.set(try? JSONEncoder().encode(levels), forKey: "mixerLevels")
         apply(app)
-        updateTimer()
+        if !open { updateMonitoring() }
     }
 
     func retry(_ app: MixerApplication) {
@@ -207,7 +286,7 @@ final class AudioMixer: ObservableObject {
         failed.removeAll()
         errors.removeAll()
         defaults.removeObject(forKey: "mixerLevels")
-        updateTimer()
+        updateMonitoring()
     }
 
     private func apply(_ app: MixerApplication) {

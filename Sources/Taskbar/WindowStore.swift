@@ -5,7 +5,8 @@ import OSLog
 import Synchronization
 
 private let windowLog = Logger(subsystem: "io.taskbar.app", category: "Windows")
-private let windowCreated = Notification.Name("io.taskbar.windowCreated")
+private let windowTitleChanged = Notification.Name("io.taskbar.windowTitleChanged")
+private let windowActivity = Notification.Name("io.taskbar.windowActivity")
 
 private struct WindowIdentity: WindowIdentifier, Sendable {
     let pid: pid_t
@@ -107,7 +108,9 @@ struct DesktopRestore<Window: Hashable & Sendable>: Sendable {
 
 @MainActor
 final class WindowStore: ObservableObject {
+    // Capture previews immediately, even when a window minimizes before its button appears.
     @Published private(set) var windows: [ShelfWindow] = []
+    var taskWindows: [ShelfWindow] { windows.filter(\.isConfirmed) }
     @Published private(set) var slots = WindowSlots(windows: [], displays: [])
     @Published private(set) var primaryDisplayID = CGMainDisplayID()
     @Published private(set) var isTrusted = AXIsProcessTrusted()
@@ -116,7 +119,8 @@ final class WindowStore: ObservableObject {
     @Published private(set) var changingDesktop = false
 
     #if TASKBAR_DESKTOP_CHECK
-    func setTestWindows(_ fixtures: [ShelfWindow]) {
+    func setTestWindows(_ fixtures: [ShelfWindow], applicationIDs: [pid_t: String] = [:]) {
+        appIDs = applicationIDs
         isTrusted = true
         windows = fixtures
     }
@@ -126,7 +130,11 @@ final class WindowStore: ObservableObject {
     private let actions = DispatchQueue(label: "io.taskbar.window-actions", qos: .userInitiated)
     private var workspaceSubscriptions: Set<AnyCancellable> = []
     private var refreshTimer: Timer?
-    private var creationObserver: (pid: pid_t, observer: AXObserver)?
+    private var polling = WindowPolling()
+    private var activityObservers: [pid_t: AXObserver] = [:]
+    private var subscribedApps: Set<pid_t> = []
+    private let registrations = DispatchQueue(label: "io.taskbar.windowSubscriptions", qos: .utility)
+    private var titleReads: Set<WindowIdentity> = []
     private var scanning = false
     private var desktopGeneration: UInt64 = 0
     private var readingPreview = false
@@ -147,9 +155,28 @@ final class WindowStore: ObservableObject {
 
     func start() {
         _ = AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), 0.35)
-        NotificationCenter.default.publisher(for: windowCreated)
+        NotificationCenter.default.publisher(for: windowTitleChanged)
+            .compactMap { $0.object as? WindowIdentity }
             .receive(on: RunLoop.main)
-            .sink { [weak self] _ in self?.refresh() }
+            .sink { [weak self] in self?.refreshTitle($0) }
+            .store(in: &workspaceSubscriptions)
+        // Some apps silently change titles. Fast scans already cover the focused window.
+        Timer.publish(every: WindowPolling.activeInterval, tolerance: 0.025, on: .main, in: .common).autoconnect()
+            .sink { [weak self] _ in
+                guard let self, !self.scanning, let interval = self.refreshTimer?.timeInterval, interval > WindowPolling.activeInterval,
+                      let focused = self.windows.first(where: { $0.isFocused }),
+                      let identity = self.inventory.identity(for: focused.id) else { return }
+                self.refreshTitle(identity)
+            }
+            .store(in: &workspaceSubscriptions)
+        NotificationCenter.default.publisher(for: windowActivity)
+            .filter { [weak self] notification in
+                // Destruction also fires for controls. Only tracked windows need a scan.
+                guard let identity = notification.object as? WindowIdentity else { return true }
+                return self?.inventory.id(for: identity) != nil
+            }
+            .throttle(for: .milliseconds(100), scheduler: RunLoop.main, latest: true)
+            .sink { [weak self] _ in self?.handleActivity() }
             .store(in: &workspaceSubscriptions)
         let workspace = NSWorkspace.shared.notificationCenter
         for name in [
@@ -162,21 +189,37 @@ final class WindowStore: ObservableObject {
         ] {
             workspace.publisher(for: name)
                 .receive(on: RunLoop.main)
-                .sink { [weak self] _ in self?.refresh() }
+                .sink { [weak self] _ in self?.handleActivity() }
                 .store(in: &workspaceSubscriptions)
         }
-        let timer = Timer(timeInterval: 0.8, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.refresh() }
+        handleActivity()
+    }
+
+    private func handleActivity() {
+        updatePolling(activity: true)
+        refresh()
+    }
+
+    private func updatePolling(activity: Bool) {
+        let interval = polling.interval(at: ProcessInfo.processInfo.systemUptime, activity: activity,
+                                        subscribed: isTrusted && subscribedApps.count == activityObservers.count)
+        guard refreshTimer?.timeInterval != interval else { return }
+        refreshTimer?.invalidate()
+        let timer = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.refreshTimer != nil else { return }
+                self.updatePolling(activity: false)
+                if !self.scanning { self.refresh() }
+            }
         }
-        timer.tolerance = 0.15
+        timer.tolerance = interval * 0.1
         RunLoop.main.add(timer, forMode: .common)
         refreshTimer = timer
-        refresh()
     }
 
     func stop() {
         cancelPendingToggle()
-        observeCreation(in: nil)
+        observeWindowActivity(in: [])
         refreshTimer?.invalidate()
         refreshTimer = nil
         workspaceSubscriptions.removeAll()
@@ -214,6 +257,8 @@ final class WindowStore: ObservableObject {
         }
         refresh()
     }
+
+    func applicationID(for window: ShelfWindow) -> String? { appIDs[window.pid] }
 
     func icon(for pid: pid_t) -> NSImage {
         if let icon = icons[pid] { return icon }
@@ -459,7 +504,7 @@ final class WindowStore: ObservableObject {
     }
 
     func moveWindow(_ id: UInt64, by offset: Int, on display: CGDirectDisplayID) {
-        let windowIDs = windows.filter { $0.displayID == display }.map(\.id)
+        let windowIDs = taskWindows.filter { $0.displayID == display }.map(\.id)
         guard let from = windowIDs.firstIndex(of: id) else { return }
         let to = min(max(from + offset, 0), windowIDs.count - 1)
         guard to != from else { return }
@@ -561,29 +606,72 @@ final class WindowStore: ObservableObject {
         }, uniquingKeysWith: { first, _ in first })
     }
 
-    // A window can open and minimize between two scans. The normal polling
-    // path still handles apps that don't send AXWindowCreated.
-    private func observeCreation(in pid: pid_t?) {
-        guard creationObserver?.pid != pid else { return }
-        if let old = creationObserver {
-            CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(old.observer), .commonModes)
-            creationObserver = nil
+    private func refreshTitle(_ identity: WindowIdentity) {
+        // App-wide observers also receive events for controls inside the window.
+        guard isTrusted, !changingDesktop, let id = inventory.id(for: identity), hasWindow(id),
+              titleReads.insert(identity).inserted else { return }
+        scanner.async { [weak self] in
+            let title: String? = Self.attribute(identity.element, kAXTitleAttribute)
+            Task { @MainActor in
+                guard let self else { return }
+                self.titleReads.remove(identity)
+                guard self.refreshTimer != nil, self.isTrusted, !self.changingDesktop,
+                      self.hasWindow(id), self.inventory.updateTitle(title, for: identity, id: id) else { return }
+                self.publishWindows()
+            }
         }
-        guard let pid else { return }
+    }
+
+    // Apps can support only some notifications. Polling covers the rest.
+    private func observeWindowActivity(in pids: Set<pid_t>) {
+        for pid in Set(activityObservers.keys).subtracting(pids) { removeObserver(pid) }
+        for pid in pids where activityObservers[pid] == nil { addObserver(pid) }
+    }
+
+    private func removeObserver(_ pid: pid_t) {
+        subscribedApps.remove(pid)
+        if let observer = activityObservers.removeValue(forKey: pid) {
+            CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .commonModes)
+        }
+    }
+
+    private func addObserver(_ pid: pid_t) {
         var result: AXObserver?
-        guard AXObserverCreate(pid, { _, _, _, _ in
-            NotificationCenter.default.post(name: windowCreated, object: nil)
+        guard AXObserverCreate(pid, { _, element, event, _ in
+            if event as String == kAXTitleChangedNotification || event as String == kAXUIElementDestroyedNotification {
+                var owner: pid_t = 0
+                guard AXUIElementGetPid(element, &owner) == .success else { return }
+                let name = event as String == kAXTitleChangedNotification ? windowTitleChanged : windowActivity
+                NotificationCenter.default.post(name: name, object: WindowIdentity(pid: owner, element: element))
+            } else {
+                NotificationCenter.default.post(name: windowActivity, object: nil)
+            }
         }, &result) == .success, let observer = result else { return }
-        creationObserver = (pid, observer)
+        activityObservers[pid] = observer
         CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .commonModes)
         nonisolated(unsafe) let registration = observer
-        scanner.async { [weak self] in
-            let status = AXObserverAddNotification(registration, AXUIElementCreateApplication(pid),
-                                                   kAXWindowCreatedNotification as CFString, nil)
-            if status == .cannotComplete {
+        // A slow app must not block scans or focused title reads during registration.
+        registrations.async { [weak self] in
+            let app = AXUIElementCreateApplication(pid)
+            var complete = true
+            for event in [kAXWindowCreatedNotification, kAXFocusedWindowChangedNotification,
+                          kAXWindowMiniaturizedNotification, kAXWindowDeminiaturizedNotification,
+                          kAXWindowMovedNotification, kAXWindowResizedNotification,
+                          kAXUIElementDestroyedNotification, kAXTitleChangedNotification] {
+                let status = AXObserverAddNotification(registration, app, event as CFString, nil)
+                if status == .cannotComplete {
+                    Task { @MainActor in
+                        guard self?.activityObservers[pid] === registration else { return }
+                        self?.removeObserver(pid)
+                    }
+                    return
+                }
+                if status != .success { complete = false }
+            }
+            if complete {
                 Task { @MainActor in
-                    guard self?.creationObserver?.observer === registration else { return }
-                    self?.observeCreation(in: nil)
+                    guard self?.activityObservers[pid] === registration else { return }
+                    self?.subscribedApps.insert(pid)
                 }
             }
         }
@@ -593,7 +681,7 @@ final class WindowStore: ObservableObject {
         let trusted = AXIsProcessTrusted()
         if isTrusted != trusted { isTrusted = trusted }
         guard trusted else {
-            observeCreation(in: nil)
+            observeWindowActivity(in: [])
             inventory.clear()
             lastWindowFit = nil
             if !windows.isEmpty { publishWindows() }
@@ -608,7 +696,6 @@ final class WindowStore: ObservableObject {
         }
 
         let frontPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
-        observeCreation(in: refreshTimer != nil && BarOptions.previewsEnabled ? frontPID : nil)
         let apps = Self.runningApps()
         let candidates = apps.map {
             AppSnapshot(pid: $0.processIdentifier, isFrontmost: $0.processIdentifier == frontPID)
@@ -644,9 +731,10 @@ final class WindowStore: ObservableObject {
             let canRestore = desktopWindows.hasTargets(in: visibility)
             if isDesktopShown != canRestore { isDesktopShown = canRestore }
         }
-        let visibleApps = names.keys.filter { isVisibleApp($0) }
+        let visibleApps = Set(names.keys.filter { isVisibleApp($0) })
+        if refreshTimer != nil { observeWindowActivity(in: visibleApps) }
         inventory.reconcile(result.windows, unreachable: result.unreachable, at: ProcessInfo.processInfo.systemUptime,
-                            running: Set(visibleApps))
+                            running: visibleApps)
         appNames = names
         icons = icons.filter { names[$0.key] != nil }
         publishWindows()
@@ -700,7 +788,14 @@ final class WindowStore: ObservableObject {
         let next = inventory.windows(names: appNames, displays: displays).filter { isVisibleApp($0.pid) }
         let nextSlots = WindowSlots(windows: next, displays: displays)
         if slots != nextSlots { slots = nextSlots }
-        if windows != next { windows = next }
+        guard windows != next else { return }
+        // A changing song title or terminal clock should not keep the fast timer running.
+        if refreshTimer != nil && !windows.elementsEqual(next, by: {
+            $0.id == $1.id && $0.frame == $1.frame && $0.isMinimized == $1.isMinimized && $0.isFocused == $1.isFocused
+        }) {
+            updatePolling(activity: true)
+        }
+        windows = next
     }
 
     nonisolated private static func scan(_ apps: [AppSnapshot]) -> ScanResult {

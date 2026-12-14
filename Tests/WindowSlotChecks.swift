@@ -17,6 +17,9 @@ enum WindowSlotChecks {
         for (index, id) in ([11, 22, 33, 44] as [UInt64]).enumerated() {
             precondition(slots.target(index + 1) == id && slots.number(for: id) == index + 1)
         }
+        var pending = window(66, 1)
+        pending.isConfirmed = false
+        precondition(WindowSlots(windows: [pending] + windows, displays: displays) == slots)
         let moved = WindowSlots(windows: windows.reversed(), displays: displays)
         precondition(moved.number(for: 11) == 2 && moved.number(for: 22) == 1)
         let switched = WindowSlots(windows: windows, displays: [

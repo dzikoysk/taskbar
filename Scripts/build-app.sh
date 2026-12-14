@@ -14,6 +14,11 @@ identity="${TASKBAR_SIGN_IDENTITY:-}"
 identity_file="$HOME/Library/Application Support/Taskbar/signing-identity.sha1"
 timestamp=--timestamp=none
 updates=false
+dev=false
+if [[ $# == 1 && "$1" == --dev ]]; then
+    dev=true
+    shift
+fi
 if [[ $# == 1 && "$1" == --updates ]]; then
     updates=true
     shift
@@ -27,7 +32,7 @@ if [[ $# == 1 && "$1" == --distribution ]]; then
     output="$root/dist/distribution"
     timestamp=--timestamp
 elif [[ $# != 0 ]]; then
-    printf '%s\n' 'Usage: bash Scripts/build-app.sh [--updates | --distribution]' >&2
+    printf '%s\n' 'Usage: bash Scripts/build-app.sh [--dev | --updates | --distribution]' >&2
     exit 2
 elif [[ -z "$identity" && -f "$identity_file" ]]; then
     identity="$(cat "$identity_file")"
@@ -83,6 +88,9 @@ install -m 755 "$binary_dir/Taskbar" "$app/Contents/MacOS/Taskbar"
 # Remove local source and object paths before signing the packaged executable.
 strip -S "$app/Contents/MacOS/Taskbar"
 install -m 644 "$root/Resources/Info.plist" "$app/Contents/Info.plist"
+if [[ "$timestamp" == --timestamp=none ]] && ! $updates; then
+    plutil -insert TaskbarDevelopment -bool true "$app/Contents/Info.plist"
+fi
 install -m 644 LICENSE "$app/Contents/Resources/Taskbar-LICENSE.txt"
 mkdir "$app/Contents/Resources/Extensions"
 install -m 644 Resources/Extensions/* "$app/Contents/Resources/Extensions/"
@@ -128,7 +136,19 @@ if [[ -e "$target" ]]; then
             fi
         fi
     fi
+fi
+previous_state="$(swift Scripts/PrepareReplacement.swift "$target" "$dev")"
+if [[ -e "$target" ]]; then
     mv -- "$target" "$previous"
 fi
 mv -- "$app" "$target"
+if $dev && ! open -gn "$target"; then
+    mv -- "$target" "$app"
+    if [[ -d "$previous" ]]; then
+        mv -- "$previous" "$target"
+        if [[ "$previous_state" == stopped ]]; then open -gn "$target"; fi
+    fi
+    printf '%s\n' "Could not launch the development build." >&2
+    exit 1
+fi
 printf '%s\n' "$target"

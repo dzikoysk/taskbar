@@ -40,14 +40,20 @@ final class WindowPreviews {
             if let id = self.windowID, !self.store.hasWindow(id) { self.dismiss() }
             self.warmMissingPreviews()
         }
-        retryTimer = Timer.publish(every: 3, on: .main, in: .common).autoconnect().sink { [weak self] _ in
-            self?.warmMissingPreviews()
-        }
     }
 
     private func warmMissingPreviews() {
-        guard checkCaptureAccess() else { return }
-        cache.update(store.windows, retaining: store.pendingPreviewIDs)
+        let allowed = checkCaptureAccess()
+        if allowed { cache.update(store.windows, retaining: store.pendingPreviewIDs) }
+        guard BarOptions.previewsEnabled, !store.windows.isEmpty else {
+            retryTimer = nil
+            return
+        }
+        guard retryTimer == nil else { return }
+        retryTimer = Timer.publish(every: 3, tolerance: 0.3, on: .main, in: .common).autoconnect().sink { [weak self] _ in
+            guard let self, self.checkCaptureAccess(), self.cache.needsRetry(self.store.windows) else { return }
+            self.cache.update(self.store.windows, retaining: self.store.pendingPreviewIDs)
+        }
     }
 
     static func openCaptureSettings() {
