@@ -65,7 +65,8 @@ struct TaskbarSettings: View {
     var colors = ShelfAppearance()
     @AppStorage(BarLayout.positionKey) private var position = BarLayout.Position.bottom
     @AppStorage(BarLayout.heightKey) private var height = BarLayout.heights.lowerBound
-    @AppStorage(ShelfMetrics.marginKey) private var margin = ShelfMetrics.margins.lowerBound
+    @AppStorage(ShelfMetrics.roundedKey) private var roundedButtons = true
+    @AppStorage(ShelfMetrics.marginKey) private var margin = ShelfMetrics.defaultMargin
     @AppStorage(TaskStripLayout.widthKey) private var buttonLimit = Int(TaskStripLayout.maximumWidth)
     @State private var section = 0
     @State private var search = ""
@@ -188,14 +189,16 @@ struct TaskbarSettings: View {
                 Button("Reset") {
                     height = BarLayout.heights.lowerBound
                     position = .bottom
-                    margin = ShelfMetrics.margins.lowerBound
+                    roundedButtons = true
+                    margin = ShelfMetrics.defaultMargin
                     buttonLimit = Int(TaskStripLayout.maximumWidth)
                     colors.launcherIcon = .grid
                 }
                 .controlSize(.small)
                 .disabled(height == BarLayout.heights.lowerBound && position == .bottom &&
-                          margin == ShelfMetrics.margins.lowerBound && buttonLimit == Int(TaskStripLayout.maximumWidth) && colors.launcherIcon == .grid)
-                .help("Restore the default position, size, button margin and app menu icon")
+                          roundedButtons && margin == ShelfMetrics.defaultMargin &&
+                          buttonLimit == Int(TaskStripLayout.maximumWidth) && colors.launcherIcon == .grid)
+                .help("Restore the default position, size, button style and app menu icon")
             }
             VStack(spacing: 8) {
                 HStack(spacing: 14) {
@@ -225,10 +228,6 @@ struct TaskbarSettings: View {
                         .accessibilityLabel("Taskbar height")
                         .accessibilityValue("\(height) points")
                     Text("\(height) pt").frame(width: 52, alignment: .trailing)
-                    Divider().frame(height: 18)
-                    Stepper("Button margin  \(margin) pt", value: $margin, in: ShelfMetrics.margins)
-                        .fixedSize()
-                        .help("Space above and below each button. The screen edge stays clickable.")
                 }
                 HStack(spacing: 14) {
                     Text("Max button width").frame(width: 116, alignment: .leading)
@@ -238,6 +237,19 @@ struct TaskbarSettings: View {
                         .accessibilityValue("\(scaledWidth) points")
                         .help("Scales with the bar height. Buttons shrink to fit more windows.")
                     Text("\(scaledWidth) pt").frame(width: 52, alignment: .trailing)
+                }
+                HStack(spacing: 14) {
+                    Text("Button margin").frame(width: 116, alignment: .leading)
+                    Stepper("\(margin) px", value: $margin, in: ShelfMetrics.margins)
+                        .fixedSize()
+                        .accessibilityLabel("Button margin")
+                        .accessibilityValue("\(margin) pixels")
+                        .help("Sets the space above and below buttons, excluding the border.")
+                    Spacer()
+                    Toggle("Rounded corners", isOn: $roundedButtons)
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+                        .help("Turn off with a 0 px margin for full-height rectangular buttons.")
                 }
             }
             .monospacedDigit()

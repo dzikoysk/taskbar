@@ -103,8 +103,9 @@ enum DisplayLayout {
 // fixed measurements to the pixel grid of the display hosting this bar.
 struct ShelfMetrics {
     static let marginKey = "taskbarButtonMargin"
-    // The inner edge must clear the resize strip. Keep room for 19 pt icons on the shortest bar.
-    static let margins = Int(BarLayout.border)...6
+    static let roundedKey = "taskbarRoundedButtons"
+    static let margins = 0...6
+    static let defaultMargin = 2
     let height: CGFloat
     let displayScale: CGFloat
 
@@ -112,16 +113,29 @@ struct ShelfMetrics {
         (base * height / BarLayout.baseControlHeight * displayScale).rounded() / displayScale
     }
 
-    var margin = margins.lowerBound
+    var margin = defaultMargin
     var position = BarLayout.Position.bottom
+    var rounded = true
+    var cornerRadius: CGFloat { rounded ? 8 * height / BarLayout.baseControlHeight : 0 }
 
-    var buttonHeight: CGFloat {
-        let inset = Self.margins.contains(margin) ? margin : Self.margins.lowerBound
-        return max(0, height + BarLayout.border - 2 * CGFloat(inset))
+    // Keep icons and overlays inside the interactive panel even when the
+    // highlight extends into the adjacent, click-through resize strip.
+    var buttonHeight: CGFloat { min(height - BarLayout.border, height + BarLayout.border - 2 * outerInset) }
+
+    private var outerInset: CGFloat {
+        CGFloat(Self.margins.contains(margin) ? margin : Self.defaultMargin) / displayScale
     }
 
-    // Center the artwork in the entire bar, leaving the hit target in the controls panel.
-    var centerOffset: CGFloat { (position == .top ? 1 : -1) * BarLayout.border / 2 }
+    // Measure both gaps inside the bar, excluding the two-pixel window border.
+    private var borderThickness: CGFloat { 2 / displayScale }
+    private var innerInset: CGFloat { outerInset + borderThickness }
+    var highlightTop: CGFloat { position == .bottom ? innerInset : outerInset }
+    var highlightBottom: CGFloat { position == .bottom ? outerInset : innerInset }
+    var highlightHeight: CGFloat { height + BarLayout.border - highlightTop - highlightBottom }
+    var extendsIntoBorder: Bool { innerInset < BarLayout.border }
+
+    // Center labels and highlights together without moving the hit target.
+    var centerOffset: CGFloat { (position == .top ? 1 : -1) * (BarLayout.border - borderThickness) / 2 }
     var spacing: CGFloat { points(TaskStripLayout.spacing) }
 }
 

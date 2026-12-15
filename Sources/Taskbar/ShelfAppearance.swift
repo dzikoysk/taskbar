@@ -147,9 +147,23 @@ private struct ShelfBackground: View {
 }
 
 struct BarBackdrop: View {
+    @ObservedObject var edge: ShelfEdge
     var appearance = ShelfAppearance()
 
     var body: some View {
+        background.overlay {
+            Canvas { context, _ in
+                for piece in edge.pieces {
+                    var layer = context
+                    layer.clip(to: Path(piece.clip))
+                    let shape = RoundedRectangle(cornerRadius: piece.radius)
+                    layer.fill(shape.path(in: piece.frame), with: .color(piece.color))
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private var background: some View {
         if appearance.effectiveMaterial == .transparent {
             appearance.palette.background.opacity(appearance.opacity)
         } else {

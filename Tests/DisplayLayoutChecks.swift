@@ -47,13 +47,21 @@ enum DisplayLayoutChecks {
         for pixels: CGFloat in [1, 2] {
             for height in stride(from: 28, through: 56, by: 2) {
                 let metrics = ShelfMetrics(height: CGFloat(height), displayScale: pixels)
+                precondition(metrics.margin == 2 && metrics.highlightBottom * pixels == 2)
                 for position in [BarLayout.Position.top, .bottom] {
                     for margin in ShelfMetrics.margins {
                         let m = ShelfMetrics(height: CGFloat(height), displayScale: pixels, margin: margin, position: position)
-                        let top = position == .bottom ? BarLayout.border : 0
-                        let center = top + m.height / 2 + m.centerOffset
-                        precondition(center - m.buttonHeight / 2 == CGFloat(margin))
-                        precondition(m.height + BarLayout.border - center - m.buttonHeight / 2 == CGFloat(margin))
+                        var square = m
+                        square.rounded = false
+                        precondition(m.cornerRadius > 0 && square.cornerRadius == 0)
+                        precondition(square.highlightHeight == m.highlightHeight)
+                        let inner = margin + 2
+                        let panelY = position == .bottom ? BarLayout.border : 0
+                        let center = panelY + m.height / 2 + m.centerOffset
+                        precondition(center - m.highlightHeight / 2 == m.highlightTop)
+                        precondition(m.highlightTop * pixels == CGFloat(position == .bottom ? inner : margin))
+                        precondition(m.highlightBottom * pixels == CGFloat(position == .top ? inner : margin))
+                        precondition(m.highlightHeight * pixels == (m.height + BarLayout.border) * pixels - CGFloat(margin + inner))
                         precondition(m.buttonHeight >= m.points(19))
                     }
                 }

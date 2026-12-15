@@ -216,7 +216,7 @@ final class ScreenPanels: NSObject, NSWindowDelegate {
             } else {
                 let panel = ShelfPanel(contentRect: frame, layout: layout)
                 let view = ShelfView(
-                    store: store,
+                    edge: panel.edge, store: store,
                     catalog: catalog,
                     extensions: extensions,
                     shortcuts: shortcuts,
@@ -370,6 +370,7 @@ final class ScreenPanels: NSObject, NSWindowDelegate {
 
 @MainActor
 private final class ShelfPanel: NSPanel, NSWindowDelegate {
+    let edge = ShelfEdge()
     let controls: NSPanel
     private var materialObserver: AnyCancellable?
 
@@ -402,7 +403,7 @@ private final class ShelfPanel: NSPanel, NSWindowDelegate {
                 }
             }
         ignoresMouseEvents = true
-        let backdrop = NSHostingView(rootView: BarBackdrop())
+        let backdrop = NSHostingView(rootView: BarBackdrop(edge: edge))
         backdrop.sizingOptions = []
         install(backdrop, in: self)
         setAccessibilityElement(false)

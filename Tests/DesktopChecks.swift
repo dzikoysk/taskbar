@@ -139,6 +139,10 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
             try require(NSImage(systemSymbolName: icon.rawValue, accessibilityDescription: nil) != nil, "Missing icon \(icon)")
         }
         try await checkButtonEdges(layout: BarLayout())
+        try await checkButtonEdges(layout: BarLayout(), margin: 0, rounded: false)
+        try await checkButtonEdges(layout: BarLayout(position: .top), margin: 0, rounded: false)
+        try await checkButtonEdges(layout: BarLayout(), margin: 1)
+        try await checkButtonEdges(layout: BarLayout(), margin: 4)
         try await checkButtonEdges(layout: BarLayout(height: 38), margin: 6)
         try await checkButtonEdges(layout: BarLayout(position: .top), margin: 6)
         try await checkButtonEdges(layout: BarLayout(position: .top, height: 46), margin: 5)
@@ -505,7 +509,7 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
         print("Verified top and bottom placement, resizing, popup attachment and Show Desktop.")
     }
 
-    private func checkButtonEdges(layout: BarLayout, margin: Int = ShelfMetrics.margins.lowerBound) async throws {
+    private func checkButtonEdges(layout: BarLayout, margin: Int = ShelfMetrics.defaultMargin, rounded: Bool = true) async throws {
         let suite = "io.taskbar.edge-check.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
         let folder = FileManager.default.temporaryDirectory.appending(path: suite)
@@ -516,6 +520,7 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
         }
         defaults.set(layout.position.rawValue, forKey: BarLayout.positionKey)
         defaults.set(margin, forKey: ShelfMetrics.marginKey)
+        defaults.set(rounded, forKey: ShelfMetrics.roundedKey)
         if layout.position == .top {
             defaults.set(BarMaterial.transparent.rawValue, forKey: BarMaterial.key)
             defaults.set(0.0, forKey: BarMaterial.opacityKey)
@@ -575,6 +580,20 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
             panel.contentView = host
             panel.orderFrontRegardless()
             try await Task.sleep(for: .milliseconds(150))
+            // The highlight can extend beyond the interactive panel. Verify the
+            // passive layer receives the focused button at the physical pixel inset.
+            let inset = CGFloat(margin) / screen.backingScaleFactor
+            let inner = CGFloat(margin + 2) / screen.backingScaleFactor
+            if inner < BarLayout.border {
+                let edgeY = layout.position == .bottom ? 0 : frame.height
+                try require(shelf.edge.pieces.contains { piece in
+                    (rounded ? piece.radius > 0 : piece.radius == 0) &&
+                    piece.frame.contains(CGPoint(x: 335 * scale, y: layout.height / 2)) &&
+                    piece.frame.minY == (layout.position == .bottom ? inner : inset) &&
+                    piece.frame.maxY == layout.height - (layout.position == .bottom ? inset : inner) &&
+                    piece.clip.minY == edgeY && piece.clip.height == BarLayout.border
+                }, "Missing or uneven selected button on the resize strip.")
+            }
             let pixel = 0.5 / screen.backingScaleFactor
             for y in [frame.height / 2, layout.position == .top ? frame.height - pixel : pixel] {
                 hits.removeAll()

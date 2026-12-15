@@ -34,6 +34,7 @@ struct ShelfView: View {
         let offset: CGFloat
     }
 
+    var edge = ShelfEdge()
     @GestureState private var drag: TaskDrag?
     @State private var hoveringDesktop = false
 
@@ -43,7 +44,8 @@ struct ShelfView: View {
     @ObservedObject var shortcuts: TaskbarShortcuts
     var options = BarOptions()
     @AppStorage(TaskStripLayout.widthKey) private var buttonLimit = Int(TaskStripLayout.maximumWidth)
-    @AppStorage(ShelfMetrics.marginKey) private var margin = ShelfMetrics.margins.lowerBound
+    @AppStorage(ShelfMetrics.roundedKey) private var roundedButtons = true
+    @AppStorage(ShelfMetrics.marginKey) private var margin = ShelfMetrics.defaultMargin
     @AppStorage(BarLayout.positionKey) private var position = BarLayout.Position.bottom
     @AppStorage(LauncherIcon.key) private var launcherIcon = LauncherIcon.grid
     @Environment(\.shelfPalette) private var palette
@@ -67,7 +69,7 @@ struct ShelfView: View {
     var body: some View {
         GeometryReader { bounds in
             let metrics = ShelfMetrics(height: bounds.size.height, displayScale: displayScale,
-                                       margin: margin, position: position)
+                                       margin: margin, position: position, rounded: roundedButtons)
             // Keep the native Show Desktop control anchored to the last physical pixel.
             let reserved = showsDesktopButton ? metrics.points(12) + metrics.points(8) : 0
             row(width: max(0, bounds.size.width - reserved), metrics: metrics)
@@ -81,10 +83,10 @@ struct ShelfView: View {
                 }
                 .frame(width: metrics.points(12), height: bounds.size.height)
                 .background {
-                    RoundedRectangle(cornerRadius: metrics.points(8))
-                        .fill(palette.foreground.opacity(store.changingDesktop ? 0.22 : hoveringDesktop ? 0.09 : 0))
-                        .frame(height: metrics.buttonHeight)
-                        .offset(y: metrics.centerOffset)
+                    if store.changingDesktop || hoveringDesktop {
+                        ButtonHighlight(color: palette.foreground.opacity(store.changingDesktop ? 0.22 : 0.09), metrics: metrics)
+                            .offset(y: metrics.centerOffset)
+                    }
                     Rectangle().fill(palette.foreground.opacity(0.2))
                         .frame(width: 1, height: min(metrics.buttonHeight, metrics.points(22)))
                         .offset(y: metrics.centerOffset)
@@ -92,6 +94,10 @@ struct ShelfView: View {
                 .onHover { hoveringDesktop = $0 }
                 .frame(maxWidth: .infinity, alignment: .trailing)
             }
+        }
+        .coordinateSpace(name: "shelf")
+        .onPreferenceChange(EdgePreference.self) { [edge] pieces in
+            Task { @MainActor in edge.pieces = pieces }
         }
         .contentShape(.rect)
         .contextMenu {
@@ -490,9 +496,11 @@ struct ShelfButtonStyle: ButtonStyle {
         var body: some View {
             configuration.label
                 .background {
-                    RoundedRectangle(cornerRadius: 8 * (metrics?.height ?? BarLayout.baseControlHeight) / BarLayout.baseControlHeight)
-                        .fill(selected ? palette.highlight.opacity(configuration.isPressed ? 0.30 : 0.20)
-                                       : palette.foreground.opacity(configuration.isPressed ? 0.17 : hovered ? 0.09 : 0))
+                    if selected || hovered || configuration.isPressed {
+                        let color = selected ? palette.highlight.opacity(configuration.isPressed ? 0.30 : 0.20)
+                                             : palette.foreground.opacity(configuration.isPressed ? 0.17 : 0.09)
+                        ButtonHighlight(color: color, metrics: metrics)
+                    }
                 }
                 // Expand the click target without stretching the visible highlight.
                 .offset(y: metrics?.centerOffset ?? 0)
@@ -500,5 +508,55 @@ struct ShelfButtonStyle: ButtonStyle {
                 .contentShape(.rect)
                 .onHover { hovered = $0 }
         }
+    }
+}
+
+// The controls panel stops four points short of adjacent app windows so
+// macOS can handle resizing. Paint the missing edge on the passive backdrop.
+@MainActor
+final class ShelfEdge: ObservableObject {
+    struct Piece: Equatable {
+        let frame: CGRect
+        let clip: CGRect
+        let radius: CGFloat
+        let color: Color
+    }
+
+    @Published var pieces: [Piece] = []
+}
+
+private struct EdgePreference: PreferenceKey {
+    static let defaultValue: [ShelfEdge.Piece] = []
+    static func reduce(value: inout [ShelfEdge.Piece], nextValue: () -> [ShelfEdge.Piece]) {
+        value += nextValue()
+    }
+}
+
+private struct ButtonHighlight: View {
+    let color: Color
+    let metrics: ShelfMetrics?
+
+    var body: some View {
+        let radius = metrics?.cornerRadius ?? 8
+        RoundedRectangle(cornerRadius: radius)
+            .fill(color)
+            .frame(height: metrics?.highlightHeight)
+            .background {
+                if let metrics, metrics.extendsIntoBorder {
+                    GeometryReader { proxy in
+                        let x = proxy.frame(in: .named("shelf")).minX
+                        let width = proxy.size.width
+                        let scroll = proxy.bounds(of: .scrollView(axis: .horizontal))
+                        let frame = CGRect(x: x, y: metrics.highlightTop,
+                                           width: width, height: metrics.highlightHeight)
+                        let clip = CGRect(x: x + (scroll?.minX ?? 0),
+                                          y: metrics.position == .bottom ? 0 : metrics.height,
+                                          width: scroll?.width ?? width, height: BarLayout.border)
+                        Color.clear.preference(key: EdgePreference.self, value: [
+                            ShelfEdge.Piece(frame: frame, clip: clip, radius: radius, color: color)
+                        ])
+                    }
+                }
+            }
     }
 }
