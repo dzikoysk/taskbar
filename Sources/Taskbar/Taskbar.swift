@@ -1,5 +1,6 @@
 import AppKit
 import Combine
+import OSLog
 import ServiceManagement
 import SwiftUI
 
@@ -164,6 +165,7 @@ final class ScreenPanels: NSObject, NSWindowDelegate {
         self?.store.raise(window)
     })
     private var panels: [CGDirectDisplayID: ShelfPanel] = [:]
+    private var layoutSubscription: AnyCancellable?
     private var modeSubscription: AnyCancellable?
     private var settingsWindow: NSWindow?
     private var openPopup: (id: UUID, kind: ShelfPopup, display: CGDirectDisplayID, panel: NSPanel)?
@@ -173,6 +175,14 @@ final class ScreenPanels: NSObject, NSWindowDelegate {
         self.catalog = catalog
         previews = WindowPreviews(store: store)
         super.init()
+        let defaults = UserDefaults.standard
+        layoutSubscription = NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification, object: defaults)
+            .receive(on: RunLoop.main)
+            .map { _ in BarLayout(defaults: defaults) }
+            .prepend(BarLayout(defaults: defaults))
+            .removeDuplicates()
+            .dropFirst()
+            .sink { [weak self] _ in self?.update() }
         modeSubscription = catalog.$visibility.removeDuplicates().sink { [weak self] visibility in
             guard let self else { return }
             // Published emits before the catalog changes. Apply the incoming rules immediately.
@@ -188,6 +198,7 @@ final class ScreenPanels: NSObject, NSWindowDelegate {
     func update() {
         closePopup()
         previews.dismiss()
+        let layout = BarLayout(defaults: .standard)
         let primary = CGMainDisplayID()
         let connected = NSScreen.screens.compactMap { screen -> (CGDirectDisplayID, NSScreen)? in
             guard let number = screen.deviceDescription[Self.screenNumber] as? NSNumber else { return nil }
@@ -199,11 +210,11 @@ final class ScreenPanels: NSObject, NSWindowDelegate {
         }
 
         for (id, screen) in connected {
-            let frame = screen.visibleFrame.divided(atDistance: ShelfView.height, from: .minYEdge).slice
+            let frame = layout.frame(in: screen.visibleFrame)
             if let existing = panels[id] {
-                existing.layout(in: frame)
+                existing.layout(in: frame, using: layout)
             } else {
-                let panel = ShelfPanel(contentRect: frame)
+                let panel = ShelfPanel(contentRect: frame, layout: layout)
                 let view = ShelfView(
                     store: store,
                     catalog: catalog,
@@ -244,7 +255,7 @@ final class ScreenPanels: NSObject, NSWindowDelegate {
                 // Only display changes should resize the controls, never their contents.
                 host.sizingOptions = []
                 panel.install(host, in: panel.controls)
-                panel.layout(in: frame)
+                panel.layout(in: frame, using: layout)
                 panels[id] = panel
                 panel.orderFrontRegardless()
                 panel.addChildWindow(panel.controls, ordered: .above)
@@ -260,10 +271,11 @@ final class ScreenPanels: NSObject, NSWindowDelegate {
                 height: usable.height
             )
             return ShelfDisplay(id: id, bounds: bounds, usableBounds: usableBounds, isPrimary: id == primary)
-        }, shelfHeight: ShelfView.height)
+        }, layout: layout)
     }
 
     func close() {
+        layoutSubscription = nil
         shortcuts.stop()
         closePopup()
         settingsWindow?.close()
@@ -302,7 +314,7 @@ final class ScreenPanels: NSObject, NSWindowDelegate {
         let size = CGSize(width: min(kind.size.width, usable.width), height: min(kind.size.height, usable.height))
         let control = kind == .drawer ? "launcher" : (kind == .calendar ? "clock" : "sound")
         let x = extensions.leading.contains(control) ? shelf.frame.minX : shelf.frame.maxX - size.width
-        let y = min(shelf.frame.maxY, usable.maxY - size.height)
+        let y = BarLayout.popupY(for: shelf.frame, in: usable, height: size.height)
         let frame = CGRect(x: max(usable.minX, x), y: max(usable.minY, y), width: size.width, height: size.height)
         let panel = ShelfPopupPanel(contentRect: frame, dismiss: dismiss)
         let view = content.padding(14)
@@ -319,9 +331,15 @@ final class ScreenPanels: NSObject, NSWindowDelegate {
     }
 
     func showSettings() {
+        // Report a blocked open even if the main queue never recovers.
+        let watchdog = DispatchWorkItem {
+            Logger(subsystem: "io.taskbar.app", category: "Settings")
+                .warning("Settings took more than two seconds to return to the main queue")
+        }
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 2, execute: watchdog)
+        defer { DispatchQueue.main.async { watchdog.cancel() } }
         closePopup()
         previews.dismiss()
-        catalog.reload()
         if settingsWindow == nil {
             let settings = TaskbarSettings(catalog: catalog, store: store, shortcuts: shortcuts, updates: updates,
                                            extensions: extensions)
@@ -353,11 +371,14 @@ final class ScreenPanels: NSObject, NSWindowDelegate {
 @MainActor
 private final class ShelfPanel: NSPanel, NSWindowDelegate {
     let controls: NSPanel
-    private var glassObserver: AnyCancellable?
+    private var materialObserver: AnyCancellable?
 
-    init(contentRect frame: CGRect) {
+    private var barLayout: BarLayout
+
+    init(contentRect frame: CGRect, layout: BarLayout) {
+        barLayout = layout
         let style: NSWindow.StyleMask = [.borderless, .nonactivatingPanel]
-        controls = NSPanel(contentRect: Self.controlFrame(in: frame), styleMask: style, backing: .buffered, defer: false)
+        controls = NSPanel(contentRect: barLayout.controls(in: frame), styleMask: style, backing: .buffered, defer: false)
         super.init(contentRect: frame, styleMask: style, backing: .buffered, defer: false)
         for panel in [self, controls] {
             panel.isFloatingPanel = true
@@ -367,23 +388,23 @@ private final class ShelfPanel: NSPanel, NSWindowDelegate {
             panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenNone]
         }
         let defaults = UserDefaults.standard
-        glassObserver = NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification, object: defaults)
+        materialObserver = NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification, object: defaults)
             .receive(on: RunLoop.main)
-            .map { _ in defaults.bool(forKey: ShelfAppearance.glassKey) }
-            .prepend(defaults.bool(forKey: ShelfAppearance.glassKey))
+            .map { _ in BarMaterial.read(from: defaults) }
+            .prepend(BarMaterial.read(from: defaults))
             .removeDuplicates()
-            .sink { [weak self] glass in
+            .sink { [weak self] material in
                 guard let self else { return }
+                self.hasShadow = material != .transparent
                 for panel in [self, self.controls] {
-                    panel.isOpaque = !glass
-                    panel.backgroundColor = glass ? .clear : NSColor(ShelfPalette.slate.background)
+                    panel.isOpaque = material == .solid
+                    panel.backgroundColor = material == .solid ? NSColor(ShelfPalette.slate.background) : .clear
                 }
             }
         ignoresMouseEvents = true
         let backdrop = NSHostingView(rootView: BarBackdrop())
         backdrop.sizingOptions = []
         install(backdrop, in: self)
-        hasShadow = true
         setAccessibilityElement(false)
         controls.hasShadow = false
         controls.delegate = self
@@ -401,22 +422,18 @@ private final class ShelfPanel: NSPanel, NSWindowDelegate {
     }
 
     func windowDidResize(_ notification: Notification) {
-        let expected = Self.controlFrame(in: frame)
+        let expected = barLayout.controls(in: frame)
         guard controls.frame != expected else { return }
         controls.setFrame(expected, display: true)
     }
 
-    func layout(in frame: CGRect) {
-        for (panel, bounds) in [(self, frame), (controls, Self.controlFrame(in: frame))] {
+    func layout(in frame: CGRect, using layout: BarLayout) {
+        barLayout = layout
+        for (panel, bounds) in [(self, frame), (controls, barLayout.controls(in: frame))] {
             panel.minSize = bounds.size
             panel.maxSize = bounds.size
             panel.setFrame(bounds, display: true)
         }
-    }
-
-    private static func controlFrame(in frame: CGRect) -> CGRect {
-        // macOS extends a window's resize target four points below its visible edge.
-        frame.divided(atDistance: ShelfView.resizeBorder, from: .maxYEdge).remainder
     }
 }
 

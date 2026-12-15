@@ -15,22 +15,19 @@ enum ShelfPopup {
     }
 }
 
-private struct ShelfHitHeight: EnvironmentKey {
-    static let defaultValue: CGFloat? = nil
+private struct ShelfButtonMetrics: EnvironmentKey {
+    static let defaultValue: ShelfMetrics? = nil
 }
 
 private extension EnvironmentValues {
-    var shelfHitHeight: CGFloat? {
-        get { self[ShelfHitHeight.self] }
-        set { self[ShelfHitHeight.self] = newValue }
+    var shelfButtonMetrics: ShelfMetrics? {
+        get { self[ShelfButtonMetrics.self] }
+        set { self[ShelfButtonMetrics.self] = newValue }
     }
 }
 
 struct ShelfView: View {
-    static let height: CGFloat = 32
-    static let resizeBorder: CGFloat = 4
-    private static let controlHeight = height - resizeBorder
-    private static let buttonHeight: CGFloat = 26
+    @Environment(\.displayScale) private var displayScale
 
     private struct TaskDrag {
         let id: UInt64
@@ -45,6 +42,10 @@ struct ShelfView: View {
     @ObservedObject var extensions: ExtensionStore
     @ObservedObject var shortcuts: TaskbarShortcuts
     var options = BarOptions()
+    @AppStorage(TaskStripLayout.widthKey) private var buttonLimit = Int(TaskStripLayout.maximumWidth)
+    @AppStorage(ShelfMetrics.marginKey) private var margin = ShelfMetrics.margins.lowerBound
+    @AppStorage(BarLayout.positionKey) private var position = BarLayout.Position.bottom
+    @AppStorage(LauncherIcon.key) private var launcherIcon = LauncherIcon.grid
     @Environment(\.shelfPalette) private var palette
     let displayID: CGDirectDisplayID
     let openSettings: () -> Void
@@ -64,37 +65,12 @@ struct ShelfView: View {
     let launchShortcut: (ShelfApp) -> Void
 
     var body: some View {
-        HStack(spacing: 8) {
-            controls(extensions.leading)
-            if catalog.isPresenting {
-                Image(systemName: "play.display")
-                    .foregroundStyle(palette.symbol)
-                    .accessibilityLabel("Presentation Mode on")
-                    .help("Presentation Mode is on. Right-click the bar to turn it off.")
-            }
-            windowArea
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .frame(height: Self.controlHeight)
-            if isPrimary {
-                if let error = store.actionError ?? catalog.launchError {
-                    Button {
-                        store.dismissActionError()
-                        catalog.dismissLaunchError()
-                    } label: {
-                        Label(error, systemImage: "exclamationmark.circle")
-                            .font(.system(size: 11))
-                            .foregroundStyle(palette.warning)
-                            .lineLimit(1)
-                            .frame(maxWidth: 200)
-                            .padding(.horizontal, 6)
-                            .frame(height: Self.buttonHeight)
-                    }
-                    .buttonStyle(ShelfButtonStyle())
-                    .help("\(error) Click to dismiss.")
-                    .accessibilityHint("Dismisses this warning")
-                }
-            }
-            controls(extensions.trailing)
+        GeometryReader { bounds in
+            let metrics = ShelfMetrics(height: bounds.size.height, displayScale: displayScale,
+                                       margin: margin, position: position)
+            // Keep the native Show Desktop control anchored to the last physical pixel.
+            let reserved = showsDesktopButton ? metrics.points(12) + metrics.points(8) : 0
+            row(width: max(0, bounds.size.width - reserved), metrics: metrics)
             if showsDesktopButton {
                 let label = store.isDesktopShown
                     ? (catalog.isPresenting ? "Restore Presentation Windows" : "Restore Windows")
@@ -103,18 +79,20 @@ struct ShelfView: View {
                     dismissPopup()
                     toggleDesktop()
                 }
-                .frame(width: 12, height: Self.controlHeight)
+                .frame(width: metrics.points(12), height: bounds.size.height)
                 .background {
-                    RoundedRectangle(cornerRadius: 8)
+                    RoundedRectangle(cornerRadius: metrics.points(8))
                         .fill(palette.foreground.opacity(store.changingDesktop ? 0.22 : hoveringDesktop ? 0.09 : 0))
-                    Rectangle().fill(palette.foreground.opacity(0.2)).frame(width: 1, height: 22)
+                        .frame(height: metrics.buttonHeight)
+                        .offset(y: metrics.centerOffset)
+                    Rectangle().fill(palette.foreground.opacity(0.2))
+                        .frame(width: 1, height: min(metrics.buttonHeight, metrics.points(22)))
+                        .offset(y: metrics.centerOffset)
                 }
                 .onHover { hoveringDesktop = $0 }
+                .frame(maxWidth: .infinity, alignment: .trailing)
             }
         }
-        .environment(\.shelfHitHeight, Self.controlHeight)
-        .padding(.leading, 8)
-        .frame(height: Self.controlHeight)
         .contentShape(.rect)
         .contextMenu {
             ForEach(catalog.quickAccessApps) { app in
@@ -135,26 +113,68 @@ struct ShelfView: View {
         }
     }
 
+    private func row(width: CGFloat, metrics: ShelfMetrics) -> some View {
+        HStack(spacing: metrics.points(8)) {
+            controls(extensions.leading, width: width, metrics: metrics)
+            if catalog.isPresenting {
+                Image(systemName: "play.display")
+                    .font(.system(size: metrics.points(13)))
+                    .foregroundStyle(palette.symbol)
+                    .offset(y: metrics.centerOffset)
+                    .accessibilityLabel("Presentation Mode on")
+                    .help("Presentation Mode is on. Right-click the bar to turn it off.")
+            }
+            windowArea(metrics)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(height: metrics.height)
+            if isPrimary {
+                if let error = store.actionError ?? catalog.launchError {
+                    Button {
+                        store.dismissActionError()
+                        catalog.dismissLaunchError()
+                    } label: {
+                        Label(error, systemImage: "exclamationmark.circle")
+                            .font(.system(size: metrics.points(11)))
+                            .foregroundStyle(palette.warning)
+                            .lineLimit(1)
+                            .frame(maxWidth: metrics.points(200))
+                            .padding(.horizontal, metrics.points(6))
+                            .frame(height: metrics.buttonHeight)
+                    }
+                    .buttonStyle(ShelfButtonStyle())
+                    .help("\(error) Click to dismiss.")
+                    .accessibilityHint("Dismisses this warning")
+                }
+            }
+            controls(extensions.trailing, width: width, metrics: metrics)
+        }
+        .environment(\.shelfButtonMetrics, metrics)
+        .padding(.leading, metrics.points(8))
+        .frame(width: width, height: metrics.height)
+        .coordinateSpace(name: "taskbarRow")
+    }
+
     private var presentationToggle: some View {
         Toggle("Presentation Mode", isOn: $catalog.isPresenting)
     }
 
-    @ViewBuilder private var windowArea: some View {
+    @ViewBuilder private func windowArea(_ metrics: ShelfMetrics) -> some View {
         if store.isTrusted {
             let windows = store.taskWindows.filter { $0.displayID == displayID }
             if windows.isEmpty && isPrimary {
                 Text(catalog.needsPresentationApps ? "Presentation Mode · Choose apps in Settings → Applications" : "No open windows")
-                    .font(.system(size: 12))
+                    .font(.system(size: metrics.points(12)))
                     .lineLimit(1)
                     .foregroundStyle(.secondary)
-                    .padding(.leading, 7)
+                    .padding(.leading, metrics.points(7))
+                    .offset(y: metrics.centerOffset)
             } else {
                 GeometryReader { geometry in
-                    let width = TaskStripLayout.buttonWidth(available: geometry.size.width, count: windows.count)
+                    let width = TaskStripLayout.buttonWidth(available: geometry.size.width, count: windows.count, limit: buttonLimit, metrics: metrics)
                     ScrollView(.horizontal) {
-                        HStack(spacing: TaskStripLayout.spacing) {
+                        HStack(spacing: metrics.spacing) {
                             ForEach(Array(windows.enumerated()), id: \.element.id) { index, window in
-                                windowButton(window, width: width, index: index, count: windows.count)
+                                windowButton(window, width: width, index: index, count: windows.count, metrics: metrics)
                             }
                         }
                         .frame(maxHeight: .infinity)
@@ -164,7 +184,7 @@ struct ShelfView: View {
             }
         } else if isPrimary {
             Button("Window access unavailable", action: store.openAccessibilitySettings)
-                .font(.system(size: 12, weight: .medium))
+                .font(.system(size: metrics.points(12), weight: .medium))
                 .foregroundStyle(palette.symbol)
                 .buttonStyle(ShelfButtonStyle())
                 .help("Open Accessibility settings. If Taskbar is already enabled, remove the old entry and add this build.")
@@ -174,62 +194,63 @@ struct ShelfView: View {
         }
     }
 
-    private func numberBadge(_ number: Int, for id: ShelfWindow.ID, compact: Bool) -> some View {
+    private func numberBadge(_ number: Int, for id: ShelfWindow.ID, compact: Bool, metrics: ShelfMetrics) -> some View {
         let selected = shortcuts.selection == SlotInput.Selection(number: number, id: id)
-        let size: CGFloat = compact ? 13 : 17
+        let size = metrics.points(compact ? 13 : 17)
         return Text(String(number))
-            .font(.system(size: compact ? 10 : 11, weight: .semibold, design: .monospaced))
+            .font(.system(size: metrics.points(compact ? 10 : 11), weight: .semibold, design: .monospaced))
             .foregroundStyle(selected ? palette.background : palette.symbol)
-            .padding(.horizontal, compact ? 2 : 4)
+            .padding(.horizontal, metrics.points(compact ? 2 : 4))
             .frame(minWidth: size, minHeight: size)
             .background {
-                RoundedRectangle(cornerRadius: 4)
+                RoundedRectangle(cornerRadius: metrics.points(4))
                     .fill(palette.background)
-                    .overlay { RoundedRectangle(cornerRadius: 4).fill(palette.symbol.opacity(selected ? 1 : 0.15)) }
+                    .overlay { RoundedRectangle(cornerRadius: metrics.points(4)).fill(palette.symbol.opacity(selected ? 1 : 0.15)) }
             }
             .fixedSize()
     }
 
-    private func windowButton(_ window: ShelfWindow, width: CGFloat, index: Int, count: Int) -> some View {
+    private func windowButton(_ window: ShelfWindow, width: CGFloat, index: Int, count: Int, metrics: ShelfMetrics) -> some View {
         let badged = store.applicationID(for: window).map(catalog.dockBadges.contains) ?? false
         let state = window.isMinimized ? "Minimized" : window.isFocused ? "Active" : "Open"
         let isDragging = drag?.id == window.id
         let slot = !shortcuts.unavailable && options.slotMode != .off ? store.slots.number(for: window.id) : nil
         let badge = options.slotMode.showsNumbers(commandHeld: shortcuts.numbersRevealed) ? slot : nil
-        let compact = badge != nil && width < 58
-        let showsTitle = width >= (badge == nil ? 58 : 86)
+        let compact = badge != nil && width < metrics.points(58)
+        let showsTitle = width >= metrics.points(badge == nil ? 58 : 86)
         return Button {
             dismissPopup()
             toggleWindow(window)
         } label: {
-            HStack(spacing: 7) {
-                HStack(spacing: 7) {
+            HStack(spacing: metrics.points(7)) {
+                HStack(spacing: metrics.points(7)) {
                     Image(nsImage: store.icon(for: window.pid))
                         .resizable()
-                        .frame(width: 18, height: 18)
+                        .interpolation(.high)
+                        .frame(width: metrics.points(18), height: metrics.points(18))
                         .opacity(window.isMinimized ? 0.62 : 1)
                         .overlay(alignment: .topTrailing) {
-                            if badged { notificationDot }
+                            if badged { notificationDot(metrics) }
                         }
-                        .offset(x: compact ? -4 : 0, y: compact ? -2 : 0)
+                        .offset(x: compact ? -metrics.points(4) : 0, y: compact ? -metrics.points(2) : 0)
                     if showsTitle {
                         Text(window.title)
                             .opacity(window.isMinimized ? 0.62 : 1)
-                            .font(.system(size: 12, weight: window.isFocused ? .semibold : .regular))
+                            .font(.system(size: metrics.points(12), weight: window.isFocused ? .semibold : .regular))
                             .lineLimit(1)
                             .truncationMode(.tail)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
                 if let badge, !compact {
-                    numberBadge(badge, for: window.id, compact: false)
+                    numberBadge(badge, for: window.id, compact: false, metrics: metrics)
                 }
             }
-            .padding(.horizontal, showsTitle ? 9 : 0)
-            .frame(width: width, height: Self.buttonHeight, alignment: showsTitle ? .leading : .center)
+            .padding(.horizontal, showsTitle ? metrics.points(9) : 0)
+            .frame(width: width, height: metrics.buttonHeight, alignment: showsTitle ? .leading : .center)
             .overlay(alignment: .bottomTrailing) {
                 if let badge, compact {
-                    numberBadge(badge, for: window.id, compact: true).padding(1)
+                    numberBadge(badge, for: window.id, compact: true, metrics: metrics).padding(metrics.points(1))
                 }
             }
         }
@@ -239,7 +260,7 @@ struct ShelfView: View {
         .accessibilityValue(badged ? "\(state), Dock badge" : state)
         .onHover { hoverWindow(window, $0) }
         .onDisappear { hoverWindow(window, false) }
-        .highPriorityGesture(reorderGesture(for: window, width: width))
+        .highPriorityGesture(reorderGesture(for: window, width: width, metrics: metrics))
         .offset(x: isDragging ? drag?.offset ?? 0 : 0)
         .zIndex(isDragging ? 1 : 0)
         .contextMenu {
@@ -270,19 +291,19 @@ struct ShelfView: View {
         }
     }
 
-    private func reorderGesture(for window: ShelfWindow, width: CGFloat) -> some Gesture {
-        DragGesture(minimumDistance: 6, coordinateSpace: .global)
+    private func reorderGesture(for window: ShelfWindow, width: CGFloat, metrics: ShelfMetrics) -> some Gesture {
+        DragGesture(minimumDistance: 6, coordinateSpace: .named("taskbarRow"))
             .updating($drag) { value, state, _ in
                 state = TaskDrag(id: window.id, offset: value.translation.width)
             }
             .onChanged { _ in hoverWindow(window, false) }
             .onEnded { value in
-                let offset = Int((value.translation.width / (width + TaskStripLayout.spacing)).rounded())
+                let offset = Int((value.translation.width / (width + metrics.spacing)).rounded())
                 store.moveWindow(window.id, by: offset, on: displayID)
             }
     }
 
-    @ViewBuilder private func controls(_ ids: [String]) -> some View {
+    @ViewBuilder private func controls(_ ids: [String], width: CGFloat, metrics: ShelfMetrics) -> some View {
         let pins = catalog.pinnedApps.filter {
             options.pins.shows(onMain: isPrimary) || (isPrimary && catalog.modes[$0.id] == .icon)
         }
@@ -299,45 +320,45 @@ struct ShelfView: View {
         }
         if !visible.isEmpty {
             let left = ids == extensions.leading
-            if !left { Divider().frame(height: 18) }
-            let row = HStack(spacing: 3) {
-                ForEach(visible, id: \.self) { id in control(id, pins: pins) }
+            if !left { Divider().frame(height: metrics.points(18)).offset(y: metrics.centerOffset) }
+            let row = HStack(spacing: metrics.points(3)) {
+                ForEach(visible, id: \.self) { id in control(id, pins: pins, metrics: metrics) }
             }
             ViewThatFits(in: .horizontal) {
                 row.fixedSize(horizontal: true, vertical: false)
                 ScrollView(.horizontal) { row }.scrollIndicators(.hidden)
-                    .frame(width: CGDisplayBounds(displayID).width * 0.35)
+                    .frame(width: width * 0.35)
             }
             .layoutPriority(1)
-            if left { Divider().frame(height: 18) }
+            if left { Divider().frame(height: metrics.points(18)).offset(y: metrics.centerOffset) }
         }
     }
 
-    @ViewBuilder private func control(_ id: String, pins: [ShelfApp]) -> some View {
+    @ViewBuilder private func control(_ id: String, pins: [ShelfApp], metrics: ShelfMetrics) -> some View {
         switch id {
         case "launcher":
             Button { show(.drawer) } label: {
-                Image(systemName: "square.grid.2x2.fill")
-                    .font(.system(size: 15, weight: .semibold))
+                Image(systemName: launcherIcon.rawValue)
+                    .font(.system(size: metrics.points(15), weight: .semibold))
                     .foregroundStyle(palette.symbol)
-                    .frame(width: 36, height: Self.buttonHeight)
+                    .frame(width: metrics.points(36), height: metrics.buttonHeight)
             }
             .buttonStyle(ShelfButtonStyle())
             .accessibilityLabel("Applications")
             .help("Applications")
         case "pins":
             if pins.count > 5 {
-                ScrollView(.horizontal) { pinButtons(pins) }
-                    .frame(width: 162)
+                ScrollView(.horizontal) { pinButtons(pins, metrics: metrics) }
+                    .frame(width: metrics.points(162))
                     .scrollIndicators(.automatic)
             } else if !pins.isEmpty {
-                pinButtons(pins)
+                pinButtons(pins, metrics: metrics)
             }
         case "sound":
             Button { show(.sound) } label: {
                 Image(systemName: "speaker.wave.2")
-                    .font(.system(size: 14))
-                    .frame(width: 32, height: Self.buttonHeight)
+                    .font(.system(size: metrics.points(14)))
+                    .frame(width: metrics.points(32), height: metrics.buttonHeight)
             }
             .buttonStyle(ShelfButtonStyle())
             .accessibilityLabel("Sound Output")
@@ -346,36 +367,38 @@ struct ShelfView: View {
             Button { show(.calendar) } label: {
                 TimelineView(.everyMinute) { context in
                     VStack(spacing: 0) {
-                        Text(context.date, format: .dateTime.hour().minute()).font(.system(size: 11, weight: .semibold))
-                        Text(context.date, format: .dateTime.month(.abbreviated).day()).font(.system(size: 9))
+                        Text(context.date, format: .dateTime.hour().minute()).font(.system(size: metrics.points(11), weight: .semibold))
+                        Text(context.date, format: .dateTime.month(.abbreviated).day()).font(.system(size: metrics.points(9)))
                             .foregroundStyle(.secondary)
                     }
                     .monospacedDigit()
+                    .fixedSize()
                 }
-                .padding(.horizontal, 7)
-                .frame(minWidth: 57, minHeight: Self.buttonHeight)
+                .padding(.horizontal, metrics.points(7))
+                .frame(minWidth: metrics.points(57))
+                .frame(height: metrics.buttonHeight)
             }
             .buttonStyle(ShelfButtonStyle())
             .accessibilityLabel("Calendar")
             .help("Calendar")
         default:
             if let plugin = extensions.plugins[id] {
-                ExtensionButton(plugin: plugin, store: extensions)
+                ExtensionButton(plugin: plugin, store: extensions, metrics: metrics)
             }
         }
     }
 
-    private var notificationDot: some View {
+    private func notificationDot(_ metrics: ShelfMetrics) -> some View {
         Circle().fill(.red)
-            .frame(width: 7, height: 7)
-            .padding(1).background(palette.background, in: Circle())
-            .offset(x: 2, y: -2)
+            .frame(width: metrics.points(7), height: metrics.points(7))
+            .padding(metrics.points(1)).background(palette.background, in: Circle())
+            .offset(x: metrics.points(2), y: -metrics.points(2))
             .allowsHitTesting(false)
             .accessibilityHidden(true)
     }
 
-    private func pinButtons(_ pins: [ShelfApp]) -> some View {
-        HStack(spacing: 3) {
+    private func pinButtons(_ pins: [ShelfApp], metrics: ShelfMetrics) -> some View {
+        HStack(spacing: metrics.points(3)) {
             ForEach(pins) { app in
                 let badged = catalog.dockBadges.contains(app.id)
                 Button {
@@ -384,11 +407,12 @@ struct ShelfView: View {
                 } label: {
                     Image(nsImage: app.icon)
                         .resizable()
-                        .frame(width: 19, height: 19)
+                        .interpolation(.high)
+                        .frame(width: metrics.points(19), height: metrics.points(19))
                         .overlay(alignment: .topTrailing) {
-                            if badged { notificationDot }
+                            if badged { notificationDot(metrics) }
                         }
-                        .frame(width: 30, height: Self.buttonHeight)
+                        .frame(width: metrics.points(30), height: metrics.buttonHeight)
                 }
                 .buttonStyle(ShelfButtonStyle())
                 .accessibilityLabel("Open \(app.name)")
@@ -459,19 +483,20 @@ struct ShelfButtonStyle: ButtonStyle {
     private struct Surface: View {
         let configuration: Configuration
         let selected: Bool
-        @Environment(\.shelfHitHeight) private var hitHeight
+        @Environment(\.shelfButtonMetrics) private var metrics
         @State private var hovered = false
         @Environment(\.shelfPalette) private var palette
 
         var body: some View {
             configuration.label
                 .background {
-                    RoundedRectangle(cornerRadius: 8)
+                    RoundedRectangle(cornerRadius: 8 * (metrics?.height ?? BarLayout.baseControlHeight) / BarLayout.baseControlHeight)
                         .fill(selected ? palette.highlight.opacity(configuration.isPressed ? 0.30 : 0.20)
                                        : palette.foreground.opacity(configuration.isPressed ? 0.17 : hovered ? 0.09 : 0))
                 }
                 // Expand the click target without stretching the visible highlight.
-                .frame(height: hitHeight)
+                .offset(y: metrics?.centerOffset ?? 0)
+                .frame(height: metrics?.height)
                 .contentShape(.rect)
                 .onHover { hovered = $0 }
         }

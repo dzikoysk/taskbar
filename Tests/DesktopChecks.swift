@@ -86,15 +86,63 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
         print("Login: verified install locations, first launch, opt-out, errors, retry and external approval.")
     }
 
+    // Exercise the filter without installing a tap or posting system events.
+    private func checkSlotFilter() async throws {
+        let display = ShelfDisplay(id: 1, bounds: .zero, isPrimary: true)
+        let windows = (1...12).map { id in
+            ShelfWindow(id: UInt64(id), pid: getpid(), appName: "Sample", title: "Test", frame: nil,
+                        displayID: 1, isMinimized: false, isFocused: false)
+        }
+        let slots = WindowSlots(windows: windows, displays: [display])
+        var focused: [Int] = []
+        let filter = SlotFilter(slots: slots) { _, action in
+            if case .focus(let target) = action { focused.append(target.number) }
+        }
+        let passed = await withCheckedContinuation { continuation in
+            Thread.detachNewThread {
+                let worker = SlotFilter.Worker(owner: filter)
+                func send(_ type: CGEventType, _ code: Int = 0, repeatKey: Bool = false) -> Bool {
+                    let event = CGEvent(source: nil)!
+                    if type == .keyDown || type == .keyUp || type == .flagsChanged { event.type = type }
+                    event.flags = .maskCommand
+                    event.setIntegerValueField(.keyboardEventKeycode, value: Int64(code))
+                    event.setIntegerValueField(.keyboardEventAutorepeat, value: repeatKey ? 1 : 0)
+                    return worker.consume(type, event)
+                }
+                let success = !send(.flagsChanged, kVK_Command)
+                    && send(.keyDown, kVK_ANSI_1) && send(.keyDown, kVK_ANSI_1, repeatKey: true)
+                    && send(.keyUp, kVK_ANSI_1) && send(.keyDown, kVK_ANSI_2) && send(.keyUp, kVK_ANSI_2)
+                    && !send(.leftMouseDown) && send(.keyDown, kVK_ANSI_1) && send(.keyUp, kVK_ANSI_1)
+                    && !send(.scrollWheel) && send(.keyDown, kVK_ANSI_2) && send(.keyUp, kVK_ANSI_2)
+                    && !send(.keyDown, kVK_ANSI_C) && !send(.keyUp, kVK_ANSI_C)
+                filter.update(WindowSlots(windows: [], displays: []))
+                let empty = !send(.keyDown, kVK_ANSI_1)
+                filter.update(slots)
+                let disabled = !send(.tapDisabledByTimeout) && !send(.keyDown, kVK_ANSI_1)
+                DispatchQueue.main.async { continuation.resume(returning: success && empty && disabled) }
+            }
+        }
+        filter.stop()
+        try require(passed && focused == [1, 12, 1, 2], "Incorrect input routing or filter timeout recovery.")
+    }
+
     private func run() async throws {
         defer { UserDefaults.standard.removePersistentDomain(forName: panelSuite) }
         try checkLoginItem()
         try checkLauncherTap()
+        try await checkSlotFilter()
         try await checkNumberReveal()
         try checkPalette()
         let displayIDs = NSScreen.screens.compactMap(Self.displayID)
         try require(!displayIDs.isEmpty, "AppKit sees no displays.")
-        try await checkButtonEdges()
+        for icon in LauncherIcon.allCases {
+            try require(NSImage(systemSymbolName: icon.rawValue, accessibilityDescription: nil) != nil, "Missing icon \(icon)")
+        }
+        try await checkButtonEdges(layout: BarLayout())
+        try await checkButtonEdges(layout: BarLayout(height: 38), margin: 6)
+        try await checkButtonEdges(layout: BarLayout(position: .top), margin: 6)
+        try await checkButtonEdges(layout: BarLayout(position: .top, height: 46), margin: 5)
+        try await checkButtonEdges(layout: BarLayout(position: .top, height: 60))
         let shortcut = ShelfApp(url: URL(fileURLWithPath: "/tmp/Quick Access Fixture.app"))
         catalog.toggleQuickAccess(shortcut)
         controller.update()
@@ -133,7 +181,7 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
                 guard let host = bar.contentView else { throw Failure("No Taskbar controls.") }
                 try checkDesktopEdge(host)
             }
-            let solid = !UserDefaults.standard.bool(forKey: ShelfAppearance.glassKey)
+            let solid = BarMaterial.read() == .solid
             try require(bar.isOpaque == solid && background.isOpaque == solid, "Wrong initial background mode.")
 
             for kind in [ShelfPopup.drawer, .calendar, .sound] {
@@ -170,16 +218,22 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
                 }
             }
         }
-        let defaultsBeforeGlass = UserDefaults.standard.object(forKey: ShelfAppearance.glassKey)
-        defer { UserDefaults.standard.set(defaultsBeforeGlass, forKey: ShelfAppearance.glassKey) }
-        for glass in [true, false] {
-            UserDefaults.standard.set(glass, forKey: ShelfAppearance.glassKey)
-            try await Task.sleep(for: .milliseconds(90))
+        try await checkBarLayout(bars)
+        let savedMaterial = UserDefaults.standard.object(forKey: BarMaterial.key)
+        defer { UserDefaults.standard.set(savedMaterial, forKey: BarMaterial.key) }
+        let legacy = UserDefaults(suiteName: panelSuite)!
+        legacy.set(true, forKey: "taskbarGlass")
+        try require(BarMaterial.read(from: legacy) == .glass, "Legacy Glass selection lost.")
+        for material in [BarMaterial.glass, .transparent, .solid] {
+            UserDefaults.standard.set(material.rawValue, forKey: BarMaterial.key)
+            try await Task.sleep(for: .milliseconds(150))
             for bar in bars {
-                guard let back = bar.parent else { throw Failure("Lost the backdrop after changing glass.") }
-                try require(bar.isOpaque == !glass && back.isOpaque == !glass, "Glass did not update both panels.")
+                guard let back = bar.parent else { throw Failure("Lost the backdrop after changing style.") }
+                let solid = material == .solid
+                try require(bar.isOpaque == solid && back.isOpaque == solid, "Material did not update both panels.")
+                try require(back.hasShadow == (material != .transparent), "Stale shadow after changing material.")
                 try require(back.ignoresMouseEvents && !bar.ignoresMouseEvents && bar.frame.height == 28 &&
-                            back.frame.height == 32, "Glass changed the pointer area.")
+                            back.frame.height == 32, "Material changed the pointer area.")
             }
         }
         for _ in 0..<40 where catalog.isLoading {
@@ -267,8 +321,10 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
         try checkDesktopRestore()
         try await checkDrawerKeys(defaults: defaults)
 
+        try require(!catalog.isLoading, "Previous app scan is still running.")
         controller.showSettings()
         controller.showSettings()
+        try require(!catalog.isLoading, "Opening Appearance started a full app scan.")
         let settings = NSApp.windows.filter { $0.title == "Taskbar Settings" && $0.isVisible }
         try require(settings.count == 1, "Expected a single Settings window.")
         catalog.isPresenting = true
@@ -280,7 +336,7 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
         controller.showSettings()
         try require(settings.first?.isVisible == true, "Settings did not reopen.")
         let fakePrimary = CGMainDisplayID() &+ 123
-        store.setDisplays([ShelfDisplay(id: fakePrimary, bounds: .zero, isPrimary: true)], shelfHeight: 32)
+        store.setDisplays([ShelfDisplay(id: fakePrimary, bounds: .zero, isPrimary: true)], layout: BarLayout())
         controller.showPopup(.drawer, on: CGMainDisplayID())
         try require(!NSApp.windows.contains { $0.isVisible && $0.level == .popUpMenu }, "Disconnected display opened the drawer.")
 
@@ -416,7 +472,40 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
         catalog.setPresented(false, for: shortcut)
     }
 
-    private func checkButtonEdges() async throws {
+    private func checkBarLayout(_ bars: [NSWindow]) async throws {
+        let defaults = UserDefaults.standard
+        let keys = [BarLayout.positionKey, BarLayout.heightKey, LauncherIcon.key]
+        let saved = keys.map { defaults.object(forKey: $0) }
+        defer { for (key, value) in zip(keys, saved) { defaults.set(value, forKey: key) } }
+        for layout in [BarLayout(position: .top, height: 46), BarLayout(height: 60), BarLayout()] {
+            defaults.set(layout.position.rawValue, forKey: BarLayout.positionKey)
+            defaults.set(Int(layout.height), forKey: BarLayout.heightKey)
+            defaults.set(LauncherIcon.apps.rawValue, forKey: LauncherIcon.key)
+            try await Task.sleep(for: .milliseconds(250))
+            try require(BarLayout(defaults: defaults) == layout, "Layout did not persist")
+            for bar in bars {
+                guard let screen = bar.screen, let id = Self.displayID(screen), let back = bar.parent else {
+                    throw Failure("Bar lost its screen")
+                }
+                let expected = layout.frame(in: screen.visibleFrame)
+                try require(back.frame == expected && bar.frame == layout.controls(in: expected),
+                            "Layout mismatch \(layout) \(bar.frame) \(back.frame)")
+                if id == CGMainDisplayID(), let host = bar.contentView { try checkDesktopEdge(host) }
+                for kind in [ShelfPopup.drawer, .calendar, .sound] {
+                    controller.showPopup(kind, on: id)
+                    guard let popup = NSApp.windows.first(where: { $0.isVisible && $0.level == .popUpMenu }) else {
+                        throw Failure("Missing popup")
+                    }
+                    let gap = layout.position == .top ? expected.minY - popup.frame.maxY : popup.frame.minY - expected.maxY
+                    try require(abs(gap) <= 0.5, "Incorrect popup attachment for \(kind)")
+                    controller.showPopup(kind, on: id)
+                }
+            }
+        }
+        print("Verified top and bottom placement, resizing, popup attachment and Show Desktop.")
+    }
+
+    private func checkButtonEdges(layout: BarLayout, margin: Int = ShelfMetrics.margins.lowerBound) async throws {
         let suite = "io.taskbar.edge-check.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
         let folder = FileManager.default.temporaryDirectory.appending(path: suite)
@@ -424,6 +513,12 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
         defer {
             defaults.removePersistentDomain(forName: suite)
             try? FileManager.default.removeItem(at: folder)
+        }
+        defaults.set(layout.position.rawValue, forKey: BarLayout.positionKey)
+        defaults.set(margin, forKey: ShelfMetrics.marginKey)
+        if layout.position == .top {
+            defaults.set(BarMaterial.transparent.rawValue, forKey: BarMaterial.key)
+            defaults.set(0.0, forKey: BarMaterial.opacityKey)
         }
         let id = "local.counter.js"
         try ExtensionResources.read("starter.js").write(to: folder.appending(path: "counter.js"), atomically: true, encoding: .utf8)
@@ -467,8 +562,8 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
                                   show: { popups.append($0) }, dismissPopup: {}, hoverWindow: { _, _ in },
                                   toggleWindow: { hits.append($0.id) }, toggleDesktop: {},
                                   launchShortcut: { pins.append($0.id) })
-            let frame = screen.visibleFrame.divided(atDistance: ShelfView.height - ShelfView.resizeBorder,
-                                                    from: .minYEdge).slice
+            let frame = layout.controls(in: layout.frame(in: screen.visibleFrame))
+            let scale = frame.height / 28
             let panel = NSPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel],
                                 backing: .buffered, defer: false)
             defer {
@@ -480,7 +575,8 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
             panel.contentView = host
             panel.orderFrontRegardless()
             try await Task.sleep(for: .milliseconds(150))
-            for y in [frame.height / 2, 0.5 / screen.backingScaleFactor] {
+            let pixel = 0.5 / screen.backingScaleFactor
+            for y in [frame.height / 2, layout.position == .top ? frame.height - pixel : pixel] {
                 hits.removeAll()
                 popups.removeAll()
                 pins.removeAll()
@@ -488,7 +584,7 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
                 // Centers of launcher, pin, sound, clock, counter and two window buttons.
                 for x in [CGFloat(26), 62, 96, 144, 205, 335, 335 + stride] {
                     for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-                        guard let event = NSEvent.mouseEvent(with: type, location: NSPoint(x: x, y: y),
+                        guard let event = NSEvent.mouseEvent(with: type, location: NSPoint(x: x * scale, y: y),
                             modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
                             windowNumber: panel.windowNumber, context: nil, eventNumber: 1,
                             clickCount: 1, pressure: 1) else { throw Failure("Missing mouse event.") }
@@ -671,16 +767,16 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
         try await key("\u{f700}", kVK_UpArrow)
         try await key("\r", kVK_Return)
         try require(launches == ["Ab2"], "Unexpected drawer launches: \(launches)")
-        // A successful launch closes the drawer. Start the next search with a fresh field.
-        controller.toggleLauncher()
+        // The nonactivating panel can already have closed on focus loss.
+        if panel.isVisible { controller.toggleLauncher() }
         panel = try await openDrawer()
         try await key("a", kVK_ANSI_A)
         try await key("\u{f701}", kVK_DownArrow)
         try await key("b", kVK_ANSI_B)
         try await key("\r", kVK_Return)
         try require(launches == ["Ab2", "Ab1"], "Unexpected drawer launches: \(launches)")
-        // A successful launch closes the drawer. Start the next search with a fresh field.
-        controller.toggleLauncher()
+        // The nonactivating panel can already have closed on focus loss.
+        if panel.isVisible { controller.toggleLauncher() }
         panel = try await openDrawer()
         try await key("z", kVK_ANSI_Z)
         try await key("\r", kVK_Return)
@@ -758,6 +854,10 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
 
     private func checkLauncherTap() throws {
         var tap = LauncherTap(.command)
+        _ = tap.receive(keyCode: kVK_Command, flags: .command, at: 0)
+        _ = tap.receive(keyCode: kVK_Command, flags: [], at: 0.25, holdThreshold: 0.18)
+        _ = tap.receive(keyCode: kVK_Command, flags: .command, at: 0.3)
+        try require(!tap.receive(keyCode: kVK_Command, flags: [], at: 0.35), "Delayed hold counted as a tap.")
         try require(!tap.receive(keyCode: kVK_RightCommand, flags: .command, at: 1), "Right Command triggered before release.")
         try require(!tap.receive(keyCode: kVK_RightCommand, flags: [], at: 1.1), "Single Command opened Applications.")
         _ = tap.receive(keyCode: kVK_RightCommand, flags: .command, at: 1.25)

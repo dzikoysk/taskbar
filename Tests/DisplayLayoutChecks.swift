@@ -41,24 +41,59 @@ enum DisplayLayoutChecks {
         precondition(several * 10 + TaskStripLayout.spacing * 9 == 800)
         precondition(TaskStripLayout.buttonWidth(available: 800, count: 30) == 32)
         precondition(TaskStripLayout.buttonWidth(available: 0, count: 2) == 32)
-        print("Task strip sizing: 4 checks passed")
+        precondition(TaskStripLayout.buttonWidth(available: 1200, count: 2, limit: 400) == 400)
+        precondition(TaskStripLayout.buttonWidth(available: 800, count: 10, limit: 400) == several)
+        precondition(TaskStripLayout.buttonWidth(available: 800, count: 2, limit: -1) == 156)
+        for pixels: CGFloat in [1, 2] {
+            for height in stride(from: 28, through: 56, by: 2) {
+                let metrics = ShelfMetrics(height: CGFloat(height), displayScale: pixels)
+                for position in [BarLayout.Position.top, .bottom] {
+                    for margin in ShelfMetrics.margins {
+                        let m = ShelfMetrics(height: CGFloat(height), displayScale: pixels, margin: margin, position: position)
+                        let top = position == .bottom ? BarLayout.border : 0
+                        let center = top + m.height / 2 + m.centerOffset
+                        precondition(center - m.buttonHeight / 2 == CGFloat(margin))
+                        precondition(m.height + BarLayout.border - center - m.buttonHeight / 2 == CGFloat(margin))
+                        precondition(m.buttonHeight >= m.points(19))
+                    }
+                }
+                for base: CGFloat in [7, 9, 11, 12, 14, 18, 19, 26] {
+                    let rendered = metrics.points(base) * pixels
+                    precondition(rendered == rendered.rounded())
+                    precondition(abs(rendered - base * CGFloat(height) / 28 * pixels) <= 0.501)
+                }
+                let width = TaskStripLayout.buttonWidth(available: 800, count: 10, metrics: metrics)
+                precondition(abs(width * 10 + metrics.spacing * 9 - 800) < 0.01)
+            }
+        }
+        print("Task strip sizing: verified limits and automatic shrinking")
     }
 
     private static func checkWindowFit() {
         let usable = CGRect(x: -1920, y: -210, width: 1920, height: 1010)
-        let height: CGFloat = 32
-        guard let fitted = DisplayLayout.sizeAboveShelf(usable, in: usable, shelfHeight: height) else {
+        let top = BarLayout(position: .top, height: 46)
+        let bar = top.frame(in: usable)
+        precondition(bar.maxY == usable.maxY && bar.height == 46)
+        precondition(top.controls(in: bar).minY == bar.minY + 4)
+        precondition(BarLayout.popupY(for: bar, in: usable, height: 184) == bar.minY - 184)
+        precondition(BarLayout(height: 999).height == 32)
+        precondition(DisplayLayout.fittedFrame(usable, in: usable, layout: top) ==
+                     CGRect(x: -1920, y: -164, width: 1920, height: 964))
+        guard let fitted = DisplayLayout.fittedFrame(usable, in: usable, layout: BarLayout()) else {
             preconditionFailure("A window filling the usable bounds should fit above the shelf.")
         }
-        precondition(fitted == CGSize(width: 1920, height: 978))
+        precondition(fitted.size == CGSize(width: 1920, height: 978))
 
         let tile = CGRect(x: usable.midX + 8, y: usable.minY + 8, width: 944, height: 994)
-        precondition(DisplayLayout.sizeAboveShelf(tile, in: usable, shelfHeight: height) == CGSize(width: 944, height: 962))
-        precondition(DisplayLayout.sizeAboveShelf(tile.offsetBy(dx: 20, dy: 0), in: usable, shelfHeight: height) == nil)
-        precondition(DisplayLayout.sizeAboveShelf(CGRect(x: -1200, y: 200, width: 900, height: 600), in: usable, shelfHeight: height) == nil)
-        precondition(DisplayLayout.sizeAboveShelf(usable.insetBy(dx: 0, dy: 16), in: usable, shelfHeight: height) == nil)
-        precondition(DisplayLayout.sizeAboveShelf(CGRect(origin: usable.origin, size: fitted), in: usable, shelfHeight: height) == nil)
-        print("Window fit: 6 checks passed")
+        precondition(DisplayLayout.fittedFrame(tile, in: usable, layout: BarLayout())?.size == CGSize(width: 944, height: 962))
+        precondition(DisplayLayout.fittedFrame(tile.offsetBy(dx: 20, dy: 0), in: usable, layout: BarLayout()) == nil)
+        precondition(DisplayLayout.fittedFrame(CGRect(x: -1200, y: 200, width: 900, height: 600), in: usable, layout: BarLayout()) == nil)
+        precondition(DisplayLayout.fittedFrame(usable.insetBy(dx: 0, dy: 16), in: usable, layout: BarLayout()) == nil)
+        precondition(DisplayLayout.fittedFrame(fitted, in: usable, layout: BarLayout()) == nil)
+        precondition(top.scale == 1.5 && BarLayout().scale == 1)
+        precondition(DisplayLayout.fittedFrame(tile, in: usable, layout: top) ==
+                     CGRect(x: tile.minX, y: tile.minY + 46, width: tile.width, height: tile.height - 46))
+        print("Window fit: verified top and bottom placement, scale and tile margins")
     }
 
     private static func expect(

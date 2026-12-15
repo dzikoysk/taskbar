@@ -1,4 +1,42 @@
 import CoreGraphics
+import Foundation
+
+struct BarLayout: Equatable, Sendable {
+    enum Position: String, Sendable { case bottom, top }
+    static let heightKey = "taskbarHeight"
+    static let positionKey = "taskbarPosition"
+    static let heights = 32...60
+    static let border: CGFloat = 4
+    static let baseControlHeight = CGFloat(heights.lowerBound) - border
+    var scale: CGFloat { (height - Self.border) / Self.baseControlHeight }
+    let position: Position
+    let height: CGFloat
+
+    init(position: Position = .bottom, height: Int = 32) {
+        self.position = position
+        self.height = CGFloat(Self.heights.contains(height) ? height : Self.heights.lowerBound)
+    }
+
+    init(defaults: UserDefaults) {
+        self.init(position: Position(rawValue: defaults.string(forKey: Self.positionKey) ?? "") ?? .bottom,
+                  height: defaults.integer(forKey: Self.heightKey))
+    }
+
+    // AppKit measures y from the bottom. Keep the four-point resize strip
+    // next to app windows, leaving the outer edge clickable.
+    func frame(in usable: CGRect) -> CGRect {
+        usable.divided(atDistance: height, from: position == .top ? .maxYEdge : .minYEdge).slice
+    }
+
+    func controls(in frame: CGRect) -> CGRect {
+        frame.divided(atDistance: Self.border, from: position == .top ? .minYEdge : .maxYEdge).remainder
+    }
+
+    static func popupY(for shelf: CGRect, in usable: CGRect, height: CGFloat) -> CGFloat {
+        let y = shelf.midY > usable.midY ? shelf.minY - height : shelf.maxY
+        return max(usable.minY, min(y, usable.maxY - height))
+    }
+}
 
 struct ShelfDisplay: Equatable {
     let id: CGDirectDisplayID
@@ -41,15 +79,17 @@ enum DisplayLayout {
         }?.id
     }
 
-    static func sizeAboveShelf(_ frame: CGRect, in usableBounds: CGRect, shelfHeight: CGFloat) -> CGSize? {
+    // Accessibility coordinates grow downward, unlike AppKit's panel frames.
+    static func fittedFrame(_ frame: CGRect, in usableBounds: CGRect, layout: BarLayout) -> CGRect? {
         // macOS can leave a small margin around filled and tiled windows.
         let edgeMargin: ClosedRange<CGFloat> = -2...12
         let bottomMargin = usableBounds.maxY - frame.maxY
-        let availableHeight = usableBounds.maxY - shelfHeight - max(0, bottomMargin) - frame.minY
+        let availableHeight = usableBounds.maxY - layout.height - max(0, bottomMargin) - frame.minY
         guard edgeMargin.contains(frame.minY - usableBounds.minY), edgeMargin.contains(bottomMargin),
               frame.minX >= usableBounds.minX - 2, frame.maxX <= usableBounds.maxX + 2,
               availableHeight > 0, availableHeight < frame.height else { return nil }
-        return CGSize(width: frame.width, height: availableHeight)
+        let y = layout.position == .top ? max(usableBounds.minY, frame.minY) + layout.height : frame.minY
+        return CGRect(x: frame.minX, y: y, width: frame.width, height: availableHeight)
     }
 
     private static func distanceSquared(from point: CGPoint, to rect: CGRect) -> CGFloat {
@@ -59,14 +99,44 @@ enum DisplayLayout {
     }
 }
 
+// These are layout dimensions, not a transform on the rendered view. Round
+// fixed measurements to the pixel grid of the display hosting this bar.
+struct ShelfMetrics {
+    static let marginKey = "taskbarButtonMargin"
+    // The inner edge must clear the resize strip. Keep room for 19 pt icons on the shortest bar.
+    static let margins = Int(BarLayout.border)...6
+    let height: CGFloat
+    let displayScale: CGFloat
+
+    func points(_ base: CGFloat) -> CGFloat {
+        (base * height / BarLayout.baseControlHeight * displayScale).rounded() / displayScale
+    }
+
+    var margin = margins.lowerBound
+    var position = BarLayout.Position.bottom
+
+    var buttonHeight: CGFloat {
+        let inset = Self.margins.contains(margin) ? margin : Self.margins.lowerBound
+        return max(0, height + BarLayout.border - 2 * CGFloat(inset))
+    }
+
+    // Center the artwork in the entire bar, leaving the hit target in the controls panel.
+    var centerOffset: CGFloat { (position == .top ? 1 : -1) * BarLayout.border / 2 }
+    var spacing: CGFloat { points(TaskStripLayout.spacing) }
+}
+
 enum TaskStripLayout {
     static let spacing: CGFloat = 5
     static let minimumWidth: CGFloat = 32
+    static let widthKey = "taskbarButtonMaxWidth"
+    static let widths = 96...480
     static let maximumWidth: CGFloat = 156
 
-    static func buttonWidth(available: CGFloat, count: Int) -> CGFloat {
+    static func buttonWidth(available: CGFloat, count: Int, limit: Int = Int(maximumWidth),
+                            metrics: ShelfMetrics = ShelfMetrics(height: BarLayout.baseControlHeight, displayScale: 1)) -> CGFloat {
+        let maximumWidth = metrics.points(widths.contains(limit) ? CGFloat(limit) : Self.maximumWidth)
         guard count > 0 else { return maximumWidth }
-        let gaps = CGFloat(count - 1) * spacing
-        return min(maximumWidth, max(minimumWidth, (available - gaps) / CGFloat(count)))
+        let gaps = CGFloat(count - 1) * metrics.spacing
+        return min(maximumWidth, max(metrics.points(minimumWidth), (available - gaps) / CGFloat(count)))
     }
 }

@@ -1,5 +1,7 @@
 import AppKit
 import Carbon
+import Combine
+import OSLog
 
 enum LauncherShortcut: String, CaseIterable {
     case off, command, control
@@ -50,7 +52,7 @@ struct LauncherTap {
     private var modifierHeld = false
 
     mutating func receive(keyCode: Int, flags: NSEvent.ModifierFlags, at timestamp: TimeInterval,
-                          mouseDown: Bool = false) -> Bool {
+                          mouseDown: Bool = false, holdThreshold: TimeInterval = Self.maximumPress) -> Bool {
         let modifiers: NSEvent.ModifierFlags = [.command, .shift, .control, .option, .function]
         let wasHeld = modifierHeld
         modifierHeld = flags.contains(shortcut.flag)
@@ -64,7 +66,7 @@ struct LauncherTap {
             press = (keyCode, timestamp)
             return false
         }
-        guard let press, press.key == keyCode, (0...Self.maximumPress).contains(timestamp - press.time) else {
+        guard let press, press.key == keyCode, (0...min(Self.maximumPress, holdThreshold)).contains(timestamp - press.time) else {
             cancel()
             return false
         }
@@ -114,17 +116,9 @@ final class TaskbarShortcuts: ObservableObject {
     private let focus: (ShelfWindow) -> Void
     private var globalMonitor: Any?
     private var localMonitor: Any?
-    private var port: CFMachPort?
-    private var source: CFRunLoopSource?
+    private var filter: SlotFilter?
+    private var slotUpdates: AnyCancellable?
     private var tap = LauncherTap(.off)
-    private var input = SlotInput() {
-        didSet {
-            if selection != input.selection {
-                selection = input.selection
-                if selection != nil { updateNumbers(held: true, waitForTap: false) }
-            }
-        }
-    }
 
     init(store: WindowStore, open: @escaping () -> Void, focus: @escaping (ShelfWindow) -> Void) {
         self.store = store
@@ -148,8 +142,14 @@ final class TaskbarShortcuts: ObservableObject {
         activePreferences = preferences
         if tap.shortcut != .off { launcherHint = "Double-tap \(tap.shortcut.title)" }
         if preferences.mode != .off {
-            if installFilter() { return }
-            unavailable = true
+            let filter = SlotFilter(slots: store.slots) { [weak self] sender, action in
+                guard let self, self.filter === sender else { return }
+                self.receive(action)
+            }
+            self.filter = filter
+            slotUpdates = store.$slots.sink { filter.update($0) }
+            filter.start()
+            return
         }
         startLauncherMonitors()
     }
@@ -168,34 +168,10 @@ final class TaskbarShortcuts: ObservableObject {
         if globalMonitor == nil || localMonitor == nil { launcherHint = "Launcher shortcut unavailable" }
     }
 
-    private func installFilter() -> Bool {
-        let events: [CGEventType] = [.flagsChanged, .keyDown, .keyUp, .leftMouseDown, .rightMouseDown, .otherMouseDown, .scrollWheel]
-        let mask = events.reduce(CGEventMask(0)) { $0 | (1 << $1.rawValue) }
-        guard let port = CGEvent.tapCreate(
-            tap: .cgSessionEventTap, place: .headInsertEventTap, options: .defaultTap, eventsOfInterest: mask,
-            callback: { _, kind, event, context in
-                guard let context else { return Unmanaged.passUnretained(event) }
-                let shortcuts = Unmanaged<TaskbarShortcuts>.fromOpaque(context).takeUnretainedValue()
-                let handled = MainActor.assumeIsolated { shortcuts.consume(kind, event: event) }
-                return handled ? nil : Unmanaged.passUnretained(event)
-            }, userInfo: Unmanaged.passUnretained(self).toOpaque()
-        ), let source = CFMachPortCreateRunLoopSource(nil, port, 0) else { return false }
-        self.port = port
-        self.source = source
-        CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
-        CGEvent.tapEnable(tap: port, enable: true)
-        guard CGEvent.tapIsEnabled(tap: port) else {
-            removeFilter()
-            return false
-        }
-        return true
-    }
-
     private func removeFilter() {
-        if let source { CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes) }
-        if let port { CFMachPortInvalidate(port) }
-        source = nil
-        port = nil
+        slotUpdates = nil
+        filter?.stop()
+        filter = nil
     }
 
     func stop() {
@@ -213,7 +189,7 @@ final class TaskbarShortcuts: ObservableObject {
 
     private func reset() {
         tap = LauncherTap(tap.shortcut)
-        input = SlotInput()
+        selection = nil
         updateNumbers(held: false, waitForTap: false)
     }
 
@@ -243,7 +219,10 @@ final class TaskbarShortcuts: ObservableObject {
 
     private func checkLauncher(key: Int, flags: NSEvent.ModifierFlags, time: TimeInterval) {
         guard tap.shortcut != .off else { return }
-        if tap.receive(keyCode: key, flags: flags, at: time, mouseDown: NSEvent.pressedMouseButtons != 0) {
+        // The reveal timer might not have fired yet if the main queue was busy.
+        let threshold = activePreferences.flatMap { $0.sharesCommand ? $0.delay / 1000 : nil }
+        if tap.receive(keyCode: key, flags: flags, at: time, mouseDown: NSEvent.pressedMouseButtons != 0,
+                       holdThreshold: threshold ?? LauncherTap.maximumPress) {
             DispatchQueue.main.async { [weak self, shortcut = tap.shortcut] in
                 guard let self, self.tap.shortcut == shortcut else { return }
                 self.open()
@@ -251,45 +230,32 @@ final class TaskbarShortcuts: ObservableObject {
         }
     }
 
-    private func scheduleFocus(_ target: SlotInput.Selection) {
-        DispatchQueue.main.async { [weak self] in
-            guard let self, self.port != nil, self.store.isTrusted,
-                  self.store.slots.target(target.number) == target.id,
-                  let window = self.store.windows.first(where: { $0.id == target.id }) else { return }
-            self.focus(window)
-        }
-    }
-
-    private func consume(_ kind: CGEventType, event: CGEvent) -> Bool {
-        switch kind {
-        case .tapDisabledByTimeout, .tapDisabledByUserInput:
+    private func receive(_ action: SlotFilter.Action) {
+        switch action {
+        case .reset:
             reset()
-            if kind == .tapDisabledByTimeout, let port {
-                CGEvent.tapEnable(tap: port, enable: true)
-                if CGEvent.tapIsEnabled(tap: port) { return false }
-            }
+        case .unavailable:
             removeFilter()
+            reset()
             unavailable = true
+            Logger(subsystem: "io.taskbar.app", category: "Shortcuts")
+                .warning("Window shortcuts disabled after input filter failure or timeout")
             startLauncherMonitors()
-        case .flagsChanged:
-            let flags = NSEvent.ModifierFlags(rawValue: UInt(event.flags.rawValue))
-            let key = Int(event.getIntegerValueField(.keyboardEventKeycode))
-            let held = flags.contains(.command)
-            updateNumbers(held: held, waitForTap: activePreferences?.sharesCommand == true)
-            input.cancel()
-            checkLauncher(key: key, flags: flags, time: Double(event.timestamp) / 1e9)
-        case .keyDown:
+        case let .flags(key, rawFlags, time):
+            selection = nil
+            let flags = NSEvent.ModifierFlags(rawValue: UInt(rawFlags))
+            updateNumbers(held: flags.contains(.command), waitForTap: activePreferences?.sharesCommand == true)
+            checkLauncher(key: key, flags: flags, time: time)
+        case .cancel:
             tap.cancel()
-            let flags = NSEvent.ModifierFlags(rawValue: UInt(event.flags.rawValue))
-            return input.keyDown(Int(event.getIntegerValueField(.keyboardEventKeycode)), flags: flags,
-                                 repeating: event.getIntegerValueField(.keyboardEventAutorepeat) != 0, slots: store.slots, focus: scheduleFocus)
-        case .keyUp:
+            selection = nil
+        case .focus(let target):
             tap.cancel()
-            return input.keyUp(Int(event.getIntegerValueField(.keyboardEventKeycode)))
-        default:
-            tap.cancel()
-            input.cancel()
+            guard store.isTrusted, store.slots.target(target.number) == target.id,
+                  let window = store.windows.first(where: { $0.id == target.id }) else { return }
+            selection = target
+            updateNumbers(held: true, waitForTap: false)
+            focus(window)
         }
-        return false
     }
 }

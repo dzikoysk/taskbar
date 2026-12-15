@@ -23,7 +23,7 @@ struct AppVisibility: Equatable {
     }
 }
 
-struct ShelfApp: Identifiable, Sendable {
+struct ShelfApp: Identifiable, Sendable, Equatable {
     let id: String
     let name: String
     let url: URL
@@ -222,10 +222,11 @@ final class AppCatalog: ObservableObject {
             for app in scanned + saved where unique[app.id] == nil {
                 unique[app.id] = app
             }
-            apps = unique.values.sorted {
+            let next = unique.values.sorted {
                 let comparison = $0.name.localizedStandardCompare($1.name)
                 return comparison == .orderedSame ? $0.id < $1.id : comparison == .orderedAscending
             }
+            if apps != next { apps = next }
             isLoading = false
         }
     }

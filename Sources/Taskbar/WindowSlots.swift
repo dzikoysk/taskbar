@@ -59,11 +59,11 @@ struct SlotInput {
     private var consumed = Set<Int>()
     private(set) var selection: Selection?
 
-    mutating func keyDown(_ key: Int, flags: NSEvent.ModifierFlags, repeating: Bool, slots: WindowSlots,
+    mutating func keyDown(_ key: Int, flags: NSEvent.ModifierFlags, repeating: Bool, slots: WindowSlots?,
                           focus: (Selection) -> Void) -> Bool {
         if repeating { return consumed.contains(key) }
         consumed.remove(key)
-        guard flags.intersection([.command, .shift, .control, .option, .function]) == .command,
+        guard let slots, flags.intersection([.command, .shift, .control, .option, .function]) == .command,
               let digit = Self.digits[key] else {
             cancel()
             return false

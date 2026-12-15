@@ -38,7 +38,8 @@ private struct ScanResult {
 private struct WindowFit: Equatable {
     let identity: WindowIdentity
     let frame: CGRect
-    let size: CGSize
+    let target: CGRect
+    let layout: BarLayout
 }
 
 struct DesktopRestore<Window: Hashable & Sendable>: Sendable {
@@ -145,7 +146,9 @@ final class WindowStore: ObservableObject {
     private var visibility = AppVisibility()
     private var icons: [pid_t: NSImage] = [:]
     private var displays: [ShelfDisplay] = []
-    private var shelfHeight: CGFloat = 0
+    private var layout = BarLayout()
+    // Remember the unmodified frame only while a window still matches our adjustment.
+    private var fitted: [WindowIdentity: (original: CGRect, target: CGRect)] = [:]
     private var lastWindowFit: WindowFit?
     private var pendingToggle: Task<Void, Never>?
     private var minimizeTimeout: Task<Void, Never>?
@@ -231,10 +234,10 @@ final class WindowStore: ObservableObject {
         displays.contains { $0.id == id }
     }
 
-    func setDisplays(_ displays: [ShelfDisplay], shelfHeight: CGFloat) {
+    func setDisplays(_ displays: [ShelfDisplay], layout: BarLayout) {
         self.displays = displays
         primaryDisplayID = displays.first(where: \.isPrimary)?.id ?? displays.first?.id ?? CGMainDisplayID()
-        self.shelfHeight = shelfHeight
+        self.layout = layout
         publishWindows()
         refresh()
     }
@@ -683,6 +686,7 @@ final class WindowStore: ObservableObject {
         guard trusted else {
             observeWindowActivity(in: [])
             inventory.clear()
+            fitted.removeAll()
             lastWindowFit = nil
             if !windows.isEmpty { publishWindows() }
             return
@@ -742,19 +746,28 @@ final class WindowStore: ObservableObject {
     }
 
     private func fitFocusedWindow(_ windows: [WindowSnapshot<WindowIdentity>]) {
+        fitted = fitted.filter { inventory.id(for: $0.key) != nil }
         guard BarOptions.fitEnabled, let focused = windows.first(where: { $0.isFocused && !$0.isMinimized }),
               let frame = focused.frame,
               let displayID = DisplayLayout.display(for: frame, among: displays),
-              let display = displays.first(where: { $0.id == displayID }),
-              let size = DisplayLayout.sizeAboveShelf(frame, in: display.usableBounds, shelfHeight: shelfHeight)
+              let display = displays.first(where: { $0.id == displayID })
         else {
             lastWindowFit = nil
             return
         }
 
-        let fit = WindowFit(identity: focused.identity, frame: frame, size: size)
+        let previous = fitted[focused.identity]
+        let original = previous.flatMap { $0.target == frame ? $0.original : nil } ?? frame
+        guard let target = DisplayLayout.fittedFrame(original, in: display.usableBounds, layout: layout) else {
+            fitted[focused.identity] = nil
+            lastWindowFit = nil
+            return
+        }
+        guard target != frame else { lastWindowFit = nil; return }
+        let fit = WindowFit(identity: focused.identity, frame: frame, target: target, layout: layout)
         guard fit != lastWindowFit else { return }
         lastWindowFit = fit
+        fitted[focused.identity] = (original, target)
         actions.async { [weak self] in
             guard Self.applyWindowFit(fit) == .cannotComplete else { return }
             Task { @MainActor in
@@ -764,7 +777,7 @@ final class WindowStore: ObservableObject {
     }
 
     nonisolated private static func applyWindowFit(_ fit: WindowFit) -> AXError {
-        guard BarOptions.fitEnabled else { return .attributeUnsupported }
+        guard BarOptions.fitEnabled, fit.layout == BarLayout(defaults: .standard) else { return .attributeUnsupported }
         let window = fit.identity.element
         let app = AXUIElementCreateApplication(fit.identity.pid)
         let focused: AXUIElement? = attribute(app, kAXFocusedWindowAttribute)
@@ -775,9 +788,27 @@ final class WindowStore: ObservableObject {
         let subrole: String? = attribute(window, kAXSubroleAttribute)
         let fullscreen: Bool? = attribute(window, "AXFullScreen")
         guard subrole == kAXStandardWindowSubrole, fullscreen != true else { return .attributeUnsupported }
-        var size = fit.size
-        guard let value = AXValueCreate(.cgSize, &size) else { return .illegalArgument }
-        return AXUIElementSetAttributeValue(window, kAXSizeAttribute as CFString, value)
+        func resize(_ size: CGSize) -> AXError {
+            var size = size
+            guard let value = AXValueCreate(.cgSize, &size) else { return .illegalArgument }
+            return AXUIElementSetAttributeValue(window, kAXSizeAttribute as CFString, value)
+        }
+        // Shrink before moving down and move up before expanding.
+        let shrinking = fit.target.height < fit.frame.height
+        if shrinking {
+            let result = resize(fit.target.size)
+            guard result == .success else { return result }
+        }
+        if fit.target.origin != fit.frame.origin {
+            var point = fit.target.origin
+            guard let value = AXValueCreate(.cgPoint, &point) else { return .illegalArgument }
+            let result = AXUIElementSetAttributeValue(window, kAXPositionAttribute as CFString, value)
+            if result != .success {
+                if shrinking { _ = resize(fit.frame.size) }
+                return result
+            }
+        }
+        return fit.target.height > fit.frame.height ? resize(fit.target.size) : .success
     }
 
     private func isVisibleApp(_ pid: pid_t) -> Bool {

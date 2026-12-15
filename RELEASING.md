@@ -46,6 +46,41 @@ Open the DMG on a test Mac and verify the Applications shortcut, layout and firs
 5. Verify that `https://github.com/dzikoysk/taskbar/releases/latest/download/appcast.xml` and its ZIP can be fetched anonymously. Private GitHub assets require authentication. Until they are public, share the ZIP manually. The app carries no GitHub credentials.
 6. If offering Beta, replace the rolling beta release's `appcast.xml` with the same signed stable feed when stable supersedes beta. Its ZIP URL stays pinned to the stable tag.
 
+### GitHub release notes
+
+Use the [Reposilite release format](https://github.com/dzikoysk/reposilite/releases/tag/3.6.9) for the GitHub description. Replace the placeholders below. Link each change to its commit, include issue or PR links when available, and put any upgrade instructions under the affected change. Check the [public sponsor list](https://github.com/sponsors/dzikoysk) for each release.
+
+Pass only the Changes section to `Scripts/release.sh` for Sparkle. Editing the GitHub description later leaves the signed feed unchanged.
+
+```markdown
+**Changes**
+
+- [What changed for users](https://github.com/dzikoysk/taskbar/commit/COMMIT)
+  - Any action users need to take.
+
+**Sponsors**
+
+Thanks to everyone who supported me this month :yellow_heart:
+
+| | |
+| --- | --- |
+| [Active GitHub Sponsors](https://github.com/sponsors/dzikoysk) | [NAME](https://github.com/LOGIN) |
+
+**Minimal requirements**
+
+- macOS 26 or later
+- Apple silicon (arm64)
+
+**Downloads**
+
+- [Taskbar VERSION for Mac (DMG)](DMG_URL) · [SHA-256](DMG_CHECKSUM_URL)
+- [Taskbar VERSION for Mac (ZIP)](ZIP_URL) · [SHA-256](ZIP_CHECKSUM_URL)
+
+Open the DMG and drag Taskbar to Applications. This build is ad hoc signed and has no Apple notarization. See the [installation guide](https://taskbar.dzikoysk.net/guide.html#install) for first launch. macOS may ask you to grant permissions again after an update.
+
+Already using a GitHub release? Choose **Check for Updates** from Taskbar’s menu bar icon to get the latest stable version.
+```
+
 ### Optional beta channel
 
 Run `bash Scripts/release.sh beta` with a higher build number. Upload the uniquely named ZIP and checksum first to a rolling GitHub prerelease tagged `beta`, then replace its `appcast.xml`. Keep old ZIPs available for pending downloads. The beta channel uses `releases/download/beta/appcast.xml` and accepts beta and stable entries. It only sees what you publish to that feed. All new installs default to Stable, even from a beta archive. Switching channels does not downgrade an installed version or cancel an update already staged for quit.

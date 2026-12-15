@@ -3,6 +3,7 @@ import SwiftUI
 struct ExtensionButton: View {
     let plugin: InstalledExtension
     let store: ExtensionStore
+    let metrics: ShelfMetrics
     @Environment(\.shelfPalette) private var palette
     @State private var showDetails = false
 
@@ -27,25 +28,25 @@ struct ExtensionButton: View {
                 if plugin.manifest?.clickable == true { store.run(plugin.id, action: "click") }
             }
         } label: {
-            HStack(spacing: 3) {
+            HStack(spacing: metrics.points(3)) {
                 if plugin.error != nil {
                     Image(systemName: "exclamationmark.triangle").foregroundStyle(palette.warning)
                 } else {
                     if icon == "codex" || icon == "claude" {
-                        UsageMark(claude: icon == "claude").frame(width: 14, height: 14)
+                        UsageMark(claude: icon == "claude").frame(width: metrics.points(14), height: metrics.points(14))
                     } else if !icon.isEmpty {
-                        Image(systemName: icon).font(.system(size: 13))
+                        Image(systemName: icon).font(.system(size: metrics.points(13)))
                     }
                     Text(verbatim: plugin.item?.text ?? "–").lineLimit(1).monospacedDigit()
                 }
             }
             .foregroundStyle(tint)
-            .font(.system(size: 11, weight: .medium))
-            .padding(.horizontal, 4)
-            .frame(maxWidth: 140, minHeight: 26)
+            .font(.system(size: metrics.points(11), weight: .medium))
+            .padding(.horizontal, metrics.points(4))
+            .frame(maxWidth: metrics.points(140), minHeight: metrics.buttonHeight)
             .fixedSize(horizontal: true, vertical: false)
             .overlay(alignment: .topTrailing) {
-                if plugin.item?.badge == true { Circle().fill(.red).frame(width: 7, height: 7) }
+                if plugin.item?.badge == true { Circle().fill(.red).frame(width: metrics.points(7), height: metrics.points(7)) }
             }
         }
         .buttonStyle(ShelfButtonStyle())

@@ -107,8 +107,13 @@ final class AudioMixer: ObservableObject {
 
     func setOpen(_ visible: Bool) {
         open = visible
-        if visible { warning = nil }
-        start()
+        if visible {
+            warning = nil
+            start()
+        } else {
+            // Closing a popup should not synchronously enumerate audio hardware.
+            enqueueRefresh()
+        }
     }
 
     func stop() {

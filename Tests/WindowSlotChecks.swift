@@ -45,6 +45,7 @@ enum WindowSlotChecks {
         precondition(!press(kVK_ANSI_C) && !press(kVK_ANSI_0) && !press(kVK_ANSI_5))
         precondition(press(kVK_ANSI_2))
         precondition(input.keyDown(kVK_ANSI_2, flags: .command, repeating: true, slots: slots) { focused.append($0.id) })
+        precondition(input.keyDown(kVK_ANSI_2, flags: .command, repeating: true, slots: nil) { focused.append($0.id) })
         precondition(input.selection?.number == 2 && focused == [22])
         precondition(input.keyUp(kVK_ANSI_2) && !input.keyUp(kVK_ANSI_2))
         precondition(press(kVK_ANSI_Keypad3, [.command, .numericPad]) && focused.last == 33)
