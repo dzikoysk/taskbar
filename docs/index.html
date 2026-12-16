@@ -27,8 +27,8 @@
   }
   </script>
   <link rel="icon" href="taskbar.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="style.css?v=3">
-  <script defer src="demo.js?v=3"></script>
+  <link rel="stylesheet" href="style.css?v=4">
+  <script defer src="demo.js?v=4"></script>
 </head>
 <body>
   <a class="skip" href="#main">Skip to content</a>
@@ -103,6 +103,7 @@
           <button type="button" id="play" hidden>Play demo</button>
           <span id="instruction">Click a window or try a shortcut</span>
         </span>
+        <button type="button" id="position" aria-controls="desktop" hidden>Move bar to top</button>
         <span id="slots" role="group" aria-label="Try a window shortcut" hidden></span>
         <span id="themes" role="group" aria-label="Demo theme">
           <span>Slate</span>
@@ -184,6 +185,10 @@
     <section class="questions" aria-labelledby="questions-title">
       <h2 id="questions-title">Common questions</h2>
       <div>
+        <details>
+          <summary>Can I put Taskbar at the top or make it bigger?</summary>
+          <p>Yes. Taskbar starts at the bottom and is 32 pt tall by default. In <a href="guide.html#customize">Appearance → Taskbar style</a>, move it to the top or increase its height up to 60 pt. You can also change the button width, margins, corners and app menu icon.</p>
+        </details>
         <details>
           <summary>Can I keep the macOS Dock?</summary>
           <p>Yes. Taskbar sits above the Dock when it’s at the bottom of the screen. You can also <a href="guide.html#dock">hide the Dock automatically</a>.</p>

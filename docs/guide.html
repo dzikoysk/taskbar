@@ -37,7 +37,7 @@
       <a href="#slots">Window numbers</a>
       <a href="#launcher">Launcher and pins</a>
       <a href="#mixer">Audio mixer</a>
-      <a href="#customize">Themes and app rules</a>
+      <a href="#customize">Appearance and app rules</a>
       <a href="#presentation">Presentation Mode</a>
       <a href="#displays">Multiple displays</a>
       <a href="#extensions">JavaScript extensions</a>
@@ -114,13 +114,22 @@ open dist/Taskbar.app</code></pre></div>
         <p>To use Bluetooth headphones with your Mac’s microphone, star the Mac microphone and disable the headset under <strong>Input</strong>. Taskbar can reserve a separate, idle input while it runs. If the input is busy or shared, Taskbar avoids it but other apps can still select it. Disabled devices remain listed in macOS.</p>
       </section>
       <section id="customize">
-        <h2>Themes and app rules</h2>
-        <p>In <strong>Settings → Appearance</strong>, choose <strong>Top</strong> to place Taskbar below the macOS menu bar or <strong>Bottom</strong> to keep it at the lower edge. The position and size apply to all displays.</p>
-        <p>Adjust <strong>Height</strong> from 32 to 60 points to enlarge text, icons and buttons together. <strong>Button margin</strong> defaults to 2 pixels and adjusts from 0 to 6 pixels. For full-height rectangular buttons, set the margin to 0 and turn off <strong>Rounded corners</strong>. The border stays visible. The screen edge stays clickable. Increase <strong>Max button width</strong> for longer titles. The width scales with the bar, and buttons shrink when space is tight. Reset under Taskbar style restores the default position, dimensions, rounded corners and app menu icon.</p>
-        <p>Choose one of six symbols under <strong>App menu icon</strong> to change the Applications button.</p>
+        <h2>Appearance and app rules</h2>
+        <p>By default, Taskbar sits at the <strong>bottom</strong> of each display and is <strong>32 pt tall</strong>. Right-click the bar and open <strong>Taskbar Settings → Appearance</strong>. Scroll down to <strong>Taskbar style</strong> to change these settings across all displays.</p>
+        <dl>
+          <dt>Position</dt><dd>Choose <strong>Top</strong> to put Taskbar below the macOS menu bar. Menus and previews open below Taskbar. Choose <strong>Bottom</strong> to move it back.</dd>
+          <dt>Height</dt><dd>Choose 32–60 pt in 2 pt steps. Taller bars use larger text and icons.</dd>
+          <dt>Max button width</dt><dd>At the default height, the limit is 156 pt. You can set it between 96 and 480 pt. The limit scales with the bar height. Buttons shrink when space is tight.</dd>
+          <dt>Button margin</dt><dd>Choose 0–6 px of space above and below each button, excluding the border. The default is 2 px. The screen edge stays clickable.</dd>
+          <dt>Rounded corners</dt><dd>On by default. For full-height rectangular buttons, turn this off and set <strong>Button margin</strong> to 0 px.</dd>
+          <dt>App menu icon</dt><dd>Choose one of six symbols for the Applications button. The default is a grid of four squares.</dd>
+        </dl>
+        <p><strong>Reset</strong> restores these settings without changing your colors or which controls appear.</p>
+        <h3>Colors and transparency</h3>
         <p>In <strong>Appearance</strong>, start with Slate, Graphite, Midnight or Forest. Click the <strong>Background</strong> or <strong>Accent</strong> color well to open the macOS color picker. Any change saves the pair in <strong>Custom</strong>. Switch back to Custom to recall it after using a preset.</p>
         <p>Choose <strong>Glass</strong> for a translucent bar, menus and previews. Choose <strong>Transparent</strong> to adjust only the bar’s background opacity. At 0% the wallpaper shows through and menus stay solid. The bar stays solid when Reduce Transparency is enabled in macOS. Text and symbols adjust for contrast.</p>
         <p>Under Taskbar controls, choose <a href="#displays">which displays</a> show each control.</p>
+        <h3>App rules</h3>
         <p>In <strong>Applications</strong>, search for an app and choose its display mode. You can also right-click a window button, tray icon or launcher result and open <strong>Taskbar display</strong>.</p>
         <dl>
           <dt>Show windows</dt><dd>Show a separate button for each window and keep any pinned shortcuts.</dd>

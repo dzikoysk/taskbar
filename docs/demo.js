@@ -243,6 +243,15 @@ for (const theme of themes) {
 slots.hidden = false
 update()
 
+const positionButton = byId('position')
+positionButton.hidden = false
+positionButton.addEventListener('click', () => {
+  takeOver()
+  hidePreview()
+  const atTop = desktop.classList.toggle('at-top')
+  positionButton.textContent = atTop ? 'Move bar to bottom' : 'Move bar to top'
+})
+
 const play = byId('play')
 const pointer = byId('pointer')
 const instruction = byId('instruction')
