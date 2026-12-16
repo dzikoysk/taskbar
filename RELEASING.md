@@ -10,13 +10,14 @@
 
 ## GitHub Releases without a paid Apple account
 
-The GitHub build uses an ad hoc app signature and a separate Sparkle Ed25519 key. It has no Developer ID signature or Apple notarization. Test the first downloaded copy on another Mac with Gatekeeper enabled. Explain the [first-launch warning](https://support.apple.com/en-us/102445) to recipients. Never instruct people to disable Gatekeeper or install a signing certificate.
+GitHub releases use a dedicated self-signed app certificate and a separate Sparkle Ed25519 key. Taskbar has no Developer ID signature or Apple notarization. Test the first downloaded copy on another Mac with Gatekeeper enabled. Explain the [first-launch warning](https://support.apple.com/en-us/102445) to recipients. Never instruct people to disable Gatekeeper or install a signing certificate.
 
 The ordinary build stays offline. `--updates` additionally downloads [Sparkle 2.10.1](https://github.com/sparkle-project/Sparkle/releases/tag/2.10.1), checks its pinned SHA-256 digest and includes its license. Only the separate updater executable loads Sparkle. The main executable retains hardened runtime and library validation. The updater helper has an ad hoc signature and no Taskbar entitlements.
 
 ### Keep the keys safe
 
-- Reuse your local app signing certificate for development. The release script applies an ad hoc signature only to a separate copy. Installing a published update over a development build replaces the local signature. Users may need to approve Accessibility and Screen Recording again after an upgrade.
+- Reuse your local app signing certificate for development. The release script signs a separate copy with the Taskbar Release identity. The first update from an ad hoc build (through 0.4.0) or a development build changes the signing identity. If access stops working, remove only the affected Taskbar entry in Privacy & Security, add the installed copy and reopen it.
+- Keep the Taskbar Release private key in Keychain and maintain an encrypted offline backup of the identity. Only the public certificate is embedded in the app. `Scripts/release-signature.sh` pins its fingerprint and verifies the designated requirement for both ZIP and DMG packaging. Losing or replacing this identity can require users to grant permissions again. Forks must replace the fingerprint and bundle identifier with their own.
 - The owner keeps the Sparkle private key in the login Keychain under account `io.taskbar.app.updates`. Only its public key belongs in `Resources/Updates.plist`. Make a secure offline backup before the first release. Losing this key requires a new manual install for this distribution.
 - A fork needs its own bundle identifier, signing key, repository URLs and update account. The official Sparkle tool `bin/generate_keys --account <account>` creates the key. To unpack the verified tools, run `bash Scripts/sparkle.sh .build/sparkle-tools` once with a fresh destination. Never commit or upload a private key.
 
@@ -76,7 +77,7 @@ Thanks to everyone who supported me this month :yellow_heart:
 - [Taskbar VERSION for Mac (DMG)](DMG_URL) · [SHA-256](DMG_CHECKSUM_URL)
 - [Taskbar VERSION for Mac (ZIP)](ZIP_URL) · [SHA-256](ZIP_CHECKSUM_URL)
 
-Open the DMG and drag Taskbar to Applications. This build is ad hoc signed and has no Apple notarization. See the [installation guide](https://taskbar.dzikoysk.net/guide.html#install) for first launch. macOS may ask you to grant permissions again after an update.
+Open the DMG and drag Taskbar to Applications. Taskbar is self-signed and has no Apple notarization. See the [installation guide](https://taskbar.dzikoysk.net/guide.html#install) for first launch. macOS may ask you to grant permissions again after an update.
 
 Already using a GitHub release? Choose **Check for Updates** from Taskbar’s menu bar icon to get the latest stable version.
 ```
@@ -87,7 +88,9 @@ Run `bash Scripts/release.sh beta` with a higher build number. Upload the unique
 
 ### Test before sharing
 
-Use two builds and an isolated bundle identifier, account and feed. Verify a fresh install makes no update requests. Exercise manual checking, automatic notification, installation on quit and relaunch. Check that changing a signed ZIP or feed breaks verification and leaves the current app intact. Verify the upgraded app on a separate Mac, including settings and permissions. Never modify a ZIP, XML or release notes after signing.
+Use a disposable checkout for two test builds. Replace `io.taskbar.app` in the bundle metadata, `Scripts/build-app.sh`, `Scripts/Updater.swift`, `Scripts/release-signature.sh` and `Scripts/release.sh` with the same test identifier. Keep the release certificate fingerprint. Set the test feed base and Sparkle account in `Scripts/release.sh` and the matching feed URLs and public key in `Resources/Updates.plist`. Never publish those builds.
+
+Verify a fresh install makes no update requests. Exercise manual checking, automatic notification, installation on quit and relaunch. Check that changing a signed ZIP or feed breaks verification and leaves the current app intact. On a second Mac, grant Accessibility and Screen Recording to the first build. After Sparkle relaunches the second build, verify the build number, switch a window and check a live preview without refreshing either grant. Never modify a ZIP, XML or release notes after signing.
 
 ## Desktop smoke test
 

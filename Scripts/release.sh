@@ -25,10 +25,6 @@ for executable in "$app"/Contents/MacOS/*; do
         exit 1
     fi
 done
-# Keep the maintainer's machine-local certificate out of the shared copy.
-codesign --force --sign - --options runtime --timestamp=none \
-    --entitlements "$root/Resources/Taskbar.entitlements" "$app"
-codesign --verify --deep --strict "$app"
 version="$(read_info CFBundleShortVersionString)"
 build="$(read_info CFBundleVersion)"
 for key in CFBundleVersion CFBundleShortVersionString; do
@@ -67,6 +63,7 @@ account=io.taskbar.app.updates
     echo "No matching Taskbar signing key in Keychain." >&2
     exit 1
 }
+bash Scripts/release-signature.sh sign "$app"
 name="Taskbar-$version-$build-macOS-arm64"
 mkdir "$work/assets"
 ditto -c -k --keepParent "$app" "$work/assets/$name.zip"

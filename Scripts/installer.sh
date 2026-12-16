@@ -13,7 +13,7 @@ work="$(mktemp -d "$PWD/.build/installer.XXXXXXXX")"
 trap 'rm -rf -- "$work"' EXIT
 ditto -x -k "$archive" "$work"
 app="$work/Taskbar.app"
-codesign --verify --deep --strict "$app"
+bash Scripts/release-signature.sh verify "$app"
 swift Scripts/Installer.swift "$work"
 "$tool" -s Scripts/installer.py -Dapp="$app" -Dbackground="$work/background.png" Taskbar "$work/$name.dmg"
 hdiutil verify "$work/$name.dmg"

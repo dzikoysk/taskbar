@@ -86,6 +86,10 @@ if [[ "${1:-}" == --updates ]]; then
     [[ "$(plutil -extract SUAutomaticallyUpdate raw -o - "$app/Contents/Info.plist")" == false ]]
     [[ "$(plutil -extract SUPublicEDKey raw -o - "$app/Contents/Info.plist" | base64 -D | wc -c)" -eq 32 ]]
     "$app/Contents/MacOS/TaskbarUpdater" </dev/null
+    if bash Scripts/release-signature.sh verify "$app" > "$work/log" 2>&1; then
+        echo "Release verification accepted an ad hoc build." >&2
+        exit 1
+    fi
     # Exercise release preflight without accessing a signing key.
     printf '\n' >> Resources/Extensions/runtime.js
     if bash Scripts/release.sh stable > "$work/log" 2>&1; then exit 1; fi
