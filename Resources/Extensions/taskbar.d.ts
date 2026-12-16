@@ -11,7 +11,7 @@ interface TaskbarItem {
   tooltip?: string
   badge?: boolean
   popover?: string // Plain text displayed on left click
-  menu?: {id: string, title: string}[] // Up to 20 right-click actions
+  menu?: {id: string, title: string}[] // Right-click actions
 }
 interface TaskbarUsage {
   percent: number

@@ -409,12 +409,20 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
     private func checkCrowdedTray(_ host: NSView) async throws {
         let count = Int(host.bounds.width / 30) + 10
         let samples = (0..<count).map { ShelfApp(url: URL(fileURLWithPath: "/tmp/TrayQA-\($0).app")) }
-        for sample in samples { catalog.togglePin(sample) }
-        try require(catalog.pinnedApps.count >= count, "Overflow fixture failed to fill the tray.")
         func scrolls(_ view: NSView) -> [NSScrollView] {
             if let scroll = view as? NSScrollView { return [scroll] }
             return view.subviews.flatMap { scrolls($0) }
         }
+        let extra = max(0, Int(host.bounds.width / 2 / 33) - catalog.pinnedApps.count)
+        for sample in samples.prefix(extra) { catalog.togglePin(sample) }
+        try await Task.sleep(for: .milliseconds(150))
+        host.layoutSubtreeIfNeeded()
+        if host.bounds.width >= 800 {
+            try require(!scrolls(host).contains { ($0.documentView?.bounds.width ?? 0) > $0.bounds.width + 1 },
+                        "Pins taking half the bar should fit without scrolling.")
+        }
+        for sample in samples.dropFirst(extra) { catalog.togglePin(sample) }
+        try require(catalog.pinnedApps.count >= count, "Overflow fixture failed to fill the tray.")
         var overflow: NSScrollView?
         for _ in 0..<40 {
             try await Task.sleep(for: .milliseconds(50))
@@ -427,7 +435,7 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
             throw Failure("No scrollable overflow tray. Host width \(host.bounds.width), scroll widths \(widths).")
         }
         try checkDesktopEdge(host)
-        try require(overflow.bounds.width > 30 && overflow.bounds.width < host.bounds.width / 2,
+        try require(overflow.bounds.width > 30 && overflow.bounds.width <= host.bounds.width - TaskStripLayout.minimumWidth,
                     "Overflow tray consumed the window strip.")
         document.scrollToVisible(CGRect(x: document.bounds.maxX - 1, y: 0, width: 1, height: 1))
         try await Task.sleep(for: .milliseconds(100))
@@ -435,7 +443,7 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
         for sample in samples { catalog.togglePin(sample) }
         try await Task.sleep(for: .milliseconds(150))
         try checkDesktopEdge(host)
-        print("Tray: verified overflow, last control and desktop edge with \(count) additional pins.")
+        print("Tray: verified a half-width tray, overflow, last control and desktop edge with \(count) additional pins.")
     }
 
     private func checkBarMenu(_ bar: NSWindow, shortcut: ShelfApp, hasOtherDisplays: Bool) async throws {

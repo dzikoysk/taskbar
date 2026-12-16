@@ -46,6 +46,10 @@ enum CodexUsage {
         var source = pollfd(fd: outputFD, events: Int16(POLLIN), revents: 0)
         let deadline = ProcessInfo.processInfo.systemUptime + 15
         let newline = UInt8(ascii: "\n")
+        // Bound memory per JSONL record. A large notification must not abort
+        // the request or let its suffix be interpreted as a separate reply.
+        let recordBudget = 64 * 1024
+        var skipping = false
         var initialized = false
         while true {
             let remaining = deadline - ProcessInfo.processInfo.systemUptime
@@ -58,6 +62,11 @@ enum CodexUsage {
             guard length > 0 else { return nil }
             buffer.append(contentsOf: chunk.prefix(length))
             while let end = buffer.firstIndex(of: newline) {
+                if skipping || end - buffer.startIndex > recordBudget {
+                    buffer.removeSubrange(...end)
+                    skipping = false
+                    continue
+                }
                 let line = Data(buffer[..<end])
                 buffer.removeSubrange(...end)
                 if !initialized, let response = try? JSONDecoder().decode(InitializeResponse.self, from: line), response.id == 1 {
@@ -73,7 +82,10 @@ enum CodexUsage {
                     limit.windowDurationMins.map { UsageReading(percent: limit.usedPercent, minutes: $0, resetsAt: limit.resetsAt) }
                 }
             }
-            if buffer.count > 65_536 { return nil }
+            if skipping || buffer.count > recordBudget {
+                buffer.removeAll(keepingCapacity: true)
+                skipping = true
+            }
         }
     }
 

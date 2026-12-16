@@ -40,7 +40,7 @@ final class ExtensionStore: ObservableObject {
     private var rediscover = false
     private var removalRevision = 0
     private var jobs: [String: Task<Void, Never>] = [:]
-    private var pending: [String: [String]] = [:]
+    private var pending: [String: ArraySlice<String>] = [:]
 
     init(usage: UsageIndicators, directory: URL = ExtensionStore.directory, defaults: UserDefaults = .standard) {
         self.usage = usage
@@ -298,7 +298,7 @@ final class ExtensionStore: ObservableObject {
         guard let plugin = plugins[id], plugin.enabled || action == "inspect" else { return }
         if jobs[id] != nil {
             if action == "render" && pending[id]?.contains(action) == true { return }
-            if (pending[id]?.count ?? 0) < 16 { pending[id, default: []].append(action) }
+            pending[id, default: []].append(action)
             return
         }
         let storageKey = "extension.storage." + id
@@ -330,8 +330,8 @@ final class ExtensionStore: ObservableObject {
                 }
             }
             plugins[id] = current
-            if let action = pending[id]?.first {
-                pending[id]?.removeFirst()
+            if let action = pending[id]?.popFirst() {
+                if pending[id]?.isEmpty == true { pending[id] = nil }
                 run(id, action: action)
             }
             schedule()

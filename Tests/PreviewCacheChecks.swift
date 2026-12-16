@@ -12,6 +12,24 @@ enum PreviewCacheChecks {
             ShelfWindow(id: id, pid: 101, appName: "Sample", title: String(id), frame: frame, displayID: 1,
                         isMinimized: minimized, isFocused: id == 16 && !minimized)
         }
+        let many = (1...60).map { window(UInt64($0)) }
+        var captures = 0
+        let storage = NSCache<NSNumber, PreviewFrame>()
+        let tiny = PreviewCache(saved: storage) { item, _ in
+            captures += 1
+            return PreviewFrame(source: CGWindowID(item.id), image: image)
+        }
+        await tiny.prepareDesktop(many, retaining: [])
+        tiny.update(many, retaining: [])
+        precondition(many.allSatisfy { tiny.frame(for: $0.id) != nil })
+        precondition(captures == many.count && !tiny.needsRetry(many))
+
+        storage.removeAllObjects()
+        tiny.update(many, retaining: [])
+        precondition(!tiny.needsRetry(many))
+        let reloaded = await tiny.request(1)
+        precondition(reloaded?.source == 1 && captures == many.count + 1)
+
         let windows = (1...16).map { window(UInt64($0)) }
         var started = [UInt64]()
         var inFlight = 0

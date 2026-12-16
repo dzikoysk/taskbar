@@ -14,26 +14,34 @@ final class PreviewFrame {
 @MainActor
 final class PreviewCache {
     typealias ID = ShelfWindow.ID
-    private let saved = NSCache<NSNumber, PreviewFrame>()
+    private let saved: NSCache<NSNumber, PreviewFrame>
     private let capture: @MainActor (ShelfWindow, CGWindowID?) async -> PreviewFrame?
     var onFrame: ((ID, PreviewFrame) -> Void)?
     private var retained = Set<ID>()
     private var current: [ID: ShelfWindow] = [:]
     private var queue: [ShelfWindow] = []
     private var jobs: [ID: Task<Void, Never>] = [:]
-    private var attempted: [ID: (time: ContinuousClock.Instant, window: ShelfWindow, backoff: Duration)] = [:]
+    private var attempted: [ID: (time: ContinuousClock.Instant, window: ShelfWindow, backoff: Duration, succeeded: Bool)] = [:]
 
-    init(capture: @escaping @MainActor (ShelfWindow, CGWindowID?) async -> PreviewFrame?) {
+    init(saved: NSCache<NSNumber, PreviewFrame> = NSCache(),
+         capture: @escaping @MainActor (ShelfWindow, CGWindowID?) async -> PreviewFrame?) {
+        self.saved = saved
         self.capture = capture
-        saved.countLimit = 48
         saved.totalCostLimit = 32 * 1024 * 1024
     }
 
     func frame(for id: ID) -> PreviewFrame? { saved.object(forKey: NSNumber(value: id)) }
 
+    // A successful frame may have been evicted for memory pressure. Don't
+    // refill it in the background until the window changes or the user asks.
+    private func needsCapture(_ window: ShelfWindow) -> Bool {
+        guard let last = attempted[window.id] else { return true }
+        return !last.succeeded || last.window != window
+    }
+
     func needsRetry(_ windows: [ShelfWindow]) -> Bool {
         windows.contains { window in
-            window.frame != nil && jobs[window.id] == nil && frame(for: window.id) == nil &&
+            window.frame != nil && needsCapture(window) && jobs[window.id] == nil && frame(for: window.id) == nil &&
                 (!window.isMinimized || attempted[window.id]?.window.isMinimized != true)
         }
     }
@@ -59,7 +67,7 @@ final class PreviewCache {
         attempted = attempted.filter { active.contains($0.key) }
         let now = ContinuousClock.now
         let needed = windows.filter { window in
-            guard window.frame != nil, frame(for: window.id) == nil,
+            guard window.frame != nil, forDesktop || needsCapture(window), frame(for: window.id) == nil,
                   jobs[window.id] == nil else { return false }
             if window.isMinimized { return !forDesktop && attempted[window.id]?.window.isMinimized != true }
             guard !forDesktop, let last = attempted[window.id] else { return true }
@@ -86,7 +94,7 @@ final class PreviewCache {
         if let last = attempted[id], last.window == window {
             backoff = min(last.backoff * 2, .seconds(30))
         }
-        attempted[id] = (.now, window, backoff)
+        attempted[id] = (.now, window, backoff, false)
         let job = Task { [weak self, capture] in
             guard !Task.isCancelled else { return }
             var result = await capture(window, previous)
@@ -99,6 +107,7 @@ final class PreviewCache {
             }
             guard !Task.isCancelled, let self else { return }
             if let result {
+                self.attempted[id]?.succeeded = true
                 self.saved.setObject(result, forKey: NSNumber(value: id),
                                      cost: result.image.bytesPerRow * result.image.height)
                 self.onFrame?(id, result)

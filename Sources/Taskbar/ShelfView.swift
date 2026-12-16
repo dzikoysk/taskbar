@@ -121,7 +121,7 @@ struct ShelfView: View {
 
     private func row(width: CGFloat, metrics: ShelfMetrics) -> some View {
         HStack(spacing: metrics.points(8)) {
-            controls(extensions.leading, width: width, metrics: metrics)
+            controls(extensions.leading, metrics: metrics)
             if catalog.isPresenting {
                 Image(systemName: "play.display")
                     .font(.system(size: metrics.points(13)))
@@ -130,8 +130,10 @@ struct ShelfView: View {
                     .accessibilityLabel("Presentation Mode on")
                     .help("Presentation Mode is on. Right-click the bar to turn it off.")
             }
+            // Keep the strip usable under pressure. A user's maximum label
+            // width should never become a minimum on a small display.
             windowArea(metrics)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(minWidth: metrics.points(TaskStripLayout.minimumWidth), maxWidth: .infinity, alignment: .leading)
                 .frame(height: metrics.height)
             if isPrimary {
                 if let error = store.actionError ?? catalog.launchError {
@@ -152,7 +154,7 @@ struct ShelfView: View {
                     .accessibilityHint("Dismisses this warning")
                 }
             }
-            controls(extensions.trailing, width: width, metrics: metrics)
+            controls(extensions.trailing, metrics: metrics)
         }
         .environment(\.shelfButtonMetrics, metrics)
         .padding(.leading, metrics.points(8))
@@ -309,7 +311,7 @@ struct ShelfView: View {
             }
     }
 
-    @ViewBuilder private func controls(_ ids: [String], width: CGFloat, metrics: ShelfMetrics) -> some View {
+    @ViewBuilder private func controls(_ ids: [String], metrics: ShelfMetrics) -> some View {
         let pins = catalog.pinnedApps.filter {
             options.pins.shows(onMain: isPrimary) || (isPrimary && catalog.modes[$0.id] == .icon)
         }
@@ -327,20 +329,24 @@ struct ShelfView: View {
         if !visible.isEmpty {
             let left = ids == extensions.leading
             if !left { Divider().frame(height: metrics.points(18)).offset(y: metrics.centerOffset) }
-            let row = HStack(spacing: metrics.points(3)) {
-                ForEach(visible, id: \.self) { id in control(id, pins: pins, metrics: metrics) }
+            let row = { (scrollPins: Bool) in
+                HStack(spacing: metrics.points(3)) {
+                    ForEach(visible, id: \.self) { id in
+                        control(id, pins: pins, scrollPins: scrollPins, metrics: metrics)
+                    }
+                }
             }
             ViewThatFits(in: .horizontal) {
-                row.fixedSize(horizontal: true, vertical: false)
-                ScrollView(.horizontal) { row }.scrollIndicators(.hidden)
-                    .frame(width: width * 0.35)
+                row(false).fixedSize(horizontal: true, vertical: false)
+                if visible.contains("pins") { row(true) }
+                ScrollView(.horizontal) { row(false) }.scrollIndicators(.hidden)
             }
             .layoutPriority(1)
             if left { Divider().frame(height: metrics.points(18)).offset(y: metrics.centerOffset) }
         }
     }
 
-    @ViewBuilder private func control(_ id: String, pins: [ShelfApp], metrics: ShelfMetrics) -> some View {
+    @ViewBuilder private func control(_ id: String, pins: [ShelfApp], scrollPins: Bool, metrics: ShelfMetrics) -> some View {
         switch id {
         case "launcher":
             Button { show(.drawer) } label: {
@@ -353,12 +359,15 @@ struct ShelfView: View {
             .accessibilityLabel("Applications")
             .help("Applications")
         case "pins":
-            if pins.count > 5 {
-                ScrollView(.horizontal) { pinButtons(pins, metrics: metrics) }
-                    .frame(width: metrics.points(162))
-                    .scrollIndicators(.automatic)
-            } else if !pins.isEmpty {
-                pinButtons(pins, metrics: metrics)
+            // Leave room for window buttons and keep the clock and mixer outside the pin scroller.
+            let iconWidth = metrics.points(30)
+            let icons = pinButtons(pins, metrics: metrics, width: iconWidth)
+            if scrollPins {
+                ScrollView(.horizontal) { icons }
+                    .frame(minWidth: iconWidth)
+                    .scrollIndicators(.hidden)
+            } else {
+                icons
             }
         case "sound":
             Button { show(.sound) } label: {
@@ -403,7 +412,7 @@ struct ShelfView: View {
             .accessibilityHidden(true)
     }
 
-    private func pinButtons(_ pins: [ShelfApp], metrics: ShelfMetrics) -> some View {
+    private func pinButtons(_ pins: [ShelfApp], metrics: ShelfMetrics, width: CGFloat) -> some View {
         HStack(spacing: metrics.points(3)) {
             ForEach(pins) { app in
                 let badged = catalog.dockBadges.contains(app.id)
@@ -418,7 +427,7 @@ struct ShelfView: View {
                         .overlay(alignment: .topTrailing) {
                             if badged { notificationDot(metrics) }
                         }
-                        .frame(width: metrics.points(30), height: metrics.buttonHeight)
+                        .frame(width: width, height: metrics.buttonHeight)
                 }
                 .buttonStyle(ShelfButtonStyle())
                 .accessibilityLabel("Open \(app.name)")

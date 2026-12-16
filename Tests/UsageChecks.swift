@@ -7,6 +7,9 @@ enum UsageChecks {
         FileHandle.standardOutput.write(Data("{\"id\":1,\"result\":{}}\n".utf8))
         guard readLine()?.contains(#""method":"initialized""#) == true,
               readLine()?.contains(#""method":"account/rateLimits/read""#) == true else { return }
+        let payload = String(repeating: "x", count: 80_000)
+        let notification = #"{"method":"notice","params":"\#(payload)"}"#
+        FileHandle.standardOutput.write(Data((notification + "\n").utf8))
         let response = #"{"id":2,"result":{"rateLimits":{"primary":{"usedPercent":26,"windowDurationMins":300}}}}"#
         FileHandle.standardOutput.write(Data((response + "\n").utf8))
     }
@@ -44,6 +47,12 @@ enum UsageChecks {
         func read(_ cache: Data?, _ history: Data?) -> UsageReading? {
             ClaudeUsage.snapshot(cache: cache, history: history)?.current.first
         }
+        let history = FileManager.default.temporaryDirectory.appending(component: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: history) }
+        let older = String(repeating: #",{"t":1,"u":{"fh":9}}"#, count: 220_000)
+        let json = #"{"version":2,"samples":[{"t":\#((now - 60) * 1000),"u":{"fh":21}}\#(older)]}"#
+        try! Data(json.utf8).write(to: history)
+        precondition(ClaudeUsage.read(cache: history.deletingLastPathComponent(), history: history)?.current.first?.percent == 21)
         let encoder = JSONEncoder()
         let cached = try! encoder.encode(both)
         precondition(read(cached, sample(60))?.percent == 13.6)

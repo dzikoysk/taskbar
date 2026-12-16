@@ -61,14 +61,14 @@ enum ClaudeUsage {
 
     static var history: URL { URL.applicationSupportDirectory.appending(path: "Claude/plan-usage-history.json") }
 
-    static func read() -> Snapshot? {
-        return snapshot(cache: load(cache, maxBytes: 4096), history: load(history, maxBytes: 4_194_304))
+    static func read(cache: URL = ClaudeUsage.cache, history: URL = ClaudeUsage.history) -> Snapshot? {
+        return snapshot(cache: load(cache, maxBytes: 4096), history: load(history))
     }
 
-    private static func load(_ file: URL, maxBytes: Int) -> Data? {
+    private static func load(_ file: URL, maxBytes: Int? = nil) -> Data? {
         guard let values = try? file.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
-              values.isRegularFile == true, let size = values.fileSize, size <= maxBytes else { return nil }
-        return try? Data(contentsOf: file)
+              values.isRegularFile == true, let size = values.fileSize, size <= (maxBytes ?? Int.max) else { return nil }
+        return try? Data(contentsOf: file, options: .mappedIfSafe)
     }
 
     static func snapshot(cache: Data?, history: Data?) -> Snapshot? {
@@ -90,11 +90,20 @@ enum ClaudeUsage {
                 let t: Double
                 let u: Usage
             }
-            let version: Int
-            let samples: [Sample]
+            enum CodingKeys: CodingKey { case version, samples }
+            var latest: Sample?
+
+            init(from decoder: Decoder) throws {
+                let fields = try decoder.container(keyedBy: CodingKeys.self)
+                guard try fields.decode(Int.self, forKey: .version) == 2 else { return }
+                var samples = try fields.nestedUnkeyedContainer(forKey: .samples)
+                while !samples.isAtEnd {
+                    let sample = try samples.decode(Sample.self)
+                    if sample.t > (latest?.t ?? -.infinity) { latest = sample }
+                }
+            }
         }
-        guard let history = try? JSONDecoder().decode(History.self, from: data), history.version == 2,
-              let sample = history.samples.max(by: { $0.t < $1.t }) else { return [] }
+        guard let sample = try? JSONDecoder().decode(History.self, from: data).latest else { return [] }
         let timestamp = sample.t / 1000
         var readings: [UsageReading] = []
         // Desktop only reports samples. Never invent a reset time for them.

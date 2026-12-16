@@ -239,6 +239,13 @@ struct ExtensionChecks {
             }
         }
         print("Concurrency: eight independent extensions processed 36 queued clicks.")
+        let burst = counters[1]
+        for _ in 0..<25 { reopened.run(burst, action: "click") }
+        try await wait { reopened.plugins[burst]?.item?.text == "Count 27" }
+        for _ in 0..<25 { reopened.run(burst, action: "click") }
+        reopened.run(burst, action: "menu:reset")
+        reopened.run(burst, action: "click")
+        try await wait { reopened.plugins[burst]?.item?.text == "Count 1" }
         let stopped = await timeout
         precondition(stopped.error?.contains("timed out") == true, "\(stopped)")
         print("Extensions: verified JS actions, access reporting, isolation, timeout, usage migration, layout and hot reload.")
