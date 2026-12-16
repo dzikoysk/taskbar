@@ -26,9 +26,9 @@ Switch directly between windows of the same app. Hover for a preview, drag to re
 
 1. Download the **DMG** from [GitHub Releases](https://github.com/dzikoysk/taskbar/releases) or [build from source](#build-from-source).
 2. Open the DMG, drag **Taskbar** to **Applications**, then open it there. If you prefer the ZIP, unzip it and move the app to the same folder.
-3. Right-click the bar and choose **Taskbar Settings → Access**. Enable **Accessibility** for window controls and optionally **Screen Recording** for previews. macOS may also ask for system audio access when you adjust an app’s volume.
+3. Follow setup to enable **Accessibility** for window controls and optionally **Screen Recording** for previews. Choose how to use the Dock, customize Taskbar and confirm whether to launch at login.
 
-Taskbar starts at login by default. Change this in **Settings → Behavior**.
+Right-click the bar and open **Taskbar Settings → Behavior** to run setup again or restore your original Dock.
 
 > [!IMPORTANT]
 > Taskbar is not notarized. If macOS blocks a download you trust, follow [Apple’s instructions](https://support.apple.com/en-us/102445).
@@ -45,5 +45,7 @@ open dist/Taskbar.app
 ```
 
 For local development, use `make dev` to build, sign and restart the copy in `dist`. `make build` compiles without replacing the app. `make test` runs the automated checks.
+
+Run `make preview-setup` to try the first-launch wizard with fresh preferences. Permission buttons simulate approval. Dock and login changes stay inside the preview.
 
 [Build and release notes](RELEASING.md) · [MIT license](LICENSE)

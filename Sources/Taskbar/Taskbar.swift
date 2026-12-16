@@ -1,14 +1,13 @@
 import AppKit
 import Combine
 import OSLog
-import ServiceManagement
 import SwiftUI
 
 #if !arch(arm64)
 #error("Taskbar requires Apple Silicon.")
 #endif
 
-#if !TASKBAR_DESKTOP_CHECK
+#if !TASKBAR_DESKTOP_CHECK && !TASKBAR_SETUP_PREVIEW
 @main
 #endif
 @MainActor
@@ -106,23 +105,8 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(quit)
         statusItem.menu = menu
         self.statusItem = statusItem
-        if LoginItem.installed(at: Bundle.main.bundleURL) {
-            let login = LoginItem.shared
-            login.configureOnce()
-            if login.failure != nil || login.needsInitialApproval {
-                let alert = NSAlert()
-                alert.messageText = login.needsInitialApproval
-                    ? "Allow Taskbar to open when you sign in?"
-                    : "Taskbar couldn’t set up automatic launch."
-                alert.informativeText = login.needsInitialApproval
-                    ? "Turn on Taskbar in Login Items. You can also do this later in Taskbar Settings → Behavior."
-                    : "You can still use Taskbar. To start it when you sign in, add Taskbar under Open at Login in System Settings or retry in Taskbar Settings → Behavior."
-                alert.addButton(withTitle: "Open Login Items…")
-                alert.addButton(withTitle: "Later")
-                if alert.runModal() == .alertFirstButtonReturn {
-                    SMAppService.openSystemSettingsLoginItems()
-                }
-            }
+        if LoginItem.installed(at: Bundle.main.bundleURL), LoginItem.shared.needsSetup {
+            panels.showSetup()
         }
     }
 
@@ -167,6 +151,8 @@ final class ScreenPanels: NSObject, NSWindowDelegate {
     private var panels: [CGDirectDisplayID: ShelfPanel] = [:]
     private var layoutSubscription: AnyCancellable?
     private var modeSubscription: AnyCancellable?
+    private let dock = DockController()
+    private var setupWindow: NSWindow?
     private var settingsWindow: NSWindow?
     private var openPopup: (id: UUID, kind: ShelfPopup, display: CGDirectDisplayID, panel: NSPanel)?
 
@@ -188,7 +174,10 @@ final class ScreenPanels: NSObject, NSWindowDelegate {
             // Published emits before the catalog changes. Apply the incoming rules immediately.
             if visibility.isPresenting != self.catalog.isPresenting {
                 self.closePopup()
-                if visibility.isPresenting { self.settingsWindow?.close() }
+                if visibility.isPresenting {
+                    self.settingsWindow?.close()
+                    self.setupWindow?.close()
+                }
             }
             self.previews.dismiss()
             self.store.setVisibility(visibility)
@@ -280,6 +269,8 @@ final class ScreenPanels: NSObject, NSWindowDelegate {
         closePopup()
         settingsWindow?.close()
         settingsWindow = nil
+        setupWindow?.close()
+        setupWindow = nil
         previews.dismiss()
         panels.values.forEach { $0.orderOut(nil) }
         panels.removeAll()
@@ -330,6 +321,33 @@ final class ScreenPanels: NSObject, NSWindowDelegate {
         showPopup(.drawer, on: store.primaryDisplayID)
     }
 
+    func showSetup() {
+        closePopup()
+        previews.dismiss()
+        settingsWindow?.close()
+        if setupWindow == nil {
+            let setup = TaskbarSetup(access: WindowAccessSettings(store: store), dock: dock) { [weak self] in
+                self?.setupWindow?.close()
+            }
+            let window = NSWindow(contentViewController: NSHostingController(rootView: setup))
+            window.styleMask = [.titled, .closable, .miniaturizable]
+            window.title = "Set Up Taskbar"
+            window.isReleasedWhenClosed = false
+            window.delegate = self
+            window.center()
+            setupWindow = window
+        }
+        NSApp.activate()
+        setupWindow?.deminiaturize(nil)
+        setupWindow?.makeKeyAndOrderFront(nil)
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        if let window = notification.object as? NSWindow, window === setupWindow {
+            setupWindow = nil
+        }
+    }
+
     func showSettings() {
         // Report a blocked open even if the main queue never recovers.
         let watchdog = DispatchWorkItem {
@@ -342,7 +360,8 @@ final class ScreenPanels: NSObject, NSWindowDelegate {
         previews.dismiss()
         if settingsWindow == nil {
             let settings = TaskbarSettings(catalog: catalog, store: store, shortcuts: shortcuts, updates: updates,
-                                           extensions: extensions)
+                                           extensions: extensions, dock: dock,
+                                           showSetup: { [weak self] in self?.showSetup() })
             let window = NSWindow(contentViewController: NSHostingController(rootView: settings))
             window.styleMask = [.titled, .closable, .miniaturizable]
             window.title = "Taskbar Settings"

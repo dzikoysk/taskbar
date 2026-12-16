@@ -53,8 +53,8 @@
         <h2>Installation</h2>
         <p>Download the <a href="https://github.com/dzikoysk/taskbar/releases">DMG from GitHub Releases</a>. Open it, drag Taskbar to Applications and eject the disk image. If you downloaded the ZIP, unzip it and move Taskbar to Applications.</p>
         <p>These builds have no Apple Developer ID or notarization. If macOS blocks the first launch, review <a href="https://support.apple.com/en-us/102445">Apple’s guidance</a> and proceed only if you trust the source. Stop if macOS reports malware or damage.</p>
-        <p>Open Taskbar from Applications. It starts automatically the next time you sign in. If macOS asks for approval, click <strong>Open Login Items</strong> and enable Taskbar.</p>
-        <p>Right-click the bar to open <strong>Taskbar Settings</strong>. To disable automatic startup, uncheck <strong>Behavior → Launch at login</strong>.</p>
+        <p>Open Taskbar from Applications. Setup walks you through window permissions, the <a href="#dock">macOS Dock</a>, appearance and automatic startup. Launch at login is selected by default and takes effect when you click <strong>Finish</strong>. If macOS asks for approval, click <strong>Open Login Items</strong> and enable Taskbar.</p>
+        <p>Right-click the bar and open <strong>Taskbar Settings → Behavior → Open Setup</strong> to run setup again. Skipping setup leaves login unchanged. Changes already made to appearance and the Dock stay in effect.</p>
         <h3>Build from source</h3>
         <p>Check that you have Swift 6.2 or later with <code>swift --version</code>. To install the Command Line Tools, run <code>xcode-select --install</code>.</p>
         <p>Run these commands in Terminal. If you already cloned the <a href="https://github.com/dzikoysk/taskbar">repository</a>, skip the first two lines and start in the project folder.</p>
@@ -87,7 +87,9 @@ open dist/Taskbar.app</code></pre></div>
           <dt>Show Desktop</dt><dd>Click the narrow strip at the far right to minimize eligible windows on all displays. Click again to undo. If you open or restore a window yourself, the next click shows the desktop again. In <a href="#presentation">Presentation Mode</a>, undo restores only windows from selected apps.</dd>
         </dl>
         <h3 id="dock">Using Taskbar with the macOS Dock</h3>
-        <p>Taskbar leaves the Dock settings alone. At the bottom, Taskbar sits above a visible Dock. For a single Windows-style taskbar, open <strong>System Settings → Desktop &amp; Dock</strong> and turn on <strong>Automatically hide and show the Dock</strong>. You can also move the Dock to the left or right.</p>
+        <p>Taskbar sits above a visible Dock at the bottom of the screen. In setup, choose <strong>Move Dock Left and Auto-Hide</strong> to free the bottom edge. You can also move Taskbar to the top or continue without changing the Dock.</p>
+        <p>In <strong>Taskbar Settings → Behavior</strong>, click <strong>Load Dock Settings</strong> to choose a side and toggle auto-hide. Allow Taskbar to control System Events if macOS asks. You can also change the Dock manually in System Settings → Desktop &amp; Dock.</p>
+        <p>Taskbar saves the position and auto-hide setting before its first change. Click <strong>Restore Original Dock</strong> to restore both, including any settings you changed manually since then. After restoration, Taskbar saves a new starting point the next time it changes the Dock.</p>
         <p>To keep an app on the right without listing its windows, choose <a href="#customize">Always as icon</a>.</p>
       </section>
       <section id="slots">
@@ -231,7 +233,7 @@ below 20% and opens Battery settings when clicked.</code></pre></div>
         <p>Sparkle verifies the feed and download signatures. A pending update can still install when you quit after changing your settings. To cancel it, choose <strong>Check for Updates</strong> and skip that version.</p>
         <p>For a regular source build, quit Taskbar from the menu bar. Pull the latest changes in your checkout, repeat the build and replace your installed copy before opening it.</p>
         <p>To reuse a signing identity, put its 40-character certificate fingerprint in <code>~/Library/Application Support/Taskbar/signing-identity.sha1</code>. Keep the private key in Keychain. See the <a href="https://github.com/dzikoysk/taskbar/blob/main/RELEASING.md#rebuilding-and-checks">build notes</a> for signing options.</p>
-        <p>To uninstall, turn off Launch at login in Behavior, quit Taskbar, revoke its permissions, remove any Claude Code status line command for Taskbar and delete the app. You can then remove its Application Support folder and preferences if you no longer need them.</p>
+        <p>To uninstall, restore the original Dock if you want it back, turn off Launch at login in Behavior, quit Taskbar, revoke its permissions, remove any Claude Code status line command for Taskbar and delete the app. You can then remove its Application Support folder and preferences if you no longer need them.</p>
         <a class="back" href="#main">Back to top ↑</a>
       </section>
     </article>

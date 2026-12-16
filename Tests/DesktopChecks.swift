@@ -62,6 +62,11 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
         try require(LoginItem.installed(at: URL.homeDirectory.appending(path: "Applications/Taskbar.app")), "User install missed")
         try require(!LoginItem.installed(at: URL(filePath: "/Applications-old/Taskbar.app")), "Wrong path accepted")
         try require(!LoginItem.installed(at: URL(filePath: "/tmp/Taskbar.app")), "Temporary app registered")
+        let optOut = LoginItem(service: service, defaults: defaults)
+        try require(optOut.needsSetup, "New install missed setup")
+        optOut.configureOnce(enable: false)
+        try require(!launch().needsSetup && service.registrations == 0, "Skipping setup registered at login")
+        defaults.removePersistentDomain(forName: panelSuite)
         service.status = .notFound
         let first = launch()
         try require(first.status == .enabled && service.registrations == 1, "First login setup failed")
@@ -84,6 +89,84 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
         pending.refresh()
         try require(pending.status == .enabled, "External approval missed")
         print("Login: verified install locations, first launch, opt-out, errors, retry and external approval.")
+    }
+
+    private func checkSetup() async throws {
+        let suite = "io.taskbar.setup-test." + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let initial = DockPreferences(edge: .bottom, autoHide: false)
+        var live = initial
+        var denied = true
+        var failAfterMove = false
+        var writes = 0
+        var reads = 0
+        func controller() -> DockController {
+            DockController(defaults: defaults) { target in
+                if denied { throw CocoaError(.fileReadNoPermission) }
+                if let target {
+                    writes += 1
+                    live.edge = target.edge
+                    if failAfterMove { throw CocoaError(.fileWriteUnknown) }
+                    live.autoHide = target.autoHide
+                } else {
+                    reads += 1
+                }
+                return live
+            }
+        }
+        let dock = controller()
+        await dock.perform(.moveAndHide)
+        try require(dock.error != nil && dock.original == nil && writes == 0, "Denied access changed Dock")
+        denied = false
+        await dock.perform(.read)
+        await dock.perform(.edge(.bottom))
+        try require(dock.current == initial && dock.original == nil && writes == 0, "Read captured a backup")
+        failAfterMove = true
+        await dock.perform(.moveAndHide)
+        try require(dock.error != nil && live.edge == .left && dock.original == initial, "Lost partial change")
+        failAfterMove = false
+        await dock.perform(.moveAndHide)
+        await dock.perform(.edge(.right))
+        live.edge = .bottom
+        await dock.perform(.hide(false))
+        try require(live == initial && dock.original == initial, "Overwrote an external Dock change")
+        await dock.perform(.moveAndHide)
+        let reopened = controller()
+        try require(reopened.original == initial, "Original Dock lost after relaunch")
+        failAfterMove = true
+        await reopened.perform(.restore)
+        try require(reopened.original == initial && reopened.error != nil, "Failed restore lost backup")
+        failAfterMove = false
+        await reopened.perform(.restore)
+        try require(live == initial && controller().original == nil, "Restore did not clear the backup")
+
+        final class Service: LoginService {
+            var status = SMAppService.Status.notRegistered
+            func register() throws { status = .enabled }
+            func unregister() { status = .notRegistered }
+        }
+        let login = LoginItem(service: Service(), defaults: defaults)
+        let previousReads = reads
+        var finished = false
+        let view = TaskbarSetup(access: WindowAccessSettings(store: store), dock: reopened, login: login, installed: true) { finished = true }
+        let panel = NSWindow(contentViewController: NSHostingController(rootView: view.defaultAppStorage(defaults)))
+        panel.isReleasedWhenClosed = false
+        defer { panel.close() }
+        panel.makeKeyAndOrderFront(nil)
+        for step in 1...4 {
+            try await Task.sleep(for: .milliseconds(200))
+            try require(!finished && login.needsSetup, "Setup finished early at step \(step)")
+            guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber,
+                context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false,
+                keyCode: 36) else { throw Failure("Missing setup Return event") }
+            panel.sendEvent(event)
+        }
+        try await Task.sleep(for: .milliseconds(200))
+        try require(finished && login.status == .enabled && !login.needsSetup, "Setup did not finish")
+        try require(reads == previousReads && live == initial, "Wizard touched Dock without consent")
+        print("Setup: verified four steps, login, Dock consent, partial failure, persistence and restore.")
     }
 
     // Exercise the filter without installing a tap or posting system events.
@@ -129,6 +212,7 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
     private func run() async throws {
         defer { UserDefaults.standard.removePersistentDomain(forName: panelSuite) }
         try checkLoginItem()
+        try await checkSetup()
         try checkLauncherTap()
         try await checkSlotFilter()
         try await checkNumberReveal()

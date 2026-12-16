@@ -16,7 +16,7 @@ final class LoginItem: ObservableObject {
     private let service: any LoginService
     private let defaults: UserDefaults
     private let handled = "loginItemSetupHandled"
-    private(set) var needsInitialApproval = false
+    var needsSetup: Bool { !defaults.bool(forKey: handled) }
     @Published private(set) var status: SMAppService.Status
     @Published private(set) var failure: String?
 
@@ -34,16 +34,16 @@ final class LoginItem: ObservableObject {
         }
     }
 
-    func configureOnce() {
+    func configureOnce(enable: Bool = true) {
         guard !defaults.bool(forKey: handled) else { return }
         // Never reconstruct a preference from a previous launch. The user can
         // remove an item directly in System Settings between launches.
         defaults.set(true, forKey: handled)
         refresh()
+        guard enable else { return }
         // A fresh bundle can report notFound until the first registration.
         if status == .notRegistered || status == .notFound {
             setEnabled(true)
-            needsInitialApproval = status == .requiresApproval
         }
     }
 

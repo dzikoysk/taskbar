@@ -62,12 +62,8 @@ struct TaskbarSettings: View {
     let updates: AppUpdates
     let extensions: ExtensionStore
     var options = BarOptions()
-    var colors = ShelfAppearance()
-    @AppStorage(BarLayout.positionKey) private var position = BarLayout.Position.bottom
-    @AppStorage(BarLayout.heightKey) private var height = BarLayout.heights.lowerBound
-    @AppStorage(ShelfMetrics.roundedKey) private var roundedButtons = true
-    @AppStorage(ShelfMetrics.marginKey) private var margin = ShelfMetrics.defaultMargin
-    @AppStorage(TaskStripLayout.widthKey) private var buttonLimit = Int(TaskStripLayout.maximumWidth)
+    let dock: DockController
+    let showSetup: () -> Void
     @State private var section = 0
     @State private var search = ""
     @State private var customizedOnly = false
@@ -94,7 +90,7 @@ struct TaskbarSettings: View {
             case 4: UpdateSettings(updates: updates)
             case 5: LayoutSettings(store: extensions, manage: { section = 6 })
             case 6: ExtensionSettings(store: extensions)
-            default: ScrollView { appearance.padding(.horizontal, 4) }
+            default: ScrollView { AppearanceSettings().padding(.horizontal, 4) }
             }
         }
         .padding(.horizontal, 22)
@@ -103,191 +99,15 @@ struct TaskbarSettings: View {
         .onExitCommand { NSApp.keyWindow?.close() }
     }
 
-    private var appearance: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Color theme").font(.headline)
-            HStack(spacing: 12) {
-                ForEach(TaskbarTheme.allCases, id: \.self) { theme in
-                    let palette = theme.palette(custom: colors.custom)
-                    Button { colors.theme = theme } label: {
-                        VStack(spacing: 7) {
-                            HStack(spacing: 8) {
-                                Image(systemName: colors.launcherIcon.rawValue)
-                                Capsule().fill(palette.accent.opacity(0.55)).frame(height: 15)
-                                if colors.theme == theme { Image(systemName: "checkmark.circle.fill") }
-                            }
-                            .padding(12)
-                            .foregroundStyle(palette.symbol)
-                            .frame(maxWidth: .infinity, minHeight: 48)
-                            .background(palette.background, in: RoundedRectangle(cornerRadius: 9))
-                            .overlay {
-                                RoundedRectangle(cornerRadius: 9)
-                                    .strokeBorder(colors.theme == theme ? Color.accentColor : .clear, lineWidth: 2)
-                            }
-                            Text(theme.rawValue).font(.callout)
-                        }
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(theme.rawValue)
-                    .accessibilityAddTraits(colors.theme == theme ? .isSelected : [])
-                }
-            }
-
-            HStack(spacing: 18) {
-                ColorPicker("Background", selection: colors.color(\.backgroundRGB), supportsOpacity: false)
-                    .fixedSize()
-                ColorPicker("Accent", selection: colors.color(\.accentRGB), supportsOpacity: false)
-                    .fixedSize()
-                Spacer()
-                Picker("Background style", selection: colors.$material) {
-                    ForEach(BarMaterial.allCases, id: \.self) { style in
-                        Text(style.rawValue).tag(style)
-                    }
-                }
-                .labelsHidden()
-                .pickerStyle(.segmented)
-                .fixedSize()
-            }
-            if colors.reduceTransparency && colors.material != .solid {
-                Text("Reduce Transparency is on in System Settings, so the bar stays solid.")
-                    .font(.callout).foregroundStyle(.secondary)
-            } else if colors.material == .transparent {
-                HStack(spacing: 14) {
-                    Text("Opacity").frame(width: 116, alignment: .leading)
-                    Slider(value: colors.$opacity, in: 0...1)
-                        .accessibilityLabel("Background opacity")
-                    Text(colors.opacity, format: .percent.precision(.fractionLength(0)))
-                        .monospacedDigit().frame(width: 52, alignment: .trailing)
-                }
-            } else {
-                Text("Changing a color saves it in Custom. Text adjusts to the background.")
-                    .font(.callout).foregroundStyle(.secondary)
-            }
-            Divider()
-            Text("Taskbar controls").font(.headline)
-            shortcut("Applications button", symbol: colors.launcherIcon.rawValue, placement: options.launcher)
-            shortcut("Pinned shortcuts", symbol: "pin", placement: options.pins)
-            shortcut("Audio mixer", symbol: "speaker.wave.2", placement: options.sound)
-            shortcut("Clock and calendar", symbol: "clock", placement: options.clock)
-            shortcut("Show Desktop", symbol: "macwindow", placement: options.desktop)
-            Label("Other displays share these settings. Window buttons stay on their own display.", systemImage: "display.2")
-                .foregroundStyle(.secondary)
-                .font(.callout)
-                .fixedSize(horizontal: false, vertical: true)
-            Divider()
-            barStyle
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private var barStyle: some View {
-        let scaledWidth = Int((CGFloat(buttonLimit) * BarLayout(height: height).scale).rounded())
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text("Taskbar style").font(.headline)
-                Spacer()
-                Button("Reset") {
-                    height = BarLayout.heights.lowerBound
-                    position = .bottom
-                    roundedButtons = true
-                    margin = ShelfMetrics.defaultMargin
-                    buttonLimit = Int(TaskStripLayout.maximumWidth)
-                    colors.launcherIcon = .grid
-                }
-                .controlSize(.small)
-                .disabled(height == BarLayout.heights.lowerBound && position == .bottom &&
-                          roundedButtons && margin == ShelfMetrics.defaultMargin &&
-                          buttonLimit == Int(TaskStripLayout.maximumWidth) && colors.launcherIcon == .grid)
-                .help("Restore the default position, size, button style and app menu icon")
-            }
-            VStack(spacing: 8) {
-                HStack(spacing: 14) {
-                    Text("Position").frame(width: 116, alignment: .leading)
-                    HStack {
-                        Picker("Position", selection: $position) {
-                            Text("Bottom").tag(BarLayout.Position.bottom)
-                            Text("Top").tag(BarLayout.Position.top)
-                        }
-                        .labelsHidden()
-                        .frame(width: 156)
-                        Spacer()
-                        Picker("App menu icon", selection: colors.$launcherIcon) {
-                            ForEach(LauncherIcon.allCases, id: \.self) { icon in
-                                Image(systemName: icon.rawValue).accessibilityLabel(icon.title)
-                                    .help(icon.title).tag(icon)
-                            }
-                        }
-                        .fixedSize()
-                    }
-                    .pickerStyle(.segmented)
-                }
-                HStack(spacing: 14) {
-                    Text("Height").frame(width: 116, alignment: .leading)
-                    Slider(value: Binding(get: { Double(height) }, set: { height = Int(($0 / 2).rounded()) * 2 }),
-                           in: Double(BarLayout.heights.lowerBound)...Double(BarLayout.heights.upperBound))
-                        .accessibilityLabel("Taskbar height")
-                        .accessibilityValue("\(height) points")
-                    Text("\(height) pt").frame(width: 52, alignment: .trailing)
-                }
-                HStack(spacing: 14) {
-                    Text("Max button width").frame(width: 116, alignment: .leading)
-                    Slider(value: Binding(get: { Double(buttonLimit) }, set: { buttonLimit = Int($0.rounded()) }),
-                           in: Double(TaskStripLayout.widths.lowerBound)...Double(TaskStripLayout.widths.upperBound))
-                        .accessibilityLabel("Maximum window button width")
-                        .accessibilityValue("\(scaledWidth) points")
-                        .help("Scales with the bar height. Buttons shrink to fit more windows.")
-                    Text("\(scaledWidth) pt").frame(width: 52, alignment: .trailing)
-                }
-                HStack(spacing: 14) {
-                    Text("Button margin").frame(width: 116, alignment: .leading)
-                    Stepper("\(margin) px", value: $margin, in: ShelfMetrics.margins)
-                        .fixedSize()
-                        .accessibilityLabel("Button margin")
-                        .accessibilityValue("\(margin) pixels")
-                        .help("Sets the space above and below buttons, excluding the border.")
-                    Spacer()
-                    Toggle("Rounded corners", isOn: $roundedButtons)
-                        .toggleStyle(.switch)
-                        .controlSize(.small)
-                        .help("Turn off with a 0 px margin for full-height rectangular buttons.")
-                }
-            }
-            .monospacedDigit()
-        }
-    }
-
-    private func shortcut(_ name: String, symbol: String, placement: ControlPlacement) -> some View {
-        HStack(spacing: 10) {
-            Image(systemName: symbol).frame(width: 18).foregroundStyle(.secondary)
-            Text(name)
-            Spacer()
-            placement.picker(name)
-        }
-    }
-
     private var access: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("Window access").font(.headline)
-            Text("Accessibility lets Taskbar read window titles, switch and resize windows, check Dock badges and handle Command shortcuts.")
-            if store.isTrusted {
-                Label("Accessibility enabled", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
-            } else {
-                Button("Open Accessibility Settings…", action: store.openAccessibilitySettings)
-            }
-            Divider()
-            Text("Window thumbnails").font(.headline)
-            Text("Screen Recording lets Taskbar capture individual windows for previews. It saves no audio or video files. Quit and reopen Taskbar after changing this permission.")
-            if CGPreflightScreenCaptureAccess() {
-                Label("Screen Recording enabled", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
-            } else {
-                Button("Open Screen Recording Settings…", action: WindowPreviews.openCaptureSettings)
-            }
+            WindowAccessSettings(store: store)
             Divider()
             Text("Audio mixer").font(.headline)
             Text("Adjusting an app’s volume may require system audio access. Taskbar processes audio locally and never saves it.")
             Divider()
-            Text("Spotify").font(.headline)
-            Text("macOS may ask for Automation access the first time you use a Spotify playback button.")
+            Text("Automation").font(.headline)
+            Text("Taskbar asks to control System Events for Dock settings and Spotify for playback controls when you use them.")
             Spacer(minLength: 0)
             Text("Review or revoke access in System Settings under Privacy & Security.")
                 .font(.callout).foregroundStyle(.secondary)
@@ -303,7 +123,14 @@ struct TaskbarSettings: View {
 
     private var behaviorOptions: some View {
         VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("Taskbar setup").font(.headline)
+                Spacer()
+                Button("Open Setup…", action: showSetup)
+            }
             LoginItemSettings()
+            Divider()
+            DockSettings(dock: dock)
             Divider()
             Text("Keyboard shortcuts").font(.headline)
             VStack(alignment: .leading, spacing: 5) {
@@ -452,6 +279,224 @@ struct AppModeMenu: View {
             AppModePicker(catalog: catalog, app: app).pickerStyle(.inline)
             Divider()
             PresentationChoice(catalog: catalog, app: app, title: "Show in Presentation Mode")
+        }
+    }
+}
+
+struct WindowAccessSettings: View {
+    @ObservedObject var store: WindowStore
+    @State private var recording = false
+
+    var body: some View {
+        WindowAccessControls(trusted: store.isTrusted, recording: recording,
+                             openAccessibility: store.openAccessibilitySettings,
+                             openRecording: WindowPreviews.openCaptureSettings)
+        .onAppear { recording = CGPreflightScreenCaptureAccess() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            recording = CGPreflightScreenCaptureAccess()
+        }
+    }
+}
+
+struct WindowAccessControls: View {
+    let trusted: Bool
+    let recording: Bool
+    let openAccessibility: () -> Void
+    let openRecording: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Window access").font(.headline)
+            Text("Accessibility lets Taskbar read window titles, switch and resize windows, check Dock badges and handle Command shortcuts.")
+            if trusted {
+                Label("Accessibility enabled", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+            } else {
+                Button("Open Accessibility Settings…", action: openAccessibility)
+            }
+            Divider()
+            Text("Window thumbnails").font(.headline)
+            Text("Screen Recording lets Taskbar capture individual windows for previews. It saves no audio or video files. Quit and reopen Taskbar after changing this permission.")
+            if recording {
+                Label("Screen Recording enabled", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+            } else {
+                Button("Open Screen Recording Settings…", action: openRecording)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+struct AppearanceSettings: View {
+    var setup = false
+    var options = BarOptions()
+    var colors = ShelfAppearance()
+    @AppStorage(BarLayout.positionKey) private var position = BarLayout.Position.bottom
+    @AppStorage(BarLayout.heightKey) private var height = BarLayout.heights.lowerBound
+    @AppStorage(ShelfMetrics.roundedKey) private var roundedButtons = true
+    @AppStorage(ShelfMetrics.marginKey) private var margin = ShelfMetrics.defaultMargin
+    @AppStorage(TaskStripLayout.widthKey) private var buttonLimit = Int(TaskStripLayout.maximumWidth)
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Color theme").font(.headline)
+            HStack(spacing: 12) {
+                ForEach(TaskbarTheme.allCases, id: \.self) { theme in
+                    let palette = theme.palette(custom: colors.custom)
+                    Button { colors.theme = theme } label: {
+                        VStack(spacing: 7) {
+                            HStack(spacing: 8) {
+                                Image(systemName: colors.launcherIcon.rawValue)
+                                Capsule().fill(palette.accent.opacity(0.55)).frame(height: 15)
+                                if colors.theme == theme { Image(systemName: "checkmark.circle.fill") }
+                            }
+                            .padding(12)
+                            .foregroundStyle(palette.symbol)
+                            .frame(maxWidth: .infinity, minHeight: 48)
+                            .background(palette.background, in: RoundedRectangle(cornerRadius: 9))
+                            .overlay {
+                                RoundedRectangle(cornerRadius: 9)
+                                    .strokeBorder(colors.theme == theme ? Color.accentColor : .clear, lineWidth: 2)
+                            }
+                            Text(theme.rawValue).font(.callout)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(theme.rawValue)
+                    .accessibilityAddTraits(colors.theme == theme ? .isSelected : [])
+                }
+            }
+
+            HStack(spacing: 18) {
+                ColorPicker("Background", selection: colors.color(\.backgroundRGB), supportsOpacity: false)
+                    .fixedSize()
+                ColorPicker("Accent", selection: colors.color(\.accentRGB), supportsOpacity: false)
+                    .fixedSize()
+                Spacer()
+                Picker("Background style", selection: colors.$material) {
+                    ForEach(BarMaterial.allCases, id: \.self) { style in
+                        Text(style.rawValue).tag(style)
+                    }
+                }
+                .labelsHidden()
+                .pickerStyle(.segmented)
+                .fixedSize()
+            }
+            if colors.reduceTransparency && colors.material != .solid {
+                Text("Reduce Transparency is on in System Settings, so the bar stays solid.")
+                    .font(.callout).foregroundStyle(.secondary)
+            } else if colors.material == .transparent {
+                HStack(spacing: 14) {
+                    Text("Opacity").frame(width: 116, alignment: .leading)
+                    Slider(value: colors.$opacity, in: 0...1)
+                        .accessibilityLabel("Background opacity")
+                    Text(colors.opacity, format: .percent.precision(.fractionLength(0)))
+                        .monospacedDigit().frame(width: 52, alignment: .trailing)
+                }
+            } else {
+                Text("Changing a color saves it in Custom. Text adjusts to the background.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+            if !setup {
+                Divider()
+                Text("Taskbar controls").font(.headline)
+                shortcut("Applications button", symbol: colors.launcherIcon.rawValue, placement: options.launcher)
+                shortcut("Pinned shortcuts", symbol: "pin", placement: options.pins)
+                shortcut("Audio mixer", symbol: "speaker.wave.2", placement: options.sound)
+                shortcut("Clock and calendar", symbol: "clock", placement: options.clock)
+                shortcut("Show Desktop", symbol: "macwindow", placement: options.desktop)
+                Label("Other displays share these settings. Window buttons stay on their own display.", systemImage: "display.2")
+                    .foregroundStyle(.secondary)
+                    .font(.callout)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Divider()
+            barStyle
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var barStyle: some View {
+        let scaledWidth = Int((CGFloat(buttonLimit) * BarLayout(height: height).scale).rounded())
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("Taskbar style").font(.headline)
+                Spacer()
+                Button("Reset") {
+                    height = BarLayout.heights.lowerBound
+                    position = .bottom
+                    roundedButtons = true
+                    margin = ShelfMetrics.defaultMargin
+                    buttonLimit = Int(TaskStripLayout.maximumWidth)
+                    colors.launcherIcon = .grid
+                }
+                .controlSize(.small)
+                .disabled(height == BarLayout.heights.lowerBound && position == .bottom &&
+                          roundedButtons && margin == ShelfMetrics.defaultMargin &&
+                          buttonLimit == Int(TaskStripLayout.maximumWidth) && colors.launcherIcon == .grid)
+                .help("Restore the default position, size, button style and app menu icon")
+            }
+            VStack(spacing: 8) {
+                HStack(spacing: 14) {
+                    Text("Position").frame(width: 116, alignment: .leading)
+                    HStack {
+                        Picker("Position", selection: $position) {
+                            Text("Bottom").tag(BarLayout.Position.bottom)
+                            Text("Top").tag(BarLayout.Position.top)
+                        }
+                        .labelsHidden()
+                        .frame(width: 156)
+                        Spacer()
+                        Picker("App menu icon", selection: colors.$launcherIcon) {
+                            ForEach(LauncherIcon.allCases, id: \.self) { icon in
+                                Image(systemName: icon.rawValue).accessibilityLabel(icon.title)
+                                    .help(icon.title).tag(icon)
+                            }
+                        }
+                        .fixedSize()
+                    }
+                    .pickerStyle(.segmented)
+                }
+                HStack(spacing: 14) {
+                    Text("Height").frame(width: 116, alignment: .leading)
+                    Slider(value: Binding(get: { Double(height) }, set: { height = Int(($0 / 2).rounded()) * 2 }),
+                           in: Double(BarLayout.heights.lowerBound)...Double(BarLayout.heights.upperBound))
+                        .accessibilityLabel("Taskbar height")
+                        .accessibilityValue("\(height) points")
+                    Text("\(height) pt").frame(width: 52, alignment: .trailing)
+                }
+                HStack(spacing: 14) {
+                    Text("Max button width").frame(width: 116, alignment: .leading)
+                    Slider(value: Binding(get: { Double(buttonLimit) }, set: { buttonLimit = Int($0.rounded()) }),
+                           in: Double(TaskStripLayout.widths.lowerBound)...Double(TaskStripLayout.widths.upperBound))
+                        .accessibilityLabel("Maximum window button width")
+                        .accessibilityValue("\(scaledWidth) points")
+                        .help("Scales with the bar height. Buttons shrink to fit more windows.")
+                    Text("\(scaledWidth) pt").frame(width: 52, alignment: .trailing)
+                }
+                HStack(spacing: 14) {
+                    Text("Button margin").frame(width: 116, alignment: .leading)
+                    Stepper("\(margin) px", value: $margin, in: ShelfMetrics.margins)
+                        .fixedSize()
+                        .accessibilityLabel("Button margin")
+                        .accessibilityValue("\(margin) pixels")
+                        .help("Sets the space above and below buttons, excluding the border.")
+                    Spacer()
+                    Toggle("Rounded corners", isOn: $roundedButtons)
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+                        .help("Turn off with a 0 px margin for full-height rectangular buttons.")
+                }
+            }
+            .monospacedDigit()
+        }
+    }
+
+    private func shortcut(_ name: String, symbol: String, placement: ControlPlacement) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: symbol).frame(width: 18).foregroundStyle(.secondary)
+            Text(name)
+            Spacer()
+            placement.picker(name)
         }
     }
 }
