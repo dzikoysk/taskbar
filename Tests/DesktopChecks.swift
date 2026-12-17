@@ -402,6 +402,7 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
                     if failAfterMove { throw CocoaError(.fileWriteUnknown) }
                     live.autoHide = target.autoHide
                     live.revealDelay = target.revealDelay
+                    live.noBouncing = target.noBouncing
                 } else {
                     reads += 1
                 }
@@ -470,7 +471,7 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
         try await Task.sleep(for: .milliseconds(200))
         try require(finished && login.status == .enabled && reads == previousReads, "Permission repair changed setup")
         await reopened.perform(.visibility(.hidden))
-        try require(live.visibility == .hidden && live.autoHide, "Always Hidden did not enable auto-hide")
+        try require(live.visibility == .hidden && live.autoHide && live.noBouncing == true, "Always Hidden did not enable auto-hide")
         await reopened.perform(.edge(.right))
         try require(live.visibility == .hidden, "Moving the Dock lost Always Hidden")
         await controller().perform(.restore)
@@ -487,6 +488,28 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
         live.revealDelay = 0.6
         await controller().perform(.restore)
         try require(live.revealDelay == 0.6, "Restore overwrote a newer external delay")
+
+        for flag: Bool? in [nil, false, true] {
+            live.noBouncing = flag
+            await controller().perform(.visibility(.hidden))
+            try require(live.noBouncing == true, "Dock bouncing still enabled")
+            await controller().perform(.visibility(.automatic))
+            try require(live.noBouncing == flag, "Original bounce preference lost")
+            await controller().perform(.restore)
+        }
+        live = initial
+        defaults.set(try JSONEncoder().encode(initial), forKey: "originalDockPreferences")
+        defaults.set(Data("null".utf8), forKey: "dockDelayBeforeAlwaysHidden")
+        live.autoHide = true
+        live.revealDelay = DockPreferences.hiddenDelay
+        await controller().perform(.visibility(.hidden))
+        try require(live.noBouncing == true, "Existing 0.6.1 setting was not upgraded")
+        await controller().perform(.restore)
+        try require(live == initial, "Upgraded Dock preferences did not restore")
+        await controller().perform(.visibility(.hidden))
+        live.noBouncing = false
+        await controller().perform(.restore)
+        try require(live.noBouncing == false, "Overwrote an external bounce preference")
 
         print("Setup: verified four steps, login, Dock consent, partial failure, persistence and restore.")
     }

@@ -6,6 +6,7 @@ struct DockPreferences: Codable, Equatable, Sendable {
     var autoHide: Bool
 
     var revealDelay: Double?
+    var noBouncing: Bool?
 
     enum Visibility: String, CaseIterable {
         case visible = "Visible"
@@ -25,6 +26,17 @@ struct DockPreferences: Codable, Equatable, Sendable {
     private static let domain = "com.apple.dock"
     private static let delayKey = "autohide-delay"
 
+    private static let bounceKey = "no-bouncing"
+
+    static func readNoBouncing() throws -> Bool? {
+        guard let value = CFPreferencesCopyValue(bounceKey as CFString, domain as CFString,
+                                                 kCFPreferencesCurrentUser, kCFPreferencesAnyHost) else { return nil }
+        guard let flag = value as? Bool else {
+            throw Failure(message: "Couldn’t read the Dock bounce setting.")
+        }
+        return flag
+    }
+
     static func readDelay() throws -> Double? {
         guard CFPreferencesAppSynchronize(domain as CFString) else {
             throw Failure(message: "Couldn’t load the Dock reveal delay.")
@@ -37,20 +49,29 @@ struct DockPreferences: Codable, Equatable, Sendable {
         return seconds
     }
 
-    static func setDelay(_ seconds: Double?) throws {
-        guard try readDelay() != seconds else { return }
+    func applyOverrides() throws {
+        let delayChanged = try Self.readDelay() != revealDelay
+        let bounceChanged = try Self.readNoBouncing() != noBouncing
+        guard delayChanged || bounceChanged else { return }
+        let domain = Self.domain
         guard let dock = NSRunningApplication.runningApplications(withBundleIdentifier: domain).first,
               dock.processIdentifier > 0 else {
             throw Failure(message: "Wait for the Dock to finish starting, then try again.")
         }
-        CFPreferencesSetValue(delayKey as CFString, seconds.map { NSNumber(value: $0) },
-                              domain as CFString, kCFPreferencesCurrentUser, kCFPreferencesAnyHost)
+        if delayChanged {
+            CFPreferencesSetValue(Self.delayKey as CFString, revealDelay.map { NSNumber(value: $0) },
+                                  domain as CFString, kCFPreferencesCurrentUser, kCFPreferencesAnyHost)
+        }
+        if bounceChanged {
+            CFPreferencesSetValue(Self.bounceKey as CFString, noBouncing.map { NSNumber(value: $0) },
+                                  domain as CFString, kCFPreferencesCurrentUser, kCFPreferencesAnyHost)
+        }
         guard CFPreferencesSynchronize(domain as CFString, kCFPreferencesCurrentUser, kCFPreferencesAnyHost),
-              try readDelay() == seconds else {
-            throw Failure(message: "macOS couldn’t save the Dock reveal delay.")
+              try Self.readDelay() == revealDelay, try Self.readNoBouncing() == noBouncing else {
+            throw Failure(message: "macOS couldn’t save the Dock settings.")
         }
         guard kill(dock.processIdentifier, SIGTERM) == 0 else {
-            throw Failure(message: "The Dock couldn’t restart. Sign out and back in to apply the delay.")
+            throw Failure(message: "The Dock couldn’t restart. Sign out and back in to apply the settings.")
         }
     }
 
@@ -87,9 +108,9 @@ struct DockPreferences: Codable, Equatable, Sendable {
                     : "Couldn’t read or change the Dock. Check Desktop & Dock in System Settings.")
             }
             if let target, target.edge == edge, target.autoHide == hidden {
-                try setDelay(target.revealDelay)
+                try target.applyOverrides()
             }
-            return Self(edge: edge, autoHide: hidden, revealDelay: try readDelay())
+            return Self(edge: edge, autoHide: hidden, revealDelay: try readDelay(), noBouncing: try readNoBouncing())
         }.value
     }
 
@@ -108,6 +129,7 @@ final class DockController: ObservableObject {
     // Separate from the original position backup so older backups and
     // custom delays changed outside Taskbar survive the first override.
     private static let delayKey = "dockDelayBeforeAlwaysHidden"
+    private static let bounceKey = "dockNoBouncingBeforeAlwaysHidden"
     @Published private(set) var original: Settings?
     @Published private(set) var current: Settings?
     @Published private(set) var busy = false
@@ -151,10 +173,20 @@ final class DockController: ObservableObject {
                     if before.revealDelay != Settings.hiddenDelay {
                         defaults.set(try JSONEncoder().encode(before.revealDelay), forKey: Self.delayKey)
                     }
+                    // Capture separately for users who already enabled the delay in 0.6.1.
+                    if before.noBouncing != true {
+                        defaults.set(try JSONEncoder().encode(before.noBouncing), forKey: Self.bounceKey)
+                    }
                     target.revealDelay = Settings.hiddenDelay
-                } else if before.revealDelay == Settings.hiddenDelay {
-                    let saved = defaults.data(forKey: Self.delayKey)
-                    target.revealDelay = try saved.flatMap { try JSONDecoder().decode(Double?.self, from: $0) }
+                    target.noBouncing = true
+                } else {
+                    if before.revealDelay == Settings.hiddenDelay {
+                        let saved = defaults.data(forKey: Self.delayKey)
+                        target.revealDelay = try saved.flatMap { try JSONDecoder().decode(Double?.self, from: $0) }
+                    }
+                    if before.noBouncing == true, let saved = defaults.data(forKey: Self.bounceKey) {
+                        target.noBouncing = try JSONDecoder().decode(Bool?.self, from: saved)
+                    }
                 }
             }
             if before != target {
@@ -170,6 +202,7 @@ final class DockController: ObservableObject {
             }
             if target.revealDelay != Settings.hiddenDelay {
                 defaults.removeObject(forKey: Self.delayKey)
+                defaults.removeObject(forKey: Self.bounceKey)
             }
             if case .restore = action {
                 defaults.removeObject(forKey: Self.key)
@@ -213,7 +246,10 @@ struct DockSettings: View {
                     }
                     .fixedSize()
                 }
-                Text("Always Hidden delays the Dock for 24 hours when the pointer reaches its edge. Switching this mode on or off restarts the Dock.")
+                if current.visibility == .hidden && current.noBouncing != true {
+                    Button("Apply Always Hidden to Bouncing Icons") { run(.visibility(.hidden)) }
+                }
+                Text("Always Hidden delays edge reveal for 24 hours and turns off icon bouncing. Switching this mode on or off restarts the Dock.")
                     .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             } else {
                 Text("macOS may ask to let Taskbar control System Events. Changes apply across your Mac.")
