@@ -3,7 +3,30 @@ import Foundation
 
 @main
 enum MixerChecks {
+    @MainActor private static func checkBrowserHelper() throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let browser = root.appendingPathComponent("Test Browser.app")
+        let helper = browser.appendingPathComponent("Contents/Frameworks/Audio Helper.app/Contents/MacOS/Audio Helper")
+        try files.createDirectory(at: helper.deletingLastPathComponent(), withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: root) }
+        try files.copyItem(at: URL(fileURLWithPath: "/bin/sleep"), to: helper)
+        let process = Process()
+        process.executableURL = helper
+        process.arguments = ["10"]
+        try process.run()
+        defer {
+            process.terminate()
+            process.waitUntilExit()
+        }
+        let owner = MixerApplication.applicationURL(for: process.processIdentifier)
+        precondition(owner?.resolvingSymlinksInPath().path == browser.resolvingSymlinksInPath().path,
+                     "Audio helper must resolve to the outer browser app")
+        precondition(MixerApplication.applicationURL(for: 0) == nil)
+    }
+
     @MainActor static func main() throws {
+        try checkBrowserHelper()
         let builtin = MixerDevice(uid: "internal", object: 1, name: "Mac", side: .input, exclusive: true, builtIn: true)
         let usb = MixerDevice(uid: "usb", object: 2, name: "USB", side: .input, exclusive: false, builtIn: false)
         let headset = MixerDevice(uid: "bt", object: 3, name: "BT", side: .input, exclusive: true, builtIn: false)
@@ -57,6 +80,6 @@ enum MixerChecks {
         precondition(result == samples)
         render(MixLevel(), channels: 1)
         precondition(gain.invalid.load(ordering: .relaxed) && result.allSatisfy { $0 == 0 })
-        print("Mixer: verified device rules, fallback, preference persistence, gain, mute and format mismatch.")
+        print("Mixer: verified browser helper detection, device rules, fallback, preference persistence, gain, mute and format mismatch.")
     }
 }

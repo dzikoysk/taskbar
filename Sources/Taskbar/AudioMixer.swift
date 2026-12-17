@@ -16,21 +16,34 @@ struct MixerApplication: Identifiable {
         return MixerRoute(processes: processes.sorted(), output: output, uid: uid, rate: rate)
     }
 
+    @MainActor static func applicationURL(for pid: pid_t) -> URL? {
+        guard pid > 0 else { return nil }
+        let app = NSRunningApplication(processIdentifier: pid)
+        // Chromium audio helpers can own a Core Audio stream without registering with AppKit.
+        guard var parent = app?.executableURL ?? executableURL(for: pid) else { return app?.bundleURL }
+        var outer = app?.bundleURL
+        while parent.pathComponents.count > 1 {
+            if parent.pathExtension == "app" { outer = parent }
+            parent.deleteLastPathComponent()
+        }
+        return outer
+    }
+
+    private static func executableURL(for pid: pid_t) -> URL? {
+        // Swift cannot import the PROC_PIDPATHINFO_MAXSIZE macro.
+        var path = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
+        let length = proc_pidpath(pid, &path, UInt32(path.count))
+        guard length > 0 else { return nil }
+        return URL(fileURLWithPath: FileManager.default.string(withFileSystemRepresentation: path, length: Int(length)))
+    }
+
     @MainActor static func active() -> [Self] {
         var groups = [String: Self]()
         for object in SoundOutput.ids(SoundOutput.system, kAudioHardwarePropertyProcessObjectList)
             where SoundOutput.ids(object, kAudioProcessPropertyIsRunningOutput) == [1] {
             guard let raw = SoundOutput.ids(object, kAudioProcessPropertyPID).first,
-                  raw != UInt32(getpid()), let app = NSRunningApplication(processIdentifier: pid_t(bitPattern: raw)),
-                  let executable = app.executableURL else { continue }
-            // Browser audio often lives inside a nested helper bundle.
-            var parent = executable
-            var outer: URL?
-            while parent.pathComponents.count > 1 {
-                if parent.pathExtension == "app" { outer = parent }
-                parent.deleteLastPathComponent()
-            }
-            guard let bundleURL = outer ?? app.bundleURL, let bundle = Bundle(url: bundleURL),
+                  raw != UInt32(getpid()), let pid = pid_t(exactly: raw),
+                  let bundleURL = applicationURL(for: pid), let bundle = Bundle(url: bundleURL),
                   let id = bundle.bundleIdentifier, id != Bundle.main.bundleIdentifier else { continue }
             if groups[id] == nil {
                 let name = bundle.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String
