@@ -23,7 +23,6 @@ struct SoundPopup: View {
                         }
                         dismiss()
                     }
-                    .focusEffectDisabled()
                 }
                 Spacer()
                 if devices && mixer.rules != MixerRules() {

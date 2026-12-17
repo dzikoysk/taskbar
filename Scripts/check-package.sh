@@ -38,6 +38,7 @@ unlink "$app"
 bash Scripts/build-app.sh
 [[ "$(plutil -extract TaskbarDevelopment raw -o - "$app/Contents/Info.plist")" == true ]]
 cmp LICENSE "$app/Contents/Resources/Taskbar-LICENSE.txt"
+diff -qr -x .DS_Store Resources/TrayIcons "$app/Contents/Resources/TrayIcons"
 if LC_ALL=C grep -aFq -e "$work/" -e "$(pwd -P)/" -e "/Users/" "$app/Contents/MacOS/Taskbar"; then
     echo "Found the build directory in the executable." >&2
     exit 1
@@ -49,6 +50,8 @@ grep -q 'Signature=adhoc' <<<"$signature"
 grep -q 'runtime' <<<"$signature"
 codesign -d --xml --entitlements - "$app" > "$work/entitlements.plist" 2>/dev/null
 diff <(plutil -convert xml1 -o - Resources/Taskbar.entitlements) <(plutil -convert xml1 -o - "$work/entitlements.plist")
+[[ "$(/usr/libexec/PlistBuddy -c 'Print :com.apple.security.personal-information.calendars' "$work/entitlements.plist")" == true ]]
+[[ -n "$(plutil -extract NSCalendarsFullAccessUsageDescription raw -o - "$app/Contents/Info.plist")" ]]
 [[ -s "$app/Contents/Resources/Taskbar.icns" ]]
 binary="$app/Contents/MacOS/Taskbar"
 [[ "$(lipo -archs "$binary")" == arm64 ]]

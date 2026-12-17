@@ -92,6 +92,8 @@ if [[ "$timestamp" == --timestamp=none ]] && ! $updates; then
     plutil -insert TaskbarDevelopment -bool true "$app/Contents/Info.plist"
 fi
 install -m 644 LICENSE "$app/Contents/Resources/Taskbar-LICENSE.txt"
+mkdir "$app/Contents/Resources/TrayIcons"
+install -m 644 Resources/TrayIcons/* "$app/Contents/Resources/TrayIcons/"
 mkdir "$app/Contents/Resources/Extensions"
 install -m 644 Resources/Extensions/* "$app/Contents/Resources/Extensions/"
 [[ "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app/Contents/Info.plist")" == io.taskbar.app ]]

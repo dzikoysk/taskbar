@@ -1,13 +1,38 @@
 import SwiftUI
 import ServiceManagement
 
+// Only a transition from working to unavailable warrants a reminder.
+// A first launch, a skipped request and a previous denial all stay quiet.
+struct PermissionHistory {
+    let defaults: UserDefaults
+
+    @discardableResult
+    func record(accessibility: Bool, recording: Bool, previews: Bool, calendar: Bool, events: Bool,
+                atLaunch: Bool) -> Bool {
+        let key = "permissionGrants"
+        let previous = Set(defaults.stringArray(forKey: key) ?? [])
+        var granted = Set<String>()
+        if accessibility { granted.insert("accessibility") }
+        if previews && recording { granted.insert("recording") }
+        if events && calendar { granted.insert("calendar") }
+        // Keep losses pending until the next launch, even if the app quits after revocation.
+        if !atLaunch { granted.formUnion(previous) }
+        if !previews { granted.remove("recording") }
+        if !events { granted.remove("calendar") }
+        if granted != previous { defaults.set(granted.sorted(), forKey: key) }
+        let lost = previous.subtracting(granted)
+        return lost.contains("accessibility") || (previews && lost.contains("recording"))
+            || (events && lost.contains("calendar"))
+    }
+}
+
 struct TaskbarSetup<Access: View>: View {
     private enum Step: Int, CaseIterable {
         case access, dock, appearance, login
 
         var title: String {
             switch self {
-            case .access: "Window permissions"
+            case .access: "Permissions"
             case .dock: "Make room for Taskbar"
             case .appearance: "Choose your look"
             case .login: "Launch at login"
@@ -28,6 +53,7 @@ struct TaskbarSetup<Access: View>: View {
     @ObservedObject var dock: DockController
     @ObservedObject var login = LoginItem.shared
     var installed = LoginItem.installed(at: Bundle.main.bundleURL)
+    var permissionsOnly = false
     let close: () -> Void
     @State private var step = Step.access
     @State private var enableLogin = true
@@ -42,12 +68,12 @@ struct TaskbarSetup<Access: View>: View {
                     .frame(width: 50, height: 50)
                     .background(Color.accentColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 13))
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("Step \(step.rawValue + 1) of \(Step.allCases.count)").foregroundStyle(.secondary)
+                    Text(permissionsOnly ? "Previously granted access changed" : "Step \(step.rawValue + 1) of \(Step.allCases.count)").foregroundStyle(.secondary)
                     Text(step.title).font(.title.bold())
                 }
                 Spacer()
                 HStack(spacing: 5) {
-                    ForEach(Step.allCases, id: \.self) { item in
+                    ForEach(permissionsOnly ? [] : Step.allCases, id: \.self) { item in
                         Capsule().fill(item.rawValue <= step.rawValue ? Color.accentColor : Color.secondary.opacity(0.2))
                             .frame(width: 24, height: 5)
                     }
@@ -76,7 +102,7 @@ struct TaskbarSetup<Access: View>: View {
             .id(step)
             Divider().padding(.vertical, 16)
             HStack {
-                if step != .login {
+                if !permissionsOnly && step != .login {
                     Button("Skip Setup") {
                         if installed { login.configureOnce(enable: false) }
                         close()
@@ -87,9 +113,11 @@ struct TaskbarSetup<Access: View>: View {
                 if let back = Step(rawValue: step.rawValue - 1) {
                     Button("Back") { step = back }
                 }
-                Button(step == .login ? "Finish" : "Continue", action: advance)
-                    .keyboardShortcut(.defaultAction)
-                    .buttonStyle(.borderedProminent)
+                Button(permissionsOnly ? "Done" : step == .login ? "Finish" : "Continue") {
+                    if permissionsOnly { close() } else { advance() }
+                }
+                .keyboardShortcut(.defaultAction)
+                .buttonStyle(.borderedProminent)
             }
             .disabled(dock.busy)
         }

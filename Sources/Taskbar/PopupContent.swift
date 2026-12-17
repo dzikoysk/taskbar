@@ -165,6 +165,10 @@ struct ShelfPinButton: View {
 struct CalendarPopup: View {
     @ObservedObject var catalog: AppCatalog
     @Environment(\.shelfPalette) private var palette
+    let agenda: CalendarAgenda
+    let settings: () -> Void
+    @State private var events: [AgendaEvent]?
+    @State private var agendaTime = Date()
     @State private var day = Date()
     @State private var month = Date()
     @Environment(\.calendar) private var calendar
@@ -178,6 +182,13 @@ struct CalendarPopup: View {
         return calendar.date(byAdding: .day, value: -offset, to: start) ?? start
     }
 
+    private struct Request: Equatable {
+        let start: Date
+        let revision: Int
+    }
+
+    private var showEvents: Bool { agenda.visible && !catalog.isPresenting }
+
     var body: some View {
         VStack(spacing: 8) {
             HStack(spacing: 4) {
@@ -186,6 +197,20 @@ struct CalendarPopup: View {
                     .lineLimit(1)
                     .accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 4)
+                if showEvents {
+                    Button {
+                        Task { await agenda.requestSync() }
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 12, weight: .semibold))
+                            .symbolEffect(.rotate, value: agenda.refreshingSources)
+                            .frame(width: 26, height: 26)
+                    }
+                    .buttonStyle(ShelfButtonStyle())
+                    .disabled(agenda.refreshingSources)
+                    .accessibilityLabel("Refresh calendars")
+                    .help("Ask macOS to sync calendars and reload events")
+                }
                 monthButton(-1, symbol: "chevron.backward", label: "Previous month")
                 monthButton(1, symbol: "chevron.forward", label: "Next month")
             }
@@ -204,11 +229,26 @@ struct CalendarPopup: View {
                     }
                 }
             }
+            if showEvents {
+                Divider()
+                dailyAgenda
+            }
             Divider()
             HStack {
                 Button("Today") {
                     day = Date()
                     month = day
+                }
+                if !catalog.isPresenting {
+                    Button(action: settings) {
+                        if showEvents {
+                            Image(systemName: "gearshape")
+                        } else {
+                            Text("Events…")
+                        }
+                    }
+                    .accessibilityLabel("Calendar settings")
+                    .help("Choose calendars and the meeting countdown")
                 }
                 Spacer()
                 if catalog.visibility.includes("com.apple.iCal") {
@@ -220,12 +260,76 @@ struct CalendarPopup: View {
                 }
             }
         }
+        .tint(palette.foreground)
+        .task(id: Request(start: gridStart, revision: agenda.revision)) {
+            events = nil
+            guard showEvents, let end = calendar.date(byAdding: .day, value: 42, to: gridStart) else { return }
+            let result = await agenda.events(from: gridStart, to: end)
+            if !Task.isCancelled && showEvents { events = result }
+        }
+    }
+
+    private func events(on date: Date) -> [AgendaEvent] {
+        guard showEvents, let interval = calendar.dateInterval(of: .day, for: date) else { return [] }
+        return events?.filter { $0.occurs(during: interval) } ?? []
+    }
+
+    private var dailyAgenda: some View {
+        let rows = events(on: day)
+        let ends = Set(rows.compactMap { $0.meeting == nil ? nil : $0.end }).sorted()
+        return VStack(alignment: .leading, spacing: 8) {
+            Text(day, format: .dateTime.weekday(.wide).month(.wide).day())
+                .font(.headline)
+            if events == nil {
+                ProgressView().controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if rows.isEmpty {
+                Text(agenda.selected?.isEmpty == true ? "No calendars selected" : agenda.hiddenKinds.count == AgendaEvent.Kind.allCases.count ? "No event types selected" : "No events")
+                    .foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 10) {
+                        ForEach(rows.indices, id: \.self) { index in
+                            let event = rows[index]
+                            HStack(spacing: 9) {
+                                Capsule().fill(event.color).frame(width: 3, height: 32)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(event.title).lineLimit(1).help(event.title)
+                                    Text(event.allDay ? "All day" : event.start.formatted(date: .omitted, time: .shortened)
+                                         + " – " + event.end.formatted(date: .omitted, time: .shortened))
+                                        .font(.caption).foregroundStyle(.secondary)
+                                }
+                                Spacer(minLength: 0)
+                                if let link = event.joinLink(at: agendaTime) {
+                                    Button("Join") {
+                                        guard showEvents, event.joinLink(at: .now) != nil else { return }
+                                        NSWorkspace.shared.open(link)
+                                        dismiss()
+                                    }
+                                    .help(link.host ?? "Join meeting")
+                                    .accessibilityLabel("Join \(event.title)")
+                                }
+                            }
+                        }
+                    }.padding(.trailing, 6)
+                }.id(day)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .task(id: ends) {
+            agendaTime = .now
+            for end in ends where end > agendaTime {
+                do { try await Task.sleep(for: .seconds(max(0, end.timeIntervalSinceNow))) }
+                catch { return }
+                agendaTime = .now
+            }
+        }
     }
 
     private func monthButton(_ offset: Int, symbol: String, label: String) -> some View {
         Button {
             let start = calendar.dateInterval(of: .month, for: month)?.start ?? month
             month = calendar.date(byAdding: .month, value: offset, to: start) ?? month
+            day = calendar.isDate(month, equalTo: Date(), toGranularity: .month) ? Date() : month
         } label: {
             Image(systemName: symbol)
                 .font(.system(size: 11, weight: .semibold))
@@ -237,6 +341,7 @@ struct CalendarPopup: View {
     }
 
     private func dayButton(_ date: Date) -> some View {
+        let entries = events(on: date)
         let selected = calendar.isDate(day, inSameDayAs: date)
         let today = calendar.isDateInToday(date)
         let inMonth = calendar.isDate(date, equalTo: month, toGranularity: .month)
@@ -248,6 +353,13 @@ struct CalendarPopup: View {
                 .font(.system(size: 12, weight: selected || today ? .semibold : .regular).monospacedDigit())
                 .foregroundStyle(inMonth || selected ? .primary : .tertiary)
                 .frame(maxWidth: .infinity, minHeight: 27)
+                .overlay(alignment: .bottom) {
+                    HStack(spacing: 2) {
+                        ForEach(Array(entries.prefix(3).indices), id: \.self) { index in
+                            Circle().fill(entries[index].color).frame(width: 4, height: 4)
+                        }
+                    }.padding(.bottom, 2)
+                }
                 .overlay {
                     if today {
                         RoundedRectangle(cornerRadius: 8).strokeBorder(palette.symbol.opacity(0.7))
@@ -256,6 +368,7 @@ struct CalendarPopup: View {
         }
         .buttonStyle(ShelfButtonStyle(selected: selected))
         .accessibilityLabel(date.formatted(.dateTime.weekday(.wide).month(.wide).day().year()))
+        .accessibilityValue(entries.isEmpty ? "" : "\(entries.count) events")
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }

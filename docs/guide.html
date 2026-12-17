@@ -68,11 +68,19 @@ open dist/Taskbar.app</code></pre></div>
       <section id="access">
         <h2>Permissions</h2>
         <p>Open <strong>Taskbar Settings → Access</strong> to see what the running copy can use. You can launch pinned apps without giving Taskbar access to windows.</p>
+        <p>If Taskbar loses previously granted access to windows, enabled previews or calendar events, it shows the permissions step once at startup. Click <strong>Done</strong> to keep your current choices.</p>
         <h3>Accessibility</h3>
         <p>Click <strong>Window access unavailable</strong> and enable Taskbar in <strong>System Settings → Privacy &amp; Security → Accessibility</strong>. If it is missing, use the plus button and choose the copy you launched.</p>
         <p>This allows Taskbar to read window titles and positions, switch or resize windows, check Dock badges and handle Command shortcuts. You can turn off automatic fitting and either shortcut independently in <strong>Behavior</strong>.</p>
         <h3>Screen Recording</h3>
         <p>For image previews, open <strong>Privacy &amp; Security → Screen &amp; System Audio Recording</strong>. Add Taskbar to the screen recording list and choose <strong>Quit &amp; Reopen</strong>. Taskbar captures still images of individual windows. It keeps thumbnails in memory and clears them when you turn them off in Behavior.</p>
+        <h3 id="calendar">Calendar events</h3>
+        <p>For Google Calendar, add Google in <strong>System Settings → Internet Accounts</strong> and turn on Calendars. Check that events appear in Apple Calendar.</p>
+        <p>Click the clock, then <strong>Events…</strong>. Turn on <strong>Show events in the calendar</strong> and grant Full Access. Taskbar only reads events. If you declined earlier, open <strong>Taskbar Settings → Access → Open Calendar Privacy Settings</strong>.</p>
+        <p>Click the refresh arrow beside the month to ask macOS to sync your calendars. Taskbar reloads local events immediately and updates again when macOS reports changes.</p>
+        <p>In <strong>Settings → Calendar</strong>, choose which accounts, calendars and event types to show. These filters also apply to the badge and popup. Online meetings have a recognized Google Meet, Zoom or Teams link. The <strong>Join</strong> button disappears when a meeting ends. The clock shows only the time by default. To add the date, turn on <strong>Show date below the time</strong>. This works without calendar access.</p>
+        <p>The optional badge shows the next timed event’s title and countdown, starting 15 minutes ahead by default. Click the badge to preview the meeting. <strong>Close</strong> keeps the scheduled alert. <strong>Skip reminder</strong> or a successful <strong>Join</strong> silences this occurrence in Taskbar for the current session. Neither changes your RSVP.</p>
+        <p>Enable <strong>Open popup at start</strong> to keep the meeting visible until you click <strong>Join</strong> or <strong>Close</strong>, or the event ends. Simultaneous events appear one at a time. Presentation Mode hides the agenda, badge and popup.</p>
         <h3>Automation</h3>
         <p>The first time you use a Spotify playback control, macOS may ask to let Taskbar control Spotify. This is optional. Read the <a href="https://github.com/dzikoysk/taskbar/blob/main/SECURITY.md">privacy guide</a> for details about local data and permissions.</p>
       </section>
@@ -131,9 +139,9 @@ open dist/Taskbar.app</code></pre></div>
         </dl>
         <p><strong>Reset</strong> restores these settings without changing your colors or which controls appear.</p>
         <h3>Colors and transparency</h3>
-        <p>In <strong>Appearance</strong>, start with Slate, Graphite, Midnight or Forest. Click the <strong>Background</strong> or <strong>Accent</strong> color well to open the macOS color picker. Any change saves the pair in <strong>Custom</strong>. Switch back to Custom to recall it after using a preset.</p>
+        <p>In <strong>Appearance</strong>, Graphite is the default. You can also choose Slate, Midnight or Forest. Click the <strong>Background</strong> or <strong>Accent</strong> color well to open the macOS color picker. Any change saves the pair in <strong>Custom</strong>. Switch back to Custom to recall it after using a preset.</p>
         <p>Choose <strong>Glass</strong> for a translucent bar, menus and previews. Choose <strong>Transparent</strong> to adjust only the bar’s background opacity. At 0% the wallpaper shows through and menus stay solid. The bar stays solid when Reduce Transparency is enabled in macOS. Text and symbols adjust for contrast.</p>
-        <p>Under Taskbar controls, choose <a href="#displays">which displays</a> show each control.</p>
+        <p>Under Taskbar controls, choose <a href="#displays">which displays</a> show each control. Enable <strong>Transparent logos</strong> beside Pinned shortcuts for light or dark logos with red notification dots. Taskbar looks for menu bar artwork in the installed app, then uses a bundled logo, a system symbol or the app’s initial. In <strong>Layout → Pinned icons</strong>, drag apps to reorder them or use the arrows. Choose App icon or Transparent logo for individual apps, or select Default to follow Appearance. Right-click a transparent tray icon and choose <strong>Choose Tray Logo</strong> to import a transparent PNG or SVG. Choose <strong>Restore Automatic Tray Logo</strong> to undo the override.</p>
         <h3>App rules</h3>
         <p>In <strong>Applications</strong>, search for an app and choose its display mode. You can also right-click a window button, tray icon or launcher result and open <strong>Taskbar display</strong>.</p>
         <dl>

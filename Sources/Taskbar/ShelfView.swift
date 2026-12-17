@@ -1,15 +1,17 @@
 import AppKit
 import SwiftUI
 
-enum ShelfPopup {
+enum ShelfPopup: Equatable {
     case drawer
     case calendar
+    case meeting(AgendaEvent)
     case sound
 
     var size: CGSize {
         switch self {
         case .drawer: CGSize(width: 336, height: 408)
         case .calendar: CGSize(width: 300, height: 300)
+        case .meeting: CGSize(width: 350, height: 0)
         case .sound: CGSize(width: 386, height: 424)
         }
     }
@@ -35,6 +37,7 @@ struct ShelfView: View {
     }
 
     var edge = ShelfEdge()
+    let agenda: CalendarAgenda
     @GestureState private var drag: TaskDrag?
     @State private var hoveringDesktop = false
 
@@ -349,6 +352,7 @@ struct ShelfView: View {
     }
 
     @ViewBuilder private func control(_ id: String, pins: [ShelfApp], scrollPins: Bool, metrics: ShelfMetrics) -> some View {
+        let clockFont = Font.system(size: metrics.points(options.showClockDate ? 11 : 12), weight: .semibold)
         switch id {
         case "launcher":
             Button { show(.drawer) } label: {
@@ -381,26 +385,52 @@ struct ShelfView: View {
             .accessibilityLabel("Sound Output")
             .help("Sound Output")
         case "clock":
-            Button { show(.calendar) } label: {
-                TimelineView(.everyMinute) { context in
-                    VStack(spacing: 0) {
-                        Text(context.date, format: .dateTime.hour().minute()).font(.system(size: metrics.points(11), weight: .semibold))
-                        Text(context.date, format: .dateTime.month(.abbreviated).day()).font(.system(size: metrics.points(9)))
-                            .foregroundStyle(.secondary)
+            TimelineView(.everyMinute) { context in
+                let minutes = catalog.isPresenting ? nil : agenda.minutesUntilMeeting(at: context.date)
+                HStack(spacing: 0) {
+                    if let minutes, let event = agenda.nextMeeting {
+                        let badgeHeight = min(metrics.buttonHeight, metrics.points(20))
+                        let inset = max(0, (metrics.highlightHeight - badgeHeight) / 2)
+                        Button { show(.meeting(event)) } label: {
+                            HStack(spacing: metrics.points(4)) {
+                                Image(systemName: event.meeting == nil ? "calendar" : "video.fill")
+                                Text(event.title).lineLimit(1).frame(maxWidth: metrics.points(112))
+                                Text("in \(minutes)m").foregroundStyle(palette.symbol)
+                            }
+                            .font(.system(size: metrics.points(10), weight: .semibold))
+                            .padding(.horizontal, metrics.points(6))
+                            .frame(height: badgeHeight)
+                            .background(palette.symbol.opacity(0.16),
+                                        in: RoundedRectangle(cornerRadius: max(0, metrics.cornerRadius - inset)))
+                            .padding(.leading, metrics.points(3))
+                            .padding(.trailing, metrics.points(5))
+                            .frame(height: metrics.buttonHeight)
+                        }
+                        .buttonStyle(ShelfButtonStyle())
+                        .help("\(event.title) · \(event.start.formatted(date: .abbreviated, time: .shortened))")
+                        .accessibilityLabel("\(event.title) in \(minutes) minutes")
                     }
-                    .monospacedDigit()
-                    .fixedSize()
+                    Button { show(.calendar) } label: {
+                        VStack(spacing: 0) {
+                            Text(context.date, format: .dateTime.hour().minute())
+                                .font(clockFont)
+                            if options.showClockDate {
+                                Text(context.date, format: .dateTime.month(.abbreviated).day())
+                                    .font(.system(size: metrics.points(9))).foregroundStyle(.secondary)
+                            }
+                        }
+                        .padding(.horizontal, metrics.points(5))
+                        .frame(minWidth: metrics.points(44), minHeight: metrics.buttonHeight)
+                    }
+                    .buttonStyle(ShelfButtonStyle())
+                    .accessibilityLabel("Calendar")
                 }
-                .padding(.horizontal, metrics.points(7))
-                .frame(minWidth: metrics.points(57))
-                .frame(height: metrics.buttonHeight)
+                .monospacedDigit()
+                .fixedSize()
             }
-            .buttonStyle(ShelfButtonStyle())
-            .accessibilityLabel("Calendar")
-            .help("Calendar")
         default:
             if let plugin = extensions.plugins[id] {
-                ExtensionButton(plugin: plugin, store: extensions, metrics: metrics)
+                ExtensionButton(plugin: plugin, store: extensions, metrics: metrics, clockFont: clockFont)
             }
         }
     }
@@ -418,18 +448,29 @@ struct ShelfView: View {
         HStack(spacing: metrics.points(3)) {
             ForEach(pins) { app in
                 let badged = catalog.dockBadges.contains(app.id)
+                let transparent = catalog.transparentPins[app.id] ?? options.monochromePins
+                let iconSize = metrics.points(transparent ? 16 : 19)
                 Button {
                     dismissPopup()
                     launchShortcut(app)
                 } label: {
-                    Image(nsImage: app.icon)
-                        .resizable()
-                        .interpolation(.high)
-                        .frame(width: metrics.points(19), height: metrics.points(19))
-                        .overlay(alignment: .topTrailing) {
-                            if badged { notificationDot(metrics) }
+                    Group {
+                        if transparent {
+                            let custom = catalog.trayLogos[app.id]
+                            // Slack's template fills the entire square, including the corners.
+                            let size = metrics.points(app.id == "com.tinyspeck.slackmacgap" && custom == nil ? 12 : 14)
+                            TrayLogo(app: app, custom: custom)
+                                .frame(width: size, height: size)
+                        } else {
+                            Image(nsImage: app.icon).resizable().interpolation(.high)
                         }
-                        .frame(width: width, height: metrics.buttonHeight)
+                    }
+                    .frame(width: iconSize, height: iconSize)
+                    .overlay(alignment: .topTrailing) {
+                        if badged { notificationDot(metrics) }
+                    }
+                    .offset(y: transparent ? 1 / metrics.displayScale : 0)
+                    .frame(width: width, height: metrics.buttonHeight)
                 }
                 .buttonStyle(ShelfButtonStyle())
                 .accessibilityLabel("Open \(app.name)")
@@ -437,6 +478,9 @@ struct ShelfView: View {
                 .help(app.name)
                 .contextMenu {
                     AppModeMenu(catalog: catalog, app: app)
+                    if transparent {
+                        TrayLogoActions(app: app, catalog: catalog)
+                    }
                     if catalog.modes[app.id] != .icon {
                         Button("Unpin from Tray") { catalog.togglePin(app) }
                     }

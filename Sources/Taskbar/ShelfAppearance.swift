@@ -14,8 +14,8 @@ enum LauncherIcon: String, CaseIterable {
 }
 
 enum TaskbarTheme: String, CaseIterable {
-    case slate = "Slate"
     case graphite = "Graphite"
+    case slate = "Slate"
     case midnight = "Midnight"
     case forest = "Forest"
     case custom = "Custom"
@@ -23,7 +23,7 @@ enum TaskbarTheme: String, CaseIterable {
     func palette(custom: ShelfPalette) -> ShelfPalette {
         switch self {
         case .slate: .slate
-        case .graphite: ShelfPalette(backgroundRGB: 0x1D1D1D, accentRGB: 0xE8E8E8)
+        case .graphite: .graphite
         case .midnight: ShelfPalette(backgroundRGB: 0x161633, accentRGB: 0xB3B0FF)
         case .forest: ShelfPalette(backgroundRGB: 0x0B251D, accentRGB: 0xA6EB91)
         case .custom: custom
@@ -32,6 +32,7 @@ enum TaskbarTheme: String, CaseIterable {
 }
 
 struct ShelfPalette: Equatable {
+    static let graphite = ShelfPalette(backgroundRGB: 0x1D1D1D, accentRGB: 0xE8E8E8)
     static let slate = ShelfPalette(backgroundRGB: 0x141D24, accentRGB: 0x78DBCA)
     var backgroundRGB: Int
     var accentRGB: Int
@@ -90,9 +91,9 @@ enum BarMaterial: String, CaseIterable {
 struct ShelfAppearance: DynamicProperty {
     @AppStorage(LauncherIcon.key) var launcherIcon = LauncherIcon.grid
     @AppStorage(BarLayout.positionKey) var position = BarLayout.Position.bottom
-    @AppStorage("taskbarTheme") var theme = TaskbarTheme.slate
-    @AppStorage("taskbarCustomBackground") var backgroundRGB = ShelfPalette.slate.backgroundRGB
-    @AppStorage("taskbarCustomAccent") var accentRGB = ShelfPalette.slate.accentRGB
+    @AppStorage("taskbarTheme") var theme = TaskbarTheme.graphite
+    @AppStorage("taskbarCustomBackground") var backgroundRGB = ShelfPalette.graphite.backgroundRGB
+    @AppStorage("taskbarCustomAccent") var accentRGB = ShelfPalette.graphite.accentRGB
     @AppStorage(BarMaterial.key) var material = BarMaterial.read()
     @AppStorage(BarMaterial.opacityKey) var opacity = 0.35
     @Environment(\.accessibilityReduceTransparency) var reduceTransparency
@@ -116,7 +117,7 @@ struct ShelfAppearance: DynamicProperty {
 }
 
 private enum ShelfPaletteKey: EnvironmentKey {
-    static let defaultValue = ShelfPalette.slate
+    static let defaultValue = ShelfPalette.graphite
 }
 
 extension EnvironmentValues {

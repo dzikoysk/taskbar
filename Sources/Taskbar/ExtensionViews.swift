@@ -4,6 +4,7 @@ struct ExtensionButton: View {
     let plugin: InstalledExtension
     let store: ExtensionStore
     let metrics: ShelfMetrics
+    let clockFont: Font
     @Environment(\.shelfPalette) private var palette
     @State private var showDetails = false
 
@@ -14,12 +15,13 @@ struct ExtensionButton: View {
         case "green": .green
         case "blue": .blue
         case "accent": palette.symbol
-        default: palette.foreground.opacity(plugin.builtIn ? 0.6 : 1)
+        default: palette.foreground.opacity(plugin.id == "builtin.claude" ? 0.6 : 1)
         }
     }
 
     var body: some View {
         let icon = plugin.item?.icon ?? plugin.manifest?.icon ?? ""
+        let usage = plugin.id == "builtin.codex" || plugin.id == "builtin.claude"
         let tooltip = plugin.error ?? plugin.item?.tooltip ?? plugin.name
         Button {
             if plugin.error != nil { store.refresh(plugin.id) }
@@ -28,12 +30,15 @@ struct ExtensionButton: View {
                 if plugin.manifest?.clickable == true { store.run(plugin.id, action: "click") }
             }
         } label: {
-            HStack(spacing: metrics.points(3)) {
+            HStack(spacing: metrics.points(usage ? 9 : 3)) {
                 if plugin.error != nil {
                     Image(systemName: "exclamationmark.triangle").foregroundStyle(palette.warning)
                 } else {
                     if icon == "codex" || icon == "claude" {
-                        UsageMark(claude: icon == "claude").frame(width: metrics.points(14), height: metrics.points(14))
+                        let size = metrics.points(icon == "codex" ? 12 : 14)
+                        UsageMark(claude: icon == "claude")
+                            .frame(width: size, height: size)
+                            .offset(y: usage ? 1 / metrics.displayScale : 0)
                     } else if !icon.isEmpty {
                         Image(systemName: icon).font(.system(size: metrics.points(13)))
                     }
@@ -41,7 +46,7 @@ struct ExtensionButton: View {
                 }
             }
             .foregroundStyle(tint)
-            .font(.system(size: metrics.points(11), weight: .medium))
+            .font(usage ? clockFont.weight(.regular) : .system(size: metrics.points(11), weight: .medium))
             .padding(.horizontal, metrics.points(4))
             .frame(minHeight: metrics.buttonHeight)
             .fixedSize(horizontal: true, vertical: false)
@@ -81,47 +86,98 @@ struct LayoutSettings: View {
             }
             .onEnded { value in
                 guard let target = nearest(to: (centers[id] ?? value.startLocation.y) + value.translation.height),
-                      let from = store.order.firstIndex(of: id),
-                      let to = store.order.firstIndex(of: target), from != to else { return }
-                store.move([from], to: to > from ? to + 1 : to)
+                      let from = order.firstIndex(of: id),
+                      let to = order.firstIndex(of: target), from != to else { return }
+                move([from], to: to > from ? to + 1 : to)
             }
     }
 
     private func nearest(to y: CGFloat) -> String? {
-        centers.filter { store.order.contains($0.key) }
+        centers.filter { order.contains($0.key) }
             .min { abs($0.value - y) < abs($1.value - y) }?.key
     }
 
     @ObservedObject var store: ExtensionStore
+    @ObservedObject var catalog: AppCatalog
+    @State var editingPins = false
+
+    private var order: [String] { editingPins ? catalog.pinnedApps.map(\.id) : store.order }
+
+    private func move(_ indices: IndexSet, to target: Int) {
+        if editingPins { catalog.movePins(indices, to: target) }
+        else { store.move(indices, to: target) }
+    }
+
     let manage: () -> Void
     var options = BarOptions()
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Control order").font(.headline)
-            Text("Drag controls above Windows to put them on the left, or below it to put them on the right.")
+            HStack {
+                Picker("Layout", selection: $editingPins) {
+                    Text("Control order").tag(false)
+                    Text("Pinned icons").tag(true)
+                }
+                .labelsHidden().pickerStyle(.segmented).fixedSize()
+                Spacer()
+                if editingPins {
+                    Toggle("Transparent logos by default", isOn: options.$monochromePins)
+                        .toggleStyle(.switch).controlSize(.small)
+                }
+            }
+            Text(editingPins
+                 ? "Drag icons to reorder them. Choose Default to follow the setting above."
+                 : "Drag controls above Windows to put them on the left, or below it to put them on the right.")
                 .foregroundStyle(.secondary)
+            let pins = editingPins ? catalog.pinnedApps : []
+            let rows = editingPins ? pins.map(\.id) : store.order
             List {
-                ForEach(store.order, id: \.self) { id in
+                ForEach(rows, id: \.self) { id in
                     HStack(spacing: 10) {
                         Image(systemName: "line.3.horizontal").foregroundStyle(.secondary)
                             .frame(width: 20, height: 24)
                             .contentShape(Rectangle())
                             .highPriorityGesture(reorder(id))
-                        Text(ExtensionStore.nativeNames[id] ?? store.plugins[id]?.name ?? id)
-                            .fontWeight(id == "windows" ? .semibold : .regular).lineLimit(1)
-                        if let plugin = store.plugins[id] {
-                            Text(plugin.builtIn ? "Built-in extension" : plugin.fileLabel)
-                                .foregroundStyle(.secondary).font(.callout).lineLimit(1)
+                        let pin = pins.first { $0.id == id }
+                        if let pin {
+                            Image(nsImage: pin.icon).resizable().frame(width: 20, height: 20)
+                            Text(pin.name).lineLimit(1)
+                        } else {
+                            Text(ExtensionStore.nativeNames[id] ?? store.plugins[id]?.name ?? id)
+                                .fontWeight(id == "windows" ? .semibold : .regular).lineLimit(1)
+                            if let plugin = store.plugins[id] {
+                                Text(plugin.builtIn ? "Built-in extension" : plugin.fileLabel)
+                                    .foregroundStyle(.secondary).font(.callout).lineLimit(1)
+                            }
                         }
                         Spacer()
-                        if let index = store.order.firstIndex(of: id) {
-                            Button { store.move([index], to: index - 1) } label: { Image(systemName: "chevron.up") }
+                        if let index = rows.firstIndex(of: id) {
+                            Button { move([index], to: index - 1) } label: { Image(systemName: "chevron.up") }
                                 .disabled(index == 0).accessibilityLabel("Move up")
-                            Button { store.move([index], to: index + 2) } label: { Image(systemName: "chevron.down") }
-                                .disabled(index + 1 == store.order.count).accessibilityLabel("Move down")
+                            Button { move([index], to: index + 2) } label: { Image(systemName: "chevron.down") }
+                                .disabled(index + 1 == rows.count).accessibilityLabel("Move down")
                         }
-                        visibility(id).frame(width: 144, alignment: .trailing)
+                        if let pin {
+                            let transparent = catalog.transparentPins[id] ?? options.monochromePins
+                            Menu {
+                                TrayLogoActions(app: pin, catalog: catalog)
+                            } label: {
+                                Image(systemName: "ellipsis.circle")
+                            }
+                            .menuIndicator(.hidden).fixedSize().disabled(!transparent)
+                            .accessibilityLabel("Customize \(pin.name) logo")
+                            Picker("Icon for \(pin.name)", selection: Binding(
+                                get: { catalog.transparentPins[id] },
+                                set: { catalog.setTransparentPin($0, for: id) }
+                            )) {
+                                Text("Default").tag(nil as Bool?)
+                                Text("App icon").tag(Optional(false))
+                                Text("Transparent logo").tag(Optional(true))
+                            }
+                            .labelsHidden().frame(width: 144)
+                        } else {
+                            visibility(id).frame(width: 144, alignment: .trailing)
+                        }
                     }
                     .buttonStyle(.borderless)
                     .padding(.vertical, 4)
@@ -130,13 +186,18 @@ struct LayoutSettings: View {
                         action: { centers[id] = $0 }
                     .onDisappear { centers[id] = nil }
                 }
-                .onMove(perform: store.move)
+                .onMove(perform: move)
             }
             .listStyle(.bordered)
-            HStack {
-                Text("Show Desktop at the far right")
-                Spacer()
-                options.desktop.picker("Show Desktop")
+            .overlay {
+                if editingPins && order.isEmpty { Text("No pinned icons").foregroundStyle(.secondary) }
+            }
+            if !editingPins {
+                HStack {
+                    Text("Show Desktop at the far right")
+                    Spacer()
+                    options.desktop.picker("Show Desktop")
+                }
             }
         }
     }

@@ -1,6 +1,7 @@
 import AppKit
 import ApplicationServices
 import Combine
+import SwiftUI
 
 enum AppDisplayMode: String, CaseIterable {
     case windows = "Show windows"
@@ -27,10 +28,13 @@ struct ShelfApp: Identifiable, Sendable, Equatable {
     let id: String
     let name: String
     let url: URL
+    let bundleVersion: String?
 
     init(url: URL) {
         self.url = url.standardizedFileURL
-        id = Bundle(url: self.url)?.bundleIdentifier ?? self.url.path
+        let bundle = Bundle(url: self.url)
+        id = bundle?.bundleIdentifier ?? self.url.path
+        bundleVersion = bundle?.object(forInfoDictionaryKey: "CFBundleVersion") as? String
         let displayName = FileManager.default.displayName(atPath: self.url.path)
         name = displayName.hasSuffix(".app") ? String(displayName.dropLast(4)) : displayName
     }
@@ -52,6 +56,9 @@ final class AppCatalog: ObservableObject {
     @Published private(set) var visibility: AppVisibility
     @Published private(set) var isLoading = false
     @Published private(set) var launchError: String?
+    @Published private(set) var transparentPins: [String: Bool]
+    @Published private var trayOrder: [String]
+    @Published private(set) var trayLogos: [String: Data]
     @Published private(set) var dockBadges: Set<String> = []
 
     private let defaults: UserDefaults
@@ -67,6 +74,9 @@ final class AppCatalog: ObservableObject {
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
+        transparentPins = defaults.dictionary(forKey: "transparentPins") as? [String: Bool] ?? [:]
+        trayOrder = defaults.stringArray(forKey: "trayOrder") ?? []
+        trayLogos = defaults.dictionary(forKey: "customTrayLogos") as? [String: Data] ?? [:]
         pinnedIDs = defaults.stringArray(forKey: pinKey) ?? ["com.apple.finder", "com.apple.systempreferences"]
         quickAccessIDs = defaults.stringArray(forKey: quickAccessKey) ??
             ["com.apple.ActivityMonitor", "com.apple.systempreferences", "com.apple.finder"]
@@ -88,8 +98,13 @@ final class AppCatalog: ObservableObject {
 
     var modes: [String: AppDisplayMode] { visibility.modes }
 
+    func setTrayLogo(_ png: Data?, for app: ShelfApp) {
+        trayLogos[app.id] = png
+        defaults.set(trayLogos, forKey: "customTrayLogos")
+    }
+
     var customizedIDs: Set<String> {
-        Set(pinnedIDs + quickAccessIDs).union(modes.keys).union(visibility.presentationIDs)
+        Set(pinnedIDs + quickAccessIDs).union(modes.keys).union(visibility.presentationIDs).union(trayLogos.keys).union(transparentPins.keys)
     }
 
     var isPresenting: Bool {
@@ -123,7 +138,7 @@ final class AppCatalog: ObservableObject {
     private func updateShortcut(for app: ShelfApp) {
         guard customizedIDs.contains(app.id) else { return }
         if let index = apps.firstIndex(where: { $0.id == app.id }) {
-            if apps[index].url != app.url { apps[index] = app }
+            if apps[index] != app { apps[index] = app }
         } else {
             apps.append(app)
         }
@@ -131,8 +146,29 @@ final class AppCatalog: ObservableObject {
 
     var pinnedApps: [ShelfApp] {
         let pins = pinnedIDs.filter(visibility.includes).compactMap { id in apps.first { $0.id == id } }
-        return pins + apps.filter { modes[$0.id] == .icon && visibility.includes($0.id) && !pinnedIDs.contains($0.id) }
+        let available = pins + apps.filter { modes[$0.id] == .icon && visibility.includes($0.id) && !pinnedIDs.contains($0.id) }
             .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        guard !trayOrder.isEmpty else { return available }
+        let ordered = Set(trayOrder)
+        return trayOrder.compactMap { id in available.first { $0.id == id } }
+            + available.filter { !ordered.contains($0.id) }
+    }
+
+    func setTransparentPin(_ override: Bool?, for id: String) {
+        transparentPins[id] = override
+        defaults.set(transparentPins, forKey: "transparentPins")
+    }
+
+    func movePins(_ offsets: IndexSet, to target: Int) {
+        var visible = pinnedApps.map(\.id)
+        guard target <= visible.count, offsets.allSatisfy(visible.indices.contains) else { return }
+        visible.move(fromOffsets: offsets, toOffset: target)
+        // Keep hidden apps in their positions while editing a filtered tray.
+        let shown = Set(visible)
+        var reordered = visible.makeIterator()
+        let existing = trayOrder.map { shown.contains($0) ? (reordered.next() ?? $0) : $0 }
+        trayOrder = existing + Array(reordered)
+        defaults.set(trayOrder, forKey: "trayOrder")
     }
 
     var quickAccessApps: [ShelfApp] {

@@ -2,8 +2,48 @@ import AppKit
 import ApplicationServices
 import Carbon
 import Darwin
+import EventKit
 import SwiftUI
 import ServiceManagement
+
+private actor FixtureCalendarReader: CalendarReading {
+    nonisolated let access: EKAuthorizationStatus
+    let start: Date
+    let simultaneous: Bool
+    private(set) var reads = 0
+    private(set) var syncs = 0
+    func refreshSources() { syncs += 1 }
+
+    init(access: EKAuthorizationStatus = .fullAccess, simultaneous: Bool = false) {
+        self.access = access
+        self.simultaneous = simultaneous
+        start = Date().addingTimeInterval(simultaneous ? 2 : 600)
+    }
+
+    func calendars() -> [AgendaCalendar] {
+        reads += 1
+        return [AgendaCalendar(id: "work", name: "Team", source: "Google", sourceID: "workAccount", color: .blue),
+                AgendaCalendar(id: "home", name: "Personal", source: "iCloud", sourceID: "homeAccount", color: .orange)]
+    }
+
+    func events(from lower: Date, to upper: Date, selected: Set<String>?) -> [AgendaEvent] {
+        reads += 1
+        guard selected?.contains("work") ?? true else { return [] }
+        let day = Calendar.current.dateInterval(of: .day, for: Date())!
+        if simultaneous {
+            return [AgendaEvent(calendarID: "work", title: "Video meeting", start: start,
+                                end: start.addingTimeInterval(900), allDay: false, color: .blue,
+                                meeting: URL(string: "https://meet.google.com/abc-defg-hij")),
+                    AgendaEvent(calendarID: "work", title: "In person", start: start,
+                                end: start.addingTimeInterval(900), allDay: false, color: .orange, meeting: nil)]
+        }
+        return [AgendaEvent(title: "Team day", start: day.start, end: day.end, allDay: true,
+                            color: .orange, meeting: nil),
+                AgendaEvent(title: "Design review", start: start, end: start.addingTimeInterval(1800),
+                            allDay: false, color: .blue, meeting: nil)]
+            .filter { $0.occurs(during: DateInterval(start: lower, end: upper)) }
+    }
+}
 
 @main
 @MainActor
@@ -11,7 +51,9 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
     private let store = WindowStore()
     private let panelSuite = "io.taskbar.desktop-check.\(UUID().uuidString)"
     private lazy var catalog = AppCatalog(defaults: UserDefaults(suiteName: panelSuite)!)
-    private lazy var controller = ScreenPanels(store: store, catalog: catalog)
+    private lazy var controller = ScreenPanels(store: store, catalog: catalog,
+                                               agenda: CalendarAgenda(defaults: UserDefaults(suiteName: panelSuite)!,
+                                                                      reader: FixtureCalendarReader()))
 
     static func main() {
         if CommandLine.arguments.dropFirst() == ["--extension-worker"] {
@@ -37,6 +79,256 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
                 exit(1)
             }
         }
+    }
+
+    private func checkTrayLogos() async throws {
+        let suite = "io.taskbar.tray-check.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        let root = FileManager.default.temporaryDirectory.appending(path: suite)
+        let app = ShelfApp(url: root.appending(path: "Example.app"))
+        let resources = app.url.appending(path: "Contents/Resources")
+        try FileManager.default.createDirectory(at: resources, withIntermediateDirectories: true)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let folder = ExtensionResources.directory.deletingLastPathComponent().appending(path: "TrayIcons")
+        let svg = folder.appending(path: "discord.svg")
+        let png = try TrayLogoActions.importLogo(svg)
+        let file = resources.appending(path: "TrayIconTemplate@2x.png")
+        try png.write(to: file)
+        try require(TrayIconLoader.validPNG(png), "Imported SVG is not a transparent PNG")
+        let image = try TrayLogoActions.importLogo(file)
+        try require(await TrayIconLoader().artwork(for: app) == png, "App template missing")
+        let catalog = AppCatalog(defaults: defaults)
+        catalog.setTrayLogo(image, for: app)
+        let reopened = AppCatalog(defaults: defaults)
+        try require(reopened.trayLogos[app.id] == image && reopened.customizedIDs.contains(app.id),
+                    "Custom logo lost on restart")
+        reopened.setTrayLogo(nil, for: app)
+        try require(AppCatalog(defaults: defaults).trayLogos.isEmpty, "Logo reset did not persist")
+        let other = ShelfApp(url: root.appending(path: "Other.app"))
+        let iconOnly = ShelfApp(url: root.appending(path: "Icon.app"))
+        defaults.set([String](), forKey: "pinnedApplicationIDs")
+        let tray = AppCatalog(defaults: defaults)
+        tray.togglePin(app)
+        tray.togglePin(other)
+        tray.setMode(.icon, for: iconOnly)
+        tray.setTransparentPin(false, for: app.id)
+        tray.setTransparentPin(true, for: other.id)
+        tray.movePins([2], to: 0)
+        try require(tray.pinnedApps == [iconOnly, app, other], "Icon-only apps must move alongside pins")
+        tray.setPresented(true, for: other)
+        tray.setPresented(true, for: iconOnly)
+        tray.isPresenting = true
+        tray.movePins([1], to: 0)
+        tray.isPresenting = false
+        try require(tray.pinnedApps == [other, app, iconOnly], "Reordering displaced a hidden app")
+        let saved = AppCatalog(defaults: defaults)
+        try require(saved.transparentPins == [app.id: false, other.id: true], "Per-icon overrides lost")
+        saved.setTransparentPin(nil, for: app.id)
+        try require(saved.transparentPins[app.id] == nil, "Default should clear the override")
+        try require(defaults.stringArray(forKey: "trayOrder") == tray.pinnedApps.map(\.id), "Tray order lost")
+        let solid = root.appending(path: "solid.svg")
+        try #"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="50"><rect width="100" height="50"/></svg>"#
+            .write(to: solid, atomically: true, encoding: .utf8)
+        try require((try? TrayLogoActions.importLogo(solid)) == nil, "Opaque logo passed via letterboxing")
+        let escaped = root.appending(path: "Redirect.app")
+        try FileManager.default.createDirectory(at: escaped, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: escaped.appending(path: "Contents"),
+                                                   withDestinationURL: app.url.appending(path: "Contents"))
+        try require(await TrayIconLoader().artwork(for: ShelfApp(url: escaped)) == nil, "Read outside the selected app")
+        for url in try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+            where url.pathExtension == "svg" {
+            try require((try? TrayLogoActions.importLogo(url)) != nil, "Invalid tray logo: \(url.lastPathComponent)")
+        }
+        print("Tray logos: verified templates, bundled logos, PNG and SVG import, persistence, reset and isolation.")
+    }
+
+    private func checkCalendar() async throws {
+        let suite = "io.taskbar.calendar-check.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let history = PermissionHistory(defaults: defaults)
+        func launch(_ ax: Bool, _ recording: Bool, _ calendar: Bool, optional: Bool = true) -> Bool {
+            history.record(accessibility: ax, recording: recording, previews: optional, calendar: calendar,
+                           events: optional, atLaunch: true)
+        }
+        try require(!launch(false, false, false), "First denial triggered repair")
+        try require(!launch(true, true, true) && !launch(true, false, false, optional: false), "Disabled feature nagged")
+        history.record(accessibility: true, recording: true, previews: true, calendar: true, events: true, atLaunch: false)
+        try require(launch(true, true, false) && !launch(true, true, false), "Calendar reminder should appear once")
+        try require(launch(true, false, false) && launch(false, false, false), "Lost window permissions went unnoticed")
+
+        defaults.set(true, forKey: "calendarCountdown")
+        let reader = FixtureCalendarReader()
+        let agenda = CalendarAgenda(defaults: defaults, reader: reader)
+        agenda.start()
+        defer { agenda.stop() }
+        try require(!agenda.enabled && !agenda.visible && !agenda.showUpcoming, "Calendar enabled by default")
+        await agenda.requestSync()
+        try require(await reader.syncs == 0, "Disabled calendar requested a sync")
+        try require(await reader.reads == 0, "Read events before opt-in")
+        agenda.setEnabled(true)
+        let beforeSync = agenda.revision
+        await agenda.requestSync()
+        try require(await reader.syncs == 1 && agenda.revision > beforeSync, "Manual refresh missed sync or reload")
+        agenda.setUpcoming(true)
+        for _ in 0..<100 where agenda.nextMeeting == nil { try await Task.sleep(for: .milliseconds(10)) }
+        let start = reader.start
+        try require(agenda.calendars.count == 2 && agenda.minutesUntilMeeting(at: start.addingTimeInterval(-600)) == 10
+                    && agenda.minutesUntilMeeting(at: start.addingTimeInterval(-901)) == nil
+                    && agenda.minutesUntilMeeting(at: start) == nil, "Meeting countdown boundaries")
+        try require(agenda.nextMeeting?.title == "Design review", "Event without a video link skipped")
+        agenda.setLeadMinutes(5)
+        try require(agenda.minutesUntilMeeting(at: start.addingTimeInterval(-301)) == nil
+                    && agenda.minutesUntilMeeting(at: start.addingTimeInterval(-300)) == 5, "Custom lead time ignored")
+        agenda.setLeadMinutes(0)
+        let reopened = CalendarAgenda(defaults: defaults, reader: reader)
+        try require(reopened.leadMinutes == 5 && reopened.showUpcoming && !reopened.showAlerts, "Badge preferences lost")
+        agenda.refresh()
+        try require(agenda.nextMeeting != nil, "Badge disappeared during routine refresh")
+        agenda.presenting = true
+        let now = Date(), later = now.addingTimeInterval(3600)
+        await agenda.requestSync()
+        try require(await reader.syncs == 1, "Presentation requested a sync")
+        let hidden = await agenda.events(from: now, to: later)
+        try require(hidden.isEmpty && agenda.nextMeeting == nil && agenda.calendars.isEmpty, "Presentation leaked events")
+        agenda.presenting = false
+        let shown = await agenda.events(from: now, to: later)
+        try require(shown.count == 2, "Events missing after presentation")
+        for _ in 0..<100 where agenda.calendars.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        agenda.setKind(.timed, included: false)
+        let allDay = await agenda.events(from: now, to: later)
+        try require(allDay.count == 1 && allDay.first?.allDay == true && agenda.nextMeeting == nil,
+                    "Timed event filter leaked through to calendar or badge")
+        agenda.setKind(.allDay, included: false)
+        let onlineOnly = await agenda.events(from: now, to: later)
+        let saved = CalendarAgenda(defaults: defaults, reader: reader)
+        try require(onlineOnly.isEmpty && saved.hiddenKinds == [.allDay, .timed], "Event filters lost")
+        agenda.setKind(.timed, included: true)
+        agenda.setKind(.allDay, included: true)
+        agenda.select(["work", "home"], included: false)
+        try require(agenda.selected?.isEmpty == true, "Source off left calendars selected")
+        agenda.select(["home"], included: true)
+        let filtered = await agenda.events(from: now, to: later)
+        let denied = CalendarAgenda(defaults: defaults, reader: FixtureCalendarReader(access: .denied))
+        try require(filtered.isEmpty && denied.selected == ["home"] && denied.enabled && !denied.visible
+                    && !denied.canRequestAccess, "Selection or denied access not respected")
+        agenda.setEnabled(false)
+        try require(!agenda.visible && agenda.nextMeeting == nil, "Calendar stayed visible")
+
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "Europe/Warsaw")!
+        let date = calendar.date(from: DateComponents(year: 2026, month: 3, day: 29))!
+        let day = calendar.dateInterval(of: .day, for: date)!
+        func overlaps(_ from: Date, _ to: Date) -> Bool {
+            AgendaEvent(title: "", start: from, end: to, allDay: false, color: .blue, meeting: nil).occurs(during: day)
+        }
+        let before = date.addingTimeInterval(-3600)
+        let meeting = AgendaEvent(title: "Review", start: date, end: day.end, allDay: false, color: .blue,
+                                  meeting: URL(string: "https://meet.google.com/abc-defg-hij"))
+        try require(meeting.joinLink(at: before) != nil && meeting.joinLink(at: date) != nil
+                    && meeting.joinLink(at: day.end) == nil && meeting.joinLink(at: day.end.addingTimeInterval(1)) == nil,
+                    "Join should disappear when a meeting ends")
+        try require(day.duration == 23 * 3600 && !overlaps(before, date) && overlaps(before, date.addingTimeInterval(1))
+                    && overlaps(date, date) && !overlaps(day.end, day.end), "Midnight or DST overlap")
+        for link in ["https://meet.google.com/abc-defg-hij", "https://us02web.zoom.us/j/123456789?pwd=ok",
+                     "https://teams.microsoft.com/l/meetup-join/19%3ameeting_abc%40thread.v2/0"] {
+            try require(AgendaEvent.meetingURL(URL(string: link)) != nil, "Missing meeting link")
+        }
+        for link in ["https://evilzoom.us/j/123", "http://zoom.us/j/123", "https://user@zoom.us/j/123",
+                     "https://zoom.us/my/%2e%2e", "https://meet.google.com.example.org/abc-defg-hij"] {
+            try require(AgendaEvent.meetingURL(URL(string: link)) == nil, "Invalid meeting link accepted")
+        }
+        print("Calendar: verified permission history, filtering, presentation, countdown, DST and meeting links.")
+    }
+
+    private func checkMeetingPanel() async throws {
+        let suite = "io.taskbar.meetings.\(UUID().uuidString)"
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        let defaults = UserDefaults(suiteName: suite)!
+        let agenda = CalendarAgenda(defaults: defaults, reader: FixtureCalendarReader(simultaneous: true))
+        let apps = AppCatalog(defaults: defaults)
+        let panels = ScreenPanels(store: WindowStore(), catalog: apps, agenda: agenda)
+        panels.update()
+        defer { panels.close() }
+        agenda.setEnabled(true)
+        agenda.setAlerts(true)
+        try require(!agenda.showUpcoming && agenda.currentAlert == nil, "Early meeting alert")
+        agenda.setUpcoming(true)
+        for _ in 0..<100 where agenda.nextMeeting == nil { try await Task.sleep(for: .milliseconds(10)) }
+        try await Task.sleep(for: .milliseconds(150))
+        guard let upcoming = agenda.nextMeeting,
+              let bar = NSApp.windows.first(where: { $0.isVisible && $0.accessibilityLabel() == "Taskbar"
+                  && $0.screen.flatMap(Self.displayID) == CGMainDisplayID() }) else { throw Failure("Missing badge") }
+        try await click(bar, fromRight: 100, y: bar.frame.height / 2)
+        guard let preview = NSApp.windows.first(where: { $0.isVisible && $0.level == .popUpMenu }),
+              preview.frame.width == 350 && preview.frame.height < 200 else {
+            throw Failure("Badge did not open a meeting preview")
+        }
+        try await click(preview, fromRight: 104)
+        try require(!preview.isVisible && agenda.nextMeeting == upcoming, "Early Close silenced the reminder")
+        panels.showPopup(.meeting(upcoming), on: CGMainDisplayID())
+        for _ in 0..<150 where agenda.currentAlert == nil { try await Task.sleep(for: .milliseconds(25)) }
+        try require(NSApp.windows.filter { $0.isVisible && $0.level == .popUpMenu }.count == 1,
+                    "Preview remained open when the meeting started")
+        func alertPanel() -> MeetingPanel? {
+            NSApp.windows.compactMap { $0 as? MeetingPanel }.first { $0.isVisible }
+        }
+        guard let first = agenda.currentAlert, let panel = alertPanel(), first.event.meeting != nil else {
+            throw Failure("Meeting did not trigger a panel")
+        }
+        try require(!panel.isKeyWindow && panel.frame.height > 60, "Alert stole focus or collapsed")
+        panel.cancelOperation(nil)
+        agenda.refresh()
+        panels.showPopup(.calendar, on: CGMainDisplayID())
+        try await Task.sleep(for: .milliseconds(150))
+        try require(alertPanel() === panel, "Opening another popup dismissed the alert")
+        apps.isPresenting = true
+        try require(alertPanel() == nil && agenda.currentAlert == nil, "Presentation exposed an alert")
+        apps.isPresenting = false
+        try require(alertPanel()?.alertID == first.id, "Pending alert lost after presentation")
+
+        func click(_ panel: NSWindow, fromRight: CGFloat = 39, y: CGFloat = 25) async throws {
+            try await Task.sleep(for: .milliseconds(150))
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                guard let event = NSEvent.mouseEvent(with: type, location: NSPoint(x: panel.frame.width - fromRight, y: y),
+                    modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber,
+                    context: nil, eventNumber: 1, clickCount: 1, pressure: 1) else { throw Failure("Missing click") }
+                panel.sendEvent(event)
+            }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        var attempts = 0
+        let simulated = MeetingPanel(alert: first, open: { _ in attempts += 1; return attempts > 1 }) {
+            agenda.dismissAlert(first.id)
+        }
+        defer { simulated.orderOut(nil) }
+        simulated.center()
+        simulated.orderFrontRegardless()
+        try await click(simulated)
+        try require(attempts == 1 && agenda.currentAlert?.id == first.id, "Join failure closed the alert or missed click")
+        try await click(simulated)
+        simulated.orderOut(nil)
+        guard attempts == 2, agenda.currentAlert?.event.title == "In person", let second = alertPanel() else {
+            throw Failure("Join did not advance to the second meeting")
+        }
+        agenda.dismissAlert(first.id)
+        try require(second.isVisible, "Stale action dismissed the next alert")
+        try await click(second)
+        agenda.refresh()
+        try await Task.sleep(for: .milliseconds(150))
+        try require(agenda.currentAlert == nil && alertPanel() == nil, "Dismissed meeting reappeared")
+        let another = CalendarAgenda(defaults: defaults, reader: FixtureCalendarReader(simultaneous: true))
+        another.start()
+        defer { another.stop() }
+        for _ in 0..<100 where another.nextMeeting == nil { try await Task.sleep(for: .milliseconds(10)) }
+        guard let skip = another.nextMeeting else { throw Failure("Missing event to skip") }
+        another.handleUpcoming(skip)
+        for _ in 0..<150 where another.currentAlert == nil { try await Task.sleep(for: .milliseconds(25)) }
+        try require(another.currentAlert?.event.title == "In person", "Skipped event resurfaced or hid a simultaneous event")
+        print("Meeting alerts: verified badge click, early Close, reminder handoff, skip, queue, presentation and Join retry.")
     }
 
     private func checkLoginItem() throws {
@@ -166,6 +458,16 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
         try await Task.sleep(for: .milliseconds(200))
         try require(finished && login.status == .enabled && !login.needsSetup, "Setup did not finish")
         try require(reads == previousReads && live == initial, "Wizard touched Dock without consent")
+        finished = false
+        let repair = TaskbarSetup(access: WindowAccessSettings(store: store), dock: reopened, login: login,
+                                  installed: true, permissionsOnly: true) { finished = true }
+        panel.contentViewController = NSHostingController(rootView: repair.defaultAppStorage(defaults))
+        try await Task.sleep(for: .milliseconds(200))
+        panel.sendEvent(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber,
+            context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36)!)
+        try await Task.sleep(for: .milliseconds(200))
+        try require(finished && login.status == .enabled && reads == previousReads, "Permission repair changed setup")
         print("Setup: verified four steps, login, Dock consent, partial failure, persistence and restore.")
     }
 
@@ -217,6 +519,9 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
     private func run() async throws {
         defer { UserDefaults.standard.removePersistentDomain(forName: panelSuite) }
         try checkLoginItem()
+        try await checkTrayLogos()
+        try await checkCalendar()
+        try await checkMeetingPanel()
         try await checkSetup()
         try checkLauncherTap()
         try await checkSlotFilter()
@@ -430,6 +735,22 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
         try require(!catalog.isLoading, "Opening Appearance started a full app scan.")
         let settings = NSApp.windows.filter { $0.title == "Taskbar Settings" && $0.isVisible }
         try require(settings.count == 1, "Expected a single Settings window.")
+        func settingsTabs(in view: NSView) -> NSSegmentedControl? {
+            if let tabs = view as? NSSegmentedControl, tabs.segmentCount == 8 { return tabs }
+            return view.subviews.lazy.compactMap { settingsTabs(in: $0) }.first
+        }
+        guard let content = settings.first?.contentView, let tabs = settingsTabs(in: content) else {
+            throw Failure("Settings tabs missing")
+        }
+        // The hosting controller lays out AppKit controls on the next run loop.
+        try await Task.sleep(for: .milliseconds(150))
+        content.layoutSubtreeIfNeeded()
+        let frame = tabs.convert(tabs.bounds, to: content)
+        try require(!frame.isEmpty && content.bounds.contains(frame), "Settings tabs \(frame) clipped by \(content.bounds)")
+        tabs.selectedSegment = 5
+        try require(tabs.sendAction(tabs.action, to: tabs.target), "Calendar tab action failed")
+        try await Task.sleep(for: .milliseconds(100))
+        try require(tabs.selectedSegment == 5, "Calendar tab selection lost")
         catalog.isPresenting = true
         try require(settings.first?.isVisible == false, "Settings could expose the full app list when starting a presentation.")
         controller.toggleLauncher()
@@ -609,7 +930,35 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
                     }
                     let gap = layout.position == .top ? expected.minY - popup.frame.maxY : popup.frame.minY - expected.maxY
                     try require(abs(gap) <= 0.5, "Incorrect popup attachment for \(kind)")
-                    controller.showPopup(kind, on: id)
+                    for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                        guard let event = NSEvent.mouseEvent(with: type,
+                            location: NSPoint(x: bar.frame.width / 2, y: bar.frame.height / 2),
+                            modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                            windowNumber: bar.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1)
+                        else { throw Failure("No blank bar click") }
+                        bar.sendEvent(event)
+                    }
+                    try require(!popup.isVisible, "Blank bar click left \(kind) open")
+                }
+                if id == CGMainDisplayID(), layout.height == BarLayout().height {
+                    func clickControl(_ x: CGFloat) async throws {
+                        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                            guard let event = NSEvent.mouseEvent(with: type,
+                                location: NSPoint(x: x, y: bar.frame.height / 2),
+                                modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                windowNumber: bar.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1)
+                            else { throw Failure("No control click") }
+                            bar.sendEvent(event)
+                        }
+                        try await Task.sleep(for: .milliseconds(100))
+                    }
+                    controller.showPopup(.drawer, on: id)
+                    try await clickControl(bar.frame.width - 42)
+                    try require(NSApp.windows.contains { $0.isVisible && $0.level == .popUpMenu &&
+                        $0.frame.width == ShelfPopup.calendar.size.width }, "Switching from launcher to clock failed")
+                    try await clickControl(bar.frame.width - 42)
+                    try require(!NSApp.windows.contains { $0.isVisible && $0.level == .popUpMenu },
+                                "Second clock click reopened the calendar")
                 }
             }
         }
@@ -669,7 +1018,7 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
             var hits: [UInt64] = []
             var popups: [ShelfPopup] = []
             var pins: [String] = []
-            let shelf = ShelfView(store: fixtures, catalog: apps, extensions: extensions,
+            let shelf = ShelfView(agenda: CalendarAgenda(defaults: defaults), store: fixtures, catalog: apps, extensions: extensions,
                                   shortcuts: controller.shortcuts, displayID: display, openSettings: {},
                                   show: { popups.append($0) }, dismissPopup: {}, hoverWindow: { _, _ in },
                                   toggleWindow: { hits.append($0.id) }, toggleDesktop: {},
@@ -1010,6 +1359,8 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
     }
 
     private func checkPalette() throws {
+        try require(TaskbarTheme.allCases.first == .graphite && TaskbarTheme.graphite.palette(custom: .slate) == .graphite,
+                    "Graphite must be the first preset and default palette")
         for rgb in [0x000000, 0xFFFFFF, 0x01AAAF, 0xF86A21] {
             try require(ShelfPalette.rgb(ShelfPalette.color(rgb)) == rgb, "Color lost precision.")
         }

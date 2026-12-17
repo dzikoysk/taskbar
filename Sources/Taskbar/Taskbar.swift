@@ -105,12 +105,16 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(quit)
         statusItem.menu = menu
         self.statusItem = statusItem
+        let lost = panels.recordPermissions(atLaunch: true)
         if LoginItem.installed(at: Bundle.main.bundleURL), LoginItem.shared.needsSetup {
             panels.showSetup()
+        } else if lost {
+            panels.showSetup(permissionsOnly: true)
         }
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        panels.recordPermissions(atLaunch: false)
         shortcutSubscription = nil
         launcherHintSubscription = nil
         screenSubscription = nil
@@ -138,6 +142,8 @@ final class ScreenPanels: NSObject, NSWindowDelegate {
     private let store: WindowStore
     private let catalog: AppCatalog
     private let previews: WindowPreviews
+    private let agenda: CalendarAgenda
+    private let navigation = SettingsNavigation()
     let usage = UsageIndicators()
     lazy var extensions = ExtensionStore(usage: usage)
     let updates = AppUpdates()
@@ -160,9 +166,11 @@ final class ScreenPanels: NSObject, NSWindowDelegate {
     private let dock = DockController()
     private var setupWindow: NSWindow?
     private var settingsWindow: NSWindow?
+    private var meetingPanel: MeetingPanel?
     private var openPopup: (id: UUID, kind: ShelfPopup, display: CGDirectDisplayID, panel: NSPanel)?
 
-    init(store: WindowStore, catalog: AppCatalog) {
+    init(store: WindowStore, catalog: AppCatalog, agenda: CalendarAgenda = CalendarAgenda()) {
+        self.agenda = agenda
         self.store = store
         self.catalog = catalog
         previews = WindowPreviews(store: store)
@@ -197,8 +205,11 @@ final class ScreenPanels: NSObject, NSWindowDelegate {
                 }
             }
             self.previews.dismiss()
+            self.agenda.presenting = visibility.isPresenting
             self.store.setVisibility(visibility)
         }
+        agenda.onAlertChange = { [weak self] in self?.updateMeetingPanel() }
+        agenda.start()
     }
 
     func update() {
@@ -232,8 +243,9 @@ final class ScreenPanels: NSObject, NSWindowDelegate {
                 existing.layout(in: frame, using: layout)
             } else {
                 let panel = ShelfPanel(contentRect: frame, layout: layout, shared: space == nil)
+                panel.controls.currentPopup = { [weak self] in self?.openPopup?.panel }
                 let view = ShelfView(
-                    edge: panel.edge, store: store,
+                    edge: panel.edge, agenda: agenda, store: store,
                     catalog: catalog,
                     extensions: extensions,
                     shortcuts: shortcuts,
@@ -289,11 +301,40 @@ final class ScreenPanels: NSObject, NSWindowDelegate {
             )
             return ShelfDisplay(id: id, bounds: bounds, usableBounds: usableBounds, isPrimary: id == primary)
         }, layout: layout)
+        updateMeetingPanel()
+    }
+
+    private func updateMeetingPanel() {
+        if case .meeting(let event)? = openPopup?.kind,
+           agenda.nextMeeting != event || agenda.minutesUntilMeeting(at: Date()) == nil {
+            closePopup()
+            return
+        }
+        let primary = CGMainDisplayID()
+        let display = panels.keys.first { key in
+            key.display == primary && key.space == panelSpaces.desktop(on: primary)
+        } ?? panels.keys.first { $0.space == panelSpaces.desktop(on: $0.display) }
+        guard let alert = agenda.currentAlert, let display, let shelf = panels[display],
+              let usable = shelf.screen?.visibleFrame else {
+            meetingPanel?.orderOut(nil)
+            meetingPanel = nil
+            return
+        }
+        if meetingPanel?.alertID != alert.id {
+            meetingPanel?.orderOut(nil)
+            meetingPanel = MeetingPanel(alert: alert) { [weak agenda] in agenda?.dismissAlert(alert.id) }
+        }
+        let other = openPopup?.display == display.display ? openPopup?.panel.frame : nil
+        meetingPanel?.attach(to: shelf.frame, in: usable, leading: extensions.leading.contains("clock"), avoiding: other)
     }
 
     func close() {
         spaceSubscription = nil
         layoutSubscription = nil
+        agenda.onAlertChange = nil
+        meetingPanel?.orderOut(nil)
+        meetingPanel = nil
+        agenda.stop()
         shortcuts.stop()
         closePopup()
         settingsWindow?.close()
@@ -313,6 +354,7 @@ final class ScreenPanels: NSObject, NSWindowDelegate {
         let key = PanelKey(display: id, space: panelSpaces.desktop(on: id))
         guard !wasOpen, let shelf = panels[key], let screen = shelf.screen else { return }
 
+        var preferredSize = kind.size
         let content: AnyView
         let popupID = UUID()
         let dismiss: () -> Void = { [weak self] in
@@ -326,25 +368,41 @@ final class ScreenPanels: NSObject, NSWindowDelegate {
                 catalog.launch(app, onSuccess: dismiss)
             })
         case .calendar:
-            content = AnyView(CalendarPopup(catalog: catalog, dismiss: dismiss))
+            if agenda.enabled && !catalog.isPresenting {
+                agenda.refresh()
+                if agenda.visible { preferredSize = CGSize(width: 350, height: 502) }
+            }
+            content = AnyView(CalendarPopup(catalog: catalog, agenda: agenda, settings: { [weak self] in
+                self?.navigation.section = SettingsNavigation.calendar
+                self?.showSettings()
+            }, dismiss: dismiss))
+        case .meeting(let event):
+            guard agenda.nextMeeting == event, agenda.minutesUntilMeeting(at: Date()) != nil else { return }
+            let prompt = MeetingPrompt(event: event, dismiss: { [weak agenda] in
+                agenda?.handleUpcoming(event)
+                dismiss()
+            }, open: { NSWorkspace.shared.open($0) }, close: dismiss)
+            preferredSize = NSHostingView(rootView: prompt.padding(14).frame(width: preferredSize.width)).fittingSize
+            content = AnyView(prompt)
         case .sound:
             content = AnyView(SoundPopup(catalog: catalog, dismiss: dismiss))
         }
 
         let usable = screen.visibleFrame
-        let size = CGSize(width: min(kind.size.width, usable.width), height: min(kind.size.height, usable.height))
-        let control = kind == .drawer ? "launcher" : (kind == .calendar ? "clock" : "sound")
+        let size = CGSize(width: min(preferredSize.width, usable.width), height: min(preferredSize.height, usable.height))
+        let control = kind == .drawer ? "launcher" : (kind == .sound ? "sound" : "clock")
         let x = extensions.leading.contains(control) ? shelf.frame.minX : shelf.frame.maxX - size.width
         let y = BarLayout.popupY(for: shelf.frame, in: usable, height: size.height)
         let frame = CGRect(x: max(usable.minX, x), y: max(usable.minY, y), width: size.width, height: size.height)
         let panel = ShelfPopupPanel(contentRect: frame, dismiss: dismiss)
-        let view = content.padding(14)
+        let view = PopupContentView(content: content, focus: panel.focus).padding(14)
             .frame(width: size.width, height: size.height, alignment: .topLeading)
             .modifier(ShelfSurface(cornerRadius: 16))
         panel.contentView = NSHostingView(rootView: view)
         panel.delegate = self
         openPopup = (popupID, kind, id, panel)
         panel.makeKeyAndOrderFront(nil)
+        updateMeetingPanel()
     }
 
     func toggleLauncher() {
@@ -357,17 +415,26 @@ final class ScreenPanels: NSObject, NSWindowDelegate {
         }
     }
 
-    func showSetup() {
+    @discardableResult
+    func recordPermissions(atLaunch: Bool) -> Bool {
+        PermissionHistory(defaults: .standard).record(
+            accessibility: AXIsProcessTrusted(), recording: BarOptions.previewsEnabled && CGPreflightScreenCaptureAccess(),
+            previews: BarOptions.previewsEnabled, calendar: agenda.access == .fullAccess,
+            events: agenda.enabled, atLaunch: atLaunch)
+    }
+
+    func showSetup(permissionsOnly: Bool = false) {
         closePopup()
         previews.dismiss()
         settingsWindow?.close()
         if setupWindow == nil {
-            let setup = TaskbarSetup(access: WindowAccessSettings(store: store), dock: dock) { [weak self] in
+            let setup = TaskbarSetup(access: WindowAccessSettings(store: store, agenda: agenda), dock: dock,
+                                     permissionsOnly: permissionsOnly) { [weak self] in
                 self?.setupWindow?.close()
             }
             let window = NSWindow(contentViewController: NSHostingController(rootView: setup))
             window.styleMask = [.titled, .closable, .miniaturizable]
-            window.title = "Set Up Taskbar"
+            window.title = permissionsOnly ? "Taskbar Permissions" : "Set Up Taskbar"
             window.isReleasedWhenClosed = false
             window.delegate = self
             window.center()
@@ -395,7 +462,7 @@ final class ScreenPanels: NSObject, NSWindowDelegate {
         closePopup()
         previews.dismiss()
         if settingsWindow == nil {
-            let settings = TaskbarSettings(catalog: catalog, store: store, shortcuts: shortcuts, updates: updates,
+            let settings = TaskbarSettings(navigation: navigation, agenda: agenda, catalog: catalog, store: store, shortcuts: shortcuts, updates: updates,
                                            extensions: extensions, dock: dock,
                                            showSetup: { [weak self] in self?.showSetup() })
             let window = NSWindow(contentViewController: NSHostingController(rootView: settings))
@@ -415,6 +482,7 @@ final class ScreenPanels: NSObject, NSWindowDelegate {
         openPopup = nil
         panel?.delegate = nil
         panel?.orderOut(nil)
+        if panel != nil { updateMeetingPanel() }
     }
 
     func windowDidResignKey(_ notification: Notification) {
@@ -423,10 +491,30 @@ final class ScreenPanels: NSObject, NSWindowDelegate {
     }
 }
 
+// Nonactivating controls don't make the popup resign key. Let the clicked
+// button handle toggling first, then dismiss only the popup we started with.
+private final class ShelfControlsPanel: NSPanel {
+    var currentPopup: (() -> NSPanel?)?
+
+    override func sendEvent(_ event: NSEvent) {
+        switch event.type {
+        case .leftMouseUp:
+            let previous = currentPopup?()
+            super.sendEvent(event)
+            if let previous, previous === currentPopup?() { previous.cancelOperation(nil) }
+        case .rightMouseDown, .otherMouseDown:
+            currentPopup?()?.cancelOperation(nil)
+            super.sendEvent(event)
+        default:
+            super.sendEvent(event)
+        }
+    }
+}
+
 @MainActor
 private final class ShelfPanel: NSPanel, NSWindowDelegate {
     let edge = ShelfEdge()
-    let controls: NSPanel
+    let controls: ShelfControlsPanel
     private var materialObserver: AnyCancellable?
 
     private var barLayout: BarLayout
@@ -434,7 +522,7 @@ private final class ShelfPanel: NSPanel, NSWindowDelegate {
     init(contentRect frame: CGRect, layout: BarLayout, shared: Bool) {
         barLayout = layout
         let style: NSWindow.StyleMask = [.borderless, .nonactivatingPanel]
-        controls = NSPanel(contentRect: barLayout.controls(in: frame), styleMask: style, backing: .buffered, defer: false)
+        controls = ShelfControlsPanel(contentRect: barLayout.controls(in: frame), styleMask: style, backing: .buffered, defer: false)
         super.init(contentRect: frame, styleMask: style, backing: .buffered, defer: false)
         for panel in [self, controls] {
             panel.isFloatingPanel = true
@@ -456,7 +544,7 @@ private final class ShelfPanel: NSPanel, NSWindowDelegate {
                 self.hasShadow = material != .transparent
                 for panel in [self, self.controls] {
                     panel.isOpaque = material == .solid
-                    panel.backgroundColor = material == .solid ? NSColor(ShelfPalette.slate.background) : .clear
+                    panel.backgroundColor = material == .solid ? NSColor(ShelfPalette.graphite.background) : .clear
                 }
             }
         ignoresMouseEvents = true
@@ -495,8 +583,36 @@ private final class ShelfPanel: NSPanel, NSWindowDelegate {
     }
 }
 
+// AppKit can assign focus to the first button when a popup opens by mouse.
+// Keep navigation working, but draw the ring only for keyboard navigation.
+@MainActor @Observable private final class PopupFocus {
+    var keyboard = false
+}
+
+private struct PopupContentView: View {
+    let content: AnyView
+    let focus: PopupFocus
+
+    var body: some View {
+        content.focusEffectDisabled(!focus.keyboard)
+    }
+}
+
 @MainActor
 private final class ShelfPopupPanel: NSPanel {
+    let focus = PopupFocus()
+
+    override func sendEvent(_ event: NSEvent) {
+        switch event.type {
+        case .keyDown where event.charactersIgnoringModifiers == "\t" || event.charactersIgnoringModifiers == "\u{19}":
+            focus.keyboard = true
+        case .leftMouseDown, .rightMouseDown:
+            focus.keyboard = false
+        default: break
+        }
+        super.sendEvent(event)
+    }
+
     private let dismiss: () -> Void
 
     init(contentRect: CGRect, dismiss: @escaping () -> Void) {

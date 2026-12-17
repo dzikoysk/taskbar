@@ -33,6 +33,10 @@ for key in CFBundleVersion CFBundleShortVersionString; do
         exit 1
     }
 done
+diff -qr -x .DS_Store Resources/TrayIcons "$app/Contents/Resources/TrayIcons" || {
+    echo "Missing or stale tray icons. Rebuild with --updates." >&2
+    exit 1
+}
 diff -qr -x .DS_Store Resources/Extensions "$app/Contents/Resources/Extensions" || {
     echo "Missing or stale extension resources. Rebuild with --updates." >&2
     exit 1

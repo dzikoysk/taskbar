@@ -45,8 +45,10 @@ struct BarOptions: DynamicProperty {
 
     var launcher = ControlPlacement("showLauncher")
     var pins = ControlPlacement("showPins")
+    @AppStorage("monochromePins") var monochromePins = false
     var sound = ControlPlacement("showSound")
     var clock = ControlPlacement("showClock")
+    @AppStorage("showClockDate") var showClockDate = false
     var desktop = ControlPlacement("showDesktopButton")
     @AppStorage(LauncherShortcut.key) var launcherShortcut = LauncherShortcut.read(from: .standard)
     @AppStorage(ShortcutPreferences.delayKey) var numberDelay = ShortcutPreferences.defaultDelay
@@ -55,7 +57,42 @@ struct BarOptions: DynamicProperty {
     @AppStorage("fitWindows") var fit = true
 }
 
+@Observable final class SettingsNavigation {
+    static let calendar = 7
+    var section = 0
+}
+
+// SwiftUI's segmented picker can give every tab the width of the longest label
+// in a titled window. Let AppKit fit each segment to its own label.
+private struct SettingsTabs: NSViewRepresentable {
+    let navigation: SettingsNavigation
+    static let tabs = [("Appearance", 0), ("Layout", 5), ("Extensions", 6), ("Applications", 1),
+                       ("Behavior", 2), ("Calendar", SettingsNavigation.calendar), ("Access", 3), ("Updates", 4)]
+
+    func makeNSView(context: Context) -> NSSegmentedControl {
+        let control = NSSegmentedControl(labels: Self.tabs.map { $0.0 }, trackingMode: .selectOne,
+                                         target: navigation, action: #selector(SettingsNavigation.selectTab))
+        control.segmentDistribution = .fillProportionally
+        control.setAccessibilityLabel("Settings")
+        control.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        return control
+    }
+
+    func updateNSView(_ control: NSSegmentedControl, context: Context) {
+        control.selectedSegment = Self.tabs.firstIndex { $0.1 == navigation.section } ?? 0
+    }
+}
+
+private extension SettingsNavigation {
+    @MainActor @objc func selectTab(_ sender: NSSegmentedControl) {
+        guard SettingsTabs.tabs.indices.contains(sender.selectedSegment) else { return }
+        section = SettingsTabs.tabs[sender.selectedSegment].1
+    }
+}
+
 struct TaskbarSettings: View {
+    @Bindable var navigation: SettingsNavigation
+    let agenda: CalendarAgenda
     @ObservedObject var catalog: AppCatalog
     @ObservedObject var store: WindowStore
     @ObservedObject var shortcuts: TaskbarShortcuts
@@ -64,53 +101,43 @@ struct TaskbarSettings: View {
     var options = BarOptions()
     let dock: DockController
     let showSetup: () -> Void
-    @State private var section = 0
     @State private var search = ""
     @State private var customizedOnly = false
 
     var body: some View {
         VStack(spacing: 0) {
-            Picker("Settings", selection: $section) {
-                Text("Appearance").tag(0)
-                Text("Layout").tag(5)
-                Text("Extensions").tag(6)
-                Text("Applications").tag(1)
-                Text("Behavior").tag(2)
-                Text("Access").tag(3)
-                Text("Updates").tag(4)
-            }
-            .labelsHidden()
-            .pickerStyle(.segmented)
-            .frame(width: 658)
-            .padding(.vertical, 16)
-            switch section {
+            SettingsTabs(navigation: navigation)
+                .padding(.vertical, 16)
+            switch navigation.section {
             case 1: applications.onAppear { catalog.reload() }
             case 2: behavior
+            case SettingsNavigation.calendar: CalendarSettings(agenda: agenda)
             case 3: access
             case 4: UpdateSettings(updates: updates)
-            case 5: LayoutSettings(store: extensions, manage: { section = 6 })
+            case 5: LayoutSettings(store: extensions, catalog: catalog, manage: { navigation.section = 6 })
             case 6: ExtensionSettings(store: extensions)
             default: ScrollView { AppearanceSettings().padding(.horizontal, 4) }
             }
         }
         .padding(.horizontal, 22)
         .padding(.bottom, 18)
-        .frame(width: 720, height: 558, alignment: .top)
+        .frame(width: 720, height: 600, alignment: .top)
         .onExitCommand { NSApp.keyWindow?.close() }
     }
 
     private var access: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            WindowAccessSettings(store: store)
+        ScrollView { accessOptions.padding(.trailing, 6) }
+    }
+
+    private var accessOptions: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            WindowAccessSettings(store: store, agenda: agenda)
             Divider()
             Text("Audio mixer").font(.headline)
-            Text("Adjusting an app’s volume may require system audio access. Taskbar processes audio locally and never saves it.")
+            Text("Per-app volume may need system audio access. Taskbar never saves audio.")
             Divider()
             Text("Automation").font(.headline)
-            Text("Taskbar asks to control System Events for Dock settings and Spotify for playback controls when you use them.")
-            Spacer(minLength: 0)
-            Text("Review or revoke access in System Settings under Privacy & Security.")
-                .font(.callout).foregroundStyle(.secondary)
+            Text("Taskbar asks before controlling the Dock via System Events or playing music in Spotify.")
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -185,7 +212,7 @@ struct TaskbarSettings: View {
                    detail: "Adjusts the focused window when its app allows resizing.")
             option("Show window thumbnails", isOn: options.$thumbnails,
                    detail: "Requires Screen Recording. Keeps previews in memory for minimized windows. Turning this off clears them.")
-            Button("Manage usage indicators in Extensions") { section = 6 }
+            Button("Manage usage indicators in Extensions") { navigation.section = 6 }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -285,6 +312,7 @@ struct AppModeMenu: View {
 
 struct WindowAccessSettings: View {
     @ObservedObject var store: WindowStore
+    var agenda: CalendarAgenda?
     @State private var recording = false
 
     var body: some View {
@@ -294,6 +322,10 @@ struct WindowAccessSettings: View {
         .onAppear { recording = CGPreflightScreenCaptureAccess() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             recording = CGPreflightScreenCaptureAccess()
+        }
+        if let agenda, !agenda.presenting {
+            Divider()
+            CalendarAccess(agenda: agenda)
         }
     }
 }
@@ -305,7 +337,7 @@ struct WindowAccessControls: View {
     let openRecording: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 9) {
             Text("Window access").font(.headline)
             Text("Accessibility lets Taskbar read window titles, switch and resize windows, check Dock badges and handle Command shortcuts.")
             if trusted {
@@ -400,7 +432,11 @@ struct AppearanceSettings: View {
                 Divider()
                 Text("Taskbar controls").font(.headline)
                 shortcut("Applications button", symbol: colors.launcherIcon.rawValue, placement: options.launcher)
-                shortcut("Pinned shortcuts", symbol: "pin", placement: options.pins)
+                shortcut("Pinned shortcuts", symbol: "pin", placement: options.pins) {
+                    Toggle("Transparent logos", isOn: options.$monochromePins)
+                        .controlSize(.small)
+                        .help("Use single-color logos. Right-click a tray icon to choose a custom PNG or SVG.")
+                }
                 shortcut("Audio mixer", symbol: "speaker.wave.2", placement: options.sound)
                 shortcut("Clock and calendar", symbol: "clock", placement: options.clock)
                 shortcut("Show Desktop", symbol: "macwindow", placement: options.desktop)
@@ -491,11 +527,13 @@ struct AppearanceSettings: View {
         }
     }
 
-    private func shortcut(_ name: String, symbol: String, placement: ControlPlacement) -> some View {
+    private func shortcut(_ name: String, symbol: String, placement: ControlPlacement,
+                          @ViewBuilder extra: () -> some View = { EmptyView() }) -> some View {
         HStack(spacing: 10) {
             Image(systemName: symbol).frame(width: 18).foregroundStyle(.secondary)
             Text(name)
             Spacer()
+            extra()
             placement.picker(name)
         }
     }
