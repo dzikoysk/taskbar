@@ -184,15 +184,20 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
         let passed = await withCheckedContinuation { continuation in
             Thread.detachNewThread {
                 let worker = SlotFilter.Worker(owner: filter)
-                func send(_ type: CGEventType, _ code: Int = 0, repeatKey: Bool = false) -> Bool {
+                func send(_ type: CGEventType, _ code: Int = 0, repeatKey: Bool = false, flags: CGEventFlags = .maskCommand) -> Bool {
                     let event = CGEvent(source: nil)!
                     if type == .keyDown || type == .keyUp || type == .flagsChanged { event.type = type }
-                    event.flags = .maskCommand
+                    event.flags = flags
                     event.setIntegerValueField(.keyboardEventKeycode, value: Int64(code))
                     event.setIntegerValueField(.keyboardEventAutorepeat, value: repeatKey ? 1 : 0)
                     return worker.consume(type, event)
                 }
-                let success = !send(.flagsChanged, kVK_Command)
+                let arrows = [kVK_LeftArrow, kVK_RightArrow, kVK_UpArrow, kVK_DownArrow].allSatisfy { key in
+                    !send(.keyDown, key, flags: .maskControl) &&
+                    !send(.keyDown, key, repeatKey: true, flags: .maskControl) &&
+                    !send(.keyUp, key, flags: .maskControl)
+                }
+                let success = arrows && !send(.flagsChanged, kVK_Command)
                     && send(.keyDown, kVK_ANSI_1) && send(.keyDown, kVK_ANSI_1, repeatKey: true)
                     && send(.keyUp, kVK_ANSI_1) && send(.keyDown, kVK_ANSI_2) && send(.keyUp, kVK_ANSI_2)
                     && !send(.leftMouseDown) && send(.keyDown, kVK_ANSI_1) && send(.keyUp, kVK_ANSI_1)
@@ -254,7 +259,16 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
             try require(bar.frame == expected.divided(atDistance: 4, from: .maxYEdge).remainder,
                         "Shelf controls intercept the app's resize border or miss the bottom edge.")
             try require(!bar.canBecomeKey, "The shelf can steal keyboard focus on display \(display).")
+            let desktop = WindowSpaces.current().desktop(on: display)
             for panel in [bar, background] {
+                if let desktop {
+                    try require(panel.collectionBehavior.contains(.transient)
+                                && !panel.collectionBehavior.contains(.canJoinAllSpaces)
+                                && WindowSpaces.spaces(for: CGWindowID(panel.windowNumber)) == [desktop],
+                                "Panel on display \(display) does not belong to just its desktop.")
+                } else {
+                    try require(panel.collectionBehavior.contains(.canJoinAllSpaces), "Missing shared fallback panel.")
+                }
                 try require(panel.minSize == panel.frame.size && panel.maxSize == panel.frame.size,
                             "Display \(display) panel \(panel.frame) has limits \(panel.minSize) to \(panel.maxSize).")
             }
@@ -406,6 +420,7 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
                     isolatedCatalog.quickAccessApps.contains { $0.id == app.id }, "Lost original pins.")
         try require(AppCatalog(defaults: defaults).modes.isEmpty, "Default mode still hidden.")
         try checkPresentation(defaults: defaults)
+        try checkSpaces()
         try checkDesktopRestore()
         try await checkDrawerKeys(defaults: defaults)
 
@@ -736,6 +751,98 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
         let corner = NSPoint(x: host.bounds.width - 1, y: 1)
         try require(host.hitTest(corner) === control && control.target === control && control.action != nil,
                     "The lower-right corner does not reach the desktop button action.")
+    }
+
+    private func checkSpaces() throws {
+        struct Key: WindowIdentifier {
+            let pid: pid_t = 101
+            let name: String
+        }
+        let first = WindowSpaces(active: [1, 3], known: [1, 2, 3], byDisplay: [10: 1, 11: 3])
+        let second = WindowSpaces(active: [2, 3], known: [1, 2, 3], byDisplay: [10: 2, 11: 3])
+        try require(first.desktop(on: 10) == 1 && second.desktop(on: 10) == 2 && second.desktop(on: 11) == 3,
+                    "Panel did not follow its own display")
+        var moved = second
+        moved.knownByDisplay = [10: [2], 11: [1, 3]]
+        try require(!moved.keepsPanel(space: 1, on: 10) && moved.keepsPanel(space: 1, on: 11),
+                    "A moved desktop left its old display panel behind")
+        moved.fullScreen = [2]
+        try require(moved.owner(of: [2]) == nil && moved.owner(of: [3]) == 3 && !moved.keepsPanel(space: 2, on: 10),
+                    "Full-screen Space contributed invisible shortcuts or a floating bar")
+        let linked = WindowSpaces(active: [1], known: [1, 2])
+        try require(linked.desktop(on: 10) == 1 && linked.desktop(on: 11) == 1, "Linked displays lost a panel")
+        try require(WindowSpaces.fallback.desktop(on: 10) == nil && WindowSpaces.unavailable.desktop(on: 10) == nil,
+                    "Unavailable mapping pinned a panel to one desktop")
+        try require(first.owner(of: [2]) == nil && second.owner(of: [2]) == 2, "Inactive desktop leaked")
+        try require(second.owner(of: [2, 3], display: 11) == 3, "All-desktops window routed to wrong display")
+        try require(first.owner(of: []) == nil && WindowSpaces.fallback.owner(of: []) == 0, "Invalid Space fallback")
+        let displays = [ShelfDisplay(id: 10, bounds: CGRect(x: 0, y: 0, width: 900, height: 600), isPrimary: true),
+                        ShelfDisplay(id: 11, bounds: CGRect(x: 900, y: 0, width: 900, height: 600), isPrimary: false)]
+        var inventory = SpaceInventory<Key>()
+        func scan(_ spaces: WindowSpaces, _ time: Double) -> [ShelfWindow] {
+            let windows = [("A", 1), ("B", 1), ("C", 2), ("D", 3)].compactMap { name, id -> WindowSnapshot<Key>? in
+                guard let space = spaces.owner(of: [UInt64(id)]) else { return nil }
+                return WindowSnapshot(identity: Key(name: name), title: name, frame: displays[id == 3 ? 1 : 0].bounds,
+                                      isMinimized: name == "B", isFocused: false, space: space)
+            }
+            inventory.reconcile(windows, spaces: spaces, unreachable: [], at: time, running: [101])
+            return inventory.windows(names: [101: "QA"], displays: displays).filter(\.isConfirmed)
+        }
+        try require(scan(first, 0).isEmpty, "Startup skipped transient window filtering")
+        let before = scan(first, 2)
+        try require(before.map(\.title) == ["A", "B", "D"], "Missing minimized or secondary window")
+        inventory.move(before[1].id, relativeTo: before[0].id, after: false)
+        inventory.activate(second, validated: [:])
+        try require(inventory.windows(names: [:], displays: displays).map(\.title) == ["D"],
+                    "Switch kept stale windows or blanked the unaffected display")
+        try require(scan(second, 4).map(\.title) == ["C", "D"], "First visit waited for a confirmation scan")
+        let away = scan(second, 10)
+        let savedButtons = inventory.savedWindows(on: 1, names: [101: "QA"], displays: displays)
+        try require(savedButtons.map(\.id) == [before[1].id, before[0].id] && savedButtons[0].isMinimized,
+                    "Inactive panel lost its window order or minimized state")
+        try require(inventory.contains(Key(name: "A")), "Lost fitted window on inactive desktop")
+        try require(inventory.identity(for: before[0].id) == nil, "Rendering an inactive bar activated its windows")
+        var removed = inventory
+        removed.reconcile([], spaces: WindowSpaces(active: [2, 3], known: [2, 3]),
+                          unreachable: [], at: 11, running: [101])
+        try require(removed.savedWindows(on: 1, names: [:], displays: displays).isEmpty,
+                    "Removed desktop kept its buttons")
+        try require(away.map(\.title) == ["C", "D"] && away.last?.id == before.last?.id, "Other display changed")
+        try require(inventory.pendingPreviewIDs.contains(before[1].id), "Inactive thumbnail lost")
+        var scanFirst = inventory
+        scanFirst.reconcile([], spaces: first, unreachable: [101], at: 11, running: [101])
+        try require(scanFirst.windows(names: [:], displays: displays).map(\.title) == ["D"],
+                    "An AX timeout revived unverified windows from an inactive desktop")
+        let cached = inventory.validatedCache(for: first) { _, space in space == 1 }
+        inventory.activate(first, validated: cached)
+        let immediate = inventory.windows(names: [:], displays: displays)
+        try require(immediate.map(\.id) == [before[1].id, before[0].id, before[2].id],
+                    "Cached buttons did not return before AX scan")
+        var rapid = inventory
+        let next = rapid.validatedCache(for: second) { _, _ in true }
+        rapid.activate(second, validated: next)
+        let live = rapid.validatedCache(for: first) { key, _ in key.name != "B" }
+        rapid.activate(first, validated: live)
+        try require(rapid.windows(names: [:], displays: displays).map(\.title) == ["A", "D"]
+                    && rapid.identity(for: before[1].id) == nil, "Closed window came back during rapid switch")
+        rapid.suspend()
+        try require(rapid.windows(names: [:], displays: displays).isEmpty, "Published a stale desktop")
+        let returned = scan(first, 60)
+        try require(returned.map(\.id) == [before[1].id, before[0].id, before[2].id], "Space lost drag order")
+        let slots = WindowSlots(windows: returned, displays: displays)
+        try require(slots.target(1) == before[1].id && slots.number(for: away[0].id) == nil, "Inactive slot leaked")
+        var saved: [UInt64: DesktopRestore<Int>] = [:]
+        saved[1, default: DesktopRestore()].record(10, appID: nil)
+        let normal = AppVisibility()
+        try require(!second.hasTargets(saved, in: normal), "Off-Space undo selected")
+        saved[2, default: DesktopRestore()].record(20, appID: nil)
+        saved[3, default: DesktopRestore()].record(30, appID: nil)
+        var restored: [Int] = []
+        second.restore(&saved, in: normal) { window, _ in restored.append(window); return false }
+        try require(restored.sorted() == [20, 30] && first.hasTargets(saved, in: normal), "Cross-Space restore")
+        first.restore(&saved, in: normal) { window, _ in restored.append(window); return false }
+        try require(restored.last == 10, "Returning to the original Space lost undo")
+        print("Spaces: verified display-local order, minimized windows, slots and independent restore.")
     }
 
     private func checkDesktopRestore() throws {

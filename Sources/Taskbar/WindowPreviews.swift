@@ -268,8 +268,8 @@ final class WindowPreviews {
             return PreviewWindowCandidate(id: candidate.windowID, pid: owner.processID, title: candidate.title,
                                           frame: candidate.frame, isOnScreen: candidate.isOnScreen)
         }
-        guard let id = PreviewWindowMatch.find(target, in: candidates, peers: store.windows, previousID: previousID),
-              let source = content.windows.first(where: { $0.windowID == id }),
+        guard let id = target.captureID ?? PreviewWindowMatch.find(target, in: candidates, peers: store.windows, previousID: previousID),
+              let source = content.windows.first(where: { $0.windowID == id && $0.owningApplication?.processID == target.pid }),
               !source.frame.isEmpty, source.isOnScreen || target.isMinimized || windowID == target.id else { return nil }
         let filter = SCContentFilter(desktopIndependentWindow: source)
         let configuration = SCStreamConfiguration()

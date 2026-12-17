@@ -148,7 +148,13 @@ final class ScreenPanels: NSObject, NSWindowDelegate {
         self?.previews.dismiss()
         self?.store.raise(window)
     })
-    private var panels: [CGDirectDisplayID: ShelfPanel] = [:]
+    private struct PanelKey: Hashable {
+        let display: CGDirectDisplayID
+        let space: WindowSpaces.ID?
+    }
+    private var panels: [PanelKey: ShelfPanel] = [:]
+    private var panelSpaces = WindowSpaces.unavailable
+    private var spaceSubscription: AnyCancellable?
     private var layoutSubscription: AnyCancellable?
     private var modeSubscription: AnyCancellable?
     private let dock = DockController()
@@ -161,6 +167,17 @@ final class ScreenPanels: NSObject, NSWindowDelegate {
         self.catalog = catalog
         previews = WindowPreviews(store: store)
         super.init()
+        // Workspace events also cover users who haven't granted Accessibility.
+        // The store catches switches missed by AppKit and Space removals.
+        spaceSubscription = NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.activeSpaceDidChangeNotification)
+            .map { _ in () }
+            .merge(with: store.$spaces.dropFirst().map { _ in () })
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] in
+                guard let self else { return }
+                let current = WindowSpaces.current()
+                if current != .unavailable && current != self.panelSpaces { self.updatePanels(current) }
+            }
         let defaults = UserDefaults.standard
         layoutSubscription = NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification, object: defaults)
             .receive(on: RunLoop.main)
@@ -185,6 +202,12 @@ final class ScreenPanels: NSObject, NSWindowDelegate {
     }
 
     func update() {
+        let current = WindowSpaces.current()
+        updatePanels(current == .unavailable ? panelSpaces : current)
+    }
+
+    private func updatePanels(_ spaces: WindowSpaces) {
+        panelSpaces = spaces
         closePopup()
         previews.dismiss()
         let layout = BarLayout(defaults: .standard)
@@ -194,22 +217,27 @@ final class ScreenPanels: NSObject, NSWindowDelegate {
             return (number.uint32Value, screen)
         }
         let connectedIDs = Set(connected.map { $0.0 })
-        for id in Set(panels.keys).subtracting(connectedIDs) {
-            panels.removeValue(forKey: id)?.orderOut(nil)
+        for key in Array(panels.keys) {
+            if !connectedIDs.contains(key.display) || !spaces.keepsPanel(space: key.space, on: key.display) {
+                panels.removeValue(forKey: key)?.orderOut(nil)
+            }
         }
 
         for (id, screen) in connected {
+            let space = spaces.desktop(on: id)
+            if let space, spaces.fullScreen.contains(space) { continue }
+            let key = PanelKey(display: id, space: space)
             let frame = layout.frame(in: screen.visibleFrame)
-            if let existing = panels[id] {
+            if let existing = panels[key] {
                 existing.layout(in: frame, using: layout)
             } else {
-                let panel = ShelfPanel(contentRect: frame, layout: layout)
+                let panel = ShelfPanel(contentRect: frame, layout: layout, shared: space == nil)
                 let view = ShelfView(
                     edge: panel.edge, store: store,
                     catalog: catalog,
                     extensions: extensions,
                     shortcuts: shortcuts,
-                    displayID: id,
+                    displayID: id, spaceID: space,
                     openSettings: { [weak self] in self?.showSettings() },
                     show: { [weak self] kind in self?.showPopup(kind, on: id) },
                     dismissPopup: { [weak self] in
@@ -245,7 +273,7 @@ final class ScreenPanels: NSObject, NSWindowDelegate {
                 host.sizingOptions = []
                 panel.install(host, in: panel.controls)
                 panel.layout(in: frame, using: layout)
-                panels[id] = panel
+                panels[key] = panel
                 panel.orderFrontRegardless()
                 panel.addChildWindow(panel.controls, ordered: .above)
             }
@@ -264,6 +292,7 @@ final class ScreenPanels: NSObject, NSWindowDelegate {
     }
 
     func close() {
+        spaceSubscription = nil
         layoutSubscription = nil
         shortcuts.stop()
         closePopup()
@@ -281,7 +310,8 @@ final class ScreenPanels: NSObject, NSWindowDelegate {
         previews.dismiss()
         let wasOpen = openPopup?.kind == kind && openPopup?.display == id
         closePopup()
-        guard !wasOpen, let shelf = panels[id], let screen = shelf.screen else { return }
+        let key = PanelKey(display: id, space: panelSpaces.desktop(on: id))
+        guard !wasOpen, let shelf = panels[key], let screen = shelf.screen else { return }
 
         let content: AnyView
         let popupID = UUID()
@@ -318,7 +348,13 @@ final class ScreenPanels: NSObject, NSWindowDelegate {
     }
 
     func toggleLauncher() {
-        showPopup(.drawer, on: store.primaryDisplayID)
+        let primary = store.primaryDisplayID
+        let key = PanelKey(display: primary, space: panelSpaces.desktop(on: primary))
+        if panels[key] != nil {
+            showPopup(.drawer, on: primary)
+        } else if let other = panels.keys.first(where: { $0.space == panelSpaces.desktop(on: $0.display) }) {
+            showPopup(.drawer, on: other.display)
+        }
     }
 
     func showSetup() {
@@ -395,7 +431,7 @@ private final class ShelfPanel: NSPanel, NSWindowDelegate {
 
     private var barLayout: BarLayout
 
-    init(contentRect frame: CGRect, layout: BarLayout) {
+    init(contentRect frame: CGRect, layout: BarLayout, shared: Bool) {
         barLayout = layout
         let style: NSWindow.StyleMask = [.borderless, .nonactivatingPanel]
         controls = NSPanel(contentRect: barLayout.controls(in: frame), styleMask: style, backing: .buffered, defer: false)
@@ -405,7 +441,9 @@ private final class ShelfPanel: NSPanel, NSWindowDelegate {
             panel.hidesOnDeactivate = false
             panel.isMovable = false
             panel.level = .floating
-            panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenNone]
+            panel.collectionBehavior = shared
+                ? [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenNone]
+                : [.transient, .ignoresCycle, .fullScreenNone]
         }
         let defaults = UserDefaults.standard
         materialObserver = NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification, object: defaults)

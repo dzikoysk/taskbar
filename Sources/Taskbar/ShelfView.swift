@@ -50,6 +50,7 @@ struct ShelfView: View {
     @AppStorage(LauncherIcon.key) private var launcherIcon = LauncherIcon.grid
     @Environment(\.shelfPalette) private var palette
     let displayID: CGDirectDisplayID
+    var spaceID: WindowSpaces.ID? = nil
     let openSettings: () -> Void
     private var isPrimary: Bool { displayID == store.primaryDisplayID }
     private var showsDesktopButton: Bool {
@@ -95,6 +96,7 @@ struct ShelfView: View {
                 .frame(maxWidth: .infinity, alignment: .trailing)
             }
         }
+        .allowsHitTesting(spaceID == nil || !store.isTrusted || store.spaces.desktop(on: displayID) == spaceID)
         .coordinateSpace(name: "shelf")
         .onPreferenceChange(EdgePreference.self) { [edge] pieces in
             Task { @MainActor in edge.pieces = pieces }
@@ -168,7 +170,7 @@ struct ShelfView: View {
 
     @ViewBuilder private func windowArea(_ metrics: ShelfMetrics) -> some View {
         if store.isTrusted {
-            let windows = store.taskWindows.filter { $0.displayID == displayID }
+            let (windows, slots) = store.panelContent(display: displayID, space: spaceID)
             if windows.isEmpty && isPrimary {
                 Text(catalog.needsPresentationApps ? "Presentation Mode · Choose apps in Settings → Applications" : "No open windows")
                     .font(.system(size: metrics.points(12)))
@@ -182,7 +184,7 @@ struct ShelfView: View {
                     ScrollView(.horizontal) {
                         HStack(spacing: metrics.spacing) {
                             ForEach(Array(windows.enumerated()), id: \.element.id) { index, window in
-                                windowButton(window, width: width, index: index, count: windows.count, metrics: metrics)
+                                windowButton(window, slots: slots, width: width, index: index, count: windows.count, metrics: metrics)
                             }
                         }
                         .frame(maxHeight: .infinity)
@@ -218,11 +220,11 @@ struct ShelfView: View {
             .fixedSize()
     }
 
-    private func windowButton(_ window: ShelfWindow, width: CGFloat, index: Int, count: Int, metrics: ShelfMetrics) -> some View {
+    private func windowButton(_ window: ShelfWindow, slots: WindowSlots, width: CGFloat, index: Int, count: Int, metrics: ShelfMetrics) -> some View {
         let badged = store.applicationID(for: window).map(catalog.dockBadges.contains) ?? false
         let state = window.isMinimized ? "Minimized" : window.isFocused ? "Active" : "Open"
         let isDragging = drag?.id == window.id
-        let slot = !shortcuts.unavailable && options.slotMode != .off ? store.slots.number(for: window.id) : nil
+        let slot = !shortcuts.unavailable && options.slotMode != .off ? slots.number(for: window.id) : nil
         let badge = options.slotMode.showsNumbers(commandHeld: shortcuts.numbersRevealed) ? slot : nil
         let compact = badge != nil && width < metrics.points(58)
         let showsTitle = width >= metrics.points(badge == nil ? 58 : 86)

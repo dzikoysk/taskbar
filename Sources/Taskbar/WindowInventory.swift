@@ -14,7 +14,7 @@ struct WindowPolling {
     }
 }
 
-protocol WindowIdentifier: Hashable {
+protocol WindowIdentifier: Hashable, Sendable {
     var pid: pid_t { get }
 }
 
@@ -24,6 +24,7 @@ struct WindowSnapshot<Identifier: WindowIdentifier> {
     let frame: CGRect?
     let isMinimized: Bool
     let isFocused: Bool
+    var space: UInt64 = 0
 }
 
 struct ShelfWindow: Equatable, Identifiable {
@@ -36,9 +37,10 @@ struct ShelfWindow: Equatable, Identifiable {
     let isMinimized: Bool
     let isFocused: Bool
     var isConfirmed = true
+    var captureID: CGWindowID?
 }
 
-struct WindowInventory<Identifier: WindowIdentifier> {
+struct WindowInventory<Identifier: WindowIdentifier>: Sendable {
     private struct Entry {
         let id: UInt64
         var identity: Identifier
@@ -51,7 +53,8 @@ struct WindowInventory<Identifier: WindowIdentifier> {
         var unavailableSince: TimeInterval?
     }
 
-    private var nextID: UInt64 = 0
+    var nextID: UInt64 = 0
+    var windowIDs: [UInt64] { entries.values.map(\.id) }
     private var entries: [Identifier: Entry] = [:]
     // Keep only the identity for brief gaps in AX lists. Missing windows must not
     // be actionable or occupy a slot while waiting for the next scan.
@@ -62,7 +65,7 @@ struct WindowInventory<Identifier: WindowIdentifier> {
 
     mutating func reconcile(
         _ windows: [WindowSnapshot<Identifier>], unreachable: Set<pid_t>, at time: TimeInterval,
-        running: Set<pid_t> = []
+        running: Set<pid_t> = [], confirmImmediately: Bool = false
     ) {
         missing = missing.filter { running.contains($0.key.pid) && $0.value.until > time }
         order.removeAll { entries[$0] == nil && missing[$0] == nil }
@@ -82,6 +85,7 @@ struct WindowInventory<Identifier: WindowIdentifier> {
                 entry = Entry(id: nextID, identity: window.identity, confirmAfter: time + 1)
                 order.append(window.identity)
             }
+            if confirmImmediately { entry.confirmAfter = nil }
             entry.identity = window.identity
             if let title = window.title { entry.title = title }
             if let frame = window.frame, !window.isMinimized || entry.lastFrame == nil {
@@ -104,6 +108,13 @@ struct WindowInventory<Identifier: WindowIdentifier> {
             if expiry > time { missing[identity] = (entry.id, expiry, entry.confirmAfter == nil) }
         }
         entries = next
+        order.removeAll { entries[$0] == nil && missing[$0] == nil }
+    }
+
+    var identities: [Identifier] { entries.values.map(\.identity) }
+
+    mutating func retainCached(_ valid: Set<Identifier>) {
+        entries = entries.filter { valid.contains($0.key) }
         order.removeAll { entries[$0] == nil && missing[$0] == nil }
     }
 
