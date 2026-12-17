@@ -5,7 +5,54 @@ struct DockPreferences: Codable, Equatable, Sendable {
     var edge: Edge
     var autoHide: Bool
 
-    var summary: String { "\(edge.rawValue.capitalized), \(autoHide ? "auto-hide on" : "always visible")" }
+    var revealDelay: Double?
+
+    enum Visibility: String, CaseIterable {
+        case visible = "Visible"
+        case automatic = "Auto-Hide"
+        case hidden = "Always Hidden"
+    }
+
+    // macOS has no off switch. Defer pointer-triggered reveal for a day.
+    static let hiddenDelay: Double = 86_400
+    var visibility: Visibility {
+        guard autoHide else { return .visible }
+        return revealDelay == Self.hiddenDelay ? .hidden : .automatic
+    }
+
+    var summary: String { "\(edge.rawValue.capitalized), \(visibility.rawValue)" }
+
+    private static let domain = "com.apple.dock"
+    private static let delayKey = "autohide-delay"
+
+    static func readDelay() throws -> Double? {
+        guard CFPreferencesAppSynchronize(domain as CFString) else {
+            throw Failure(message: "Couldn’t load the Dock reveal delay.")
+        }
+        guard let value = CFPreferencesCopyValue(delayKey as CFString, domain as CFString,
+                                                 kCFPreferencesCurrentUser, kCFPreferencesAnyHost) else { return nil }
+        guard let seconds = (value as? NSNumber)?.doubleValue, seconds.isFinite else {
+            throw Failure(message: "The Dock reveal delay isn’t a number.")
+        }
+        return seconds
+    }
+
+    static func setDelay(_ seconds: Double?) throws {
+        guard try readDelay() != seconds else { return }
+        guard let dock = NSRunningApplication.runningApplications(withBundleIdentifier: domain).first,
+              dock.processIdentifier > 0 else {
+            throw Failure(message: "Wait for the Dock to finish starting, then try again.")
+        }
+        CFPreferencesSetValue(delayKey as CFString, seconds.map { NSNumber(value: $0) },
+                              domain as CFString, kCFPreferencesCurrentUser, kCFPreferencesAnyHost)
+        guard CFPreferencesSynchronize(domain as CFString, kCFPreferencesCurrentUser, kCFPreferencesAnyHost),
+              try readDelay() == seconds else {
+            throw Failure(message: "macOS couldn’t save the Dock reveal delay.")
+        }
+        guard kill(dock.processIdentifier, SIGTERM) == 0 else {
+            throw Failure(message: "The Dock couldn’t restart. Sign out and back in to apply the delay.")
+        }
+    }
 
     // Only fixed enum values and booleans enter the script. Keep the Automation
     // prompt and System Events IPC off the main thread.
@@ -39,7 +86,10 @@ struct DockPreferences: Codable, Equatable, Sendable {
                     ? "Allow Taskbar to control System Events in Privacy & Security → Automation, then try again."
                     : "Couldn’t read or change the Dock. Check Desktop & Dock in System Settings.")
             }
-            return Self(edge: edge, autoHide: hidden)
+            if let target, target.edge == edge, target.autoHide == hidden {
+                try setDelay(target.revealDelay)
+            }
+            return Self(edge: edge, autoHide: hidden, revealDelay: try readDelay())
         }.value
     }
 
@@ -55,6 +105,9 @@ final class DockController: ObservableObject {
     private let defaults: UserDefaults
     private let exchange: (Settings?) async throws -> Settings
     private static let key = "originalDockPreferences"
+    // Separate from the original position backup so older backups and
+    // custom delays changed outside Taskbar survive the first override.
+    private static let delayKey = "dockDelayBeforeAlwaysHidden"
     @Published private(set) var original: Settings?
     @Published private(set) var current: Settings?
     @Published private(set) var busy = false
@@ -66,7 +119,7 @@ final class DockController: ObservableObject {
         original = defaults.data(forKey: Self.key).flatMap { try? JSONDecoder().decode(Settings.self, from: $0) }
     }
 
-    enum Action { case read, moveAndHide, edge(Settings.Edge), hide(Bool), restore }
+    enum Action { case read, moveAndHide, edge(Settings.Edge), visibility(Settings.Visibility), restore }
 
     func perform(_ action: Action) async {
         guard !busy else { return }
@@ -77,14 +130,32 @@ final class DockController: ObservableObject {
             let before = try await exchange(nil)
             current = before
             var target = before
+            let mode: Settings.Visibility?
             switch action {
             case .read: return
-            case .moveAndHide: target = Settings(edge: .left, autoHide: true)
-            case .edge(let edge): target.edge = edge
-            case .hide(let value): target.autoHide = value
+            case .moveAndHide:
+                target.edge = .left
+                mode = .automatic
+            case .edge(let edge):
+                target.edge = edge
+                mode = nil
+            case .visibility(let value): mode = value
             case .restore:
                 guard let original else { return }
-                target = original
+                target.edge = original.edge
+                mode = original.visibility
+            }
+            if let mode {
+                target.autoHide = mode != .visible
+                if mode == .hidden {
+                    if before.revealDelay != Settings.hiddenDelay {
+                        defaults.set(try JSONEncoder().encode(before.revealDelay), forKey: Self.delayKey)
+                    }
+                    target.revealDelay = Settings.hiddenDelay
+                } else if before.revealDelay == Settings.hiddenDelay {
+                    let saved = defaults.data(forKey: Self.delayKey)
+                    target.revealDelay = try saved.flatMap { try JSONDecoder().decode(Double?.self, from: $0) }
+                }
             }
             if before != target {
                 // A failed second write can leave the first one applied.
@@ -94,8 +165,11 @@ final class DockController: ObservableObject {
                 }
                 current = try await exchange(target)
                 guard current == target else {
-                    throw Settings.Failure(message: "macOS didn’t apply both Dock settings. Try again or restore the original settings.")
+                    throw Settings.Failure(message: "macOS didn’t apply the Dock settings. Try again or restore the original settings.")
                 }
+            }
+            if target.revealDelay != Settings.hiddenDelay {
+                defaults.removeObject(forKey: Self.delayKey)
             }
             if case .restore = action {
                 defaults.removeObject(forKey: Self.key)
@@ -130,11 +204,17 @@ struct DockSettings: View {
                             Text(edge.rawValue.capitalized).tag(edge)
                         }
                     }
-                    .pickerStyle(.segmented).frame(width: 254)
+                    .pickerStyle(.segmented).fixedSize()
                     Spacer()
-                    Toggle("Automatically hide Dock", isOn: Binding(get: { current.autoHide }, set: { run(.hide($0)) }))
-                        .toggleStyle(.switch).controlSize(.small)
+                    Picker("Visibility", selection: Binding(get: { current.visibility }, set: { run(.visibility($0)) })) {
+                        ForEach(DockPreferences.Visibility.allCases, id: \.self) { mode in
+                            Text(mode.rawValue).tag(mode)
+                        }
+                    }
+                    .fixedSize()
                 }
+                Text("Always Hidden delays the Dock for 24 hours when the pointer reaches its edge. Switching this mode on or off restarts the Dock.")
+                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             } else {
                 Text("macOS may ask to let Taskbar control System Events. Changes apply across your Mac.")
                     .foregroundStyle(.secondary)

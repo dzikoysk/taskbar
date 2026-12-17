@@ -401,6 +401,7 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
                     live.edge = target.edge
                     if failAfterMove { throw CocoaError(.fileWriteUnknown) }
                     live.autoHide = target.autoHide
+                    live.revealDelay = target.revealDelay
                 } else {
                     reads += 1
                 }
@@ -421,7 +422,7 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
         await dock.perform(.moveAndHide)
         await dock.perform(.edge(.right))
         live.edge = .bottom
-        await dock.perform(.hide(false))
+        await dock.perform(.visibility(.visible))
         try require(live == initial && dock.original == initial, "Overwrote an external Dock change")
         await dock.perform(.moveAndHide)
         let reopened = controller()
@@ -468,6 +469,25 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
             context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36)!)
         try await Task.sleep(for: .milliseconds(200))
         try require(finished && login.status == .enabled && reads == previousReads, "Permission repair changed setup")
+        await reopened.perform(.visibility(.hidden))
+        try require(live.visibility == .hidden && live.autoHide, "Always Hidden did not enable auto-hide")
+        await reopened.perform(.edge(.right))
+        try require(live.visibility == .hidden, "Moving the Dock lost Always Hidden")
+        await controller().perform(.restore)
+        try require(live == initial, "Restore did not remove the temporary delay")
+        defaults.set(Data(#"{"edge":"bottom","autoHide":false}"#.utf8), forKey: "originalDockPreferences")
+        live.revealDelay = 0.35
+        await controller().perform(.visibility(.hidden))
+        await controller().perform(.visibility(.automatic))
+        try require(live.revealDelay == 0.35 && live.autoHide, "Custom delay lost on mode change")
+        await controller().perform(.visibility(.hidden))
+        await controller().perform(.restore)
+        try require(live.revealDelay == 0.35 && !live.autoHide, "Legacy restore lost custom delay")
+        await controller().perform(.visibility(.hidden))
+        live.revealDelay = 0.6
+        await controller().perform(.restore)
+        try require(live.revealDelay == 0.6, "Restore overwrote a newer external delay")
+
         print("Setup: verified four steps, login, Dock consent, partial failure, persistence and restore.")
     }
 
