@@ -23,11 +23,11 @@
     "applicationCategory": "UtilitiesApplication",
     "description": "A native Mac taskbar with separate window buttons, a keyboard launcher and a panel on each display.",
     "screenshot": "preview.png",
-    "featureList": ["Per-app volume control", "Bluetooth microphone and output preferences", "Ungrouped window buttons", "Window previews", "Numbered keyboard shortcuts", "Presentation Mode", "Multi-monitor taskbars", "Keyboard app launcher", "JavaScript extensions with live reload"]
+    "featureList": ["Apple Calendar and Google Calendar meeting reminders", "Customizable tray icons", "Per-app volume control", "Bluetooth microphone and output preferences", "Ungrouped window buttons", "Window previews", "Numbered keyboard shortcuts", "Presentation Mode", "Multi-monitor taskbars", "Keyboard app launcher", "JavaScript extensions with live reload"]
   }
   </script>
   <link rel="icon" href="taskbar.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="style.css?v=4">
+  <link rel="stylesheet" href="style.css?v=6">
   <script defer src="demo.js?v=4"></script>
 </head>
 <body>
@@ -91,7 +91,11 @@
               <path d="M3 9h4l5-4v14l-5-4H3zM16 9q3 3 0 6M19 5q6 7 0 14"/>
             </svg>
           </button>
-          <span class="time" aria-hidden="true">18:42<small>12 Jun</small></span>
+          <a class="meeting-badge" href="guide.html#calendar" aria-label="Design review in 8 minutes. Learn about calendar reminders">
+            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="1" y="4" width="9" height="8" rx="2"/><path d="M10 7l5-3v8l-5-3"/></svg>
+            Design review <span>in 8m</span>
+          </a>
+          <span class="time" aria-hidden="true">18:42</span>
           <button type="button" id="reveal" aria-label="Show demo desktop" title="Show desktop"></button>
         </div>
         <svg id="pointer" aria-hidden="true" viewBox="0 0 20 24" width="18" height="22" hidden>
@@ -166,6 +170,36 @@
         <h2>JavaScript extensions</h2>
         <p>Add a button with a single JavaScript file. Save your changes to reload it. Taskbar includes extensions for Codex and Claude usage.</p>
         <a href="guide.html#extensions">Create an extension →</a>
+      </article>
+      <article>
+        <svg class="diagram" aria-hidden="true" width="52" height="40" viewBox="0 0 52 40" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" fill="none">
+          <rect x="2" y="5" width="37" height="32" rx="5" fill="#cbf0e5"/>
+          <path d="M2 14h37M12 1v8M29 1v8M10 22h3m5 0h3m-11 7h3m5 0h3"/>
+          <circle cx="39" cy="27" r="11" fill="white"/><path d="M39 21v6l4 2"/>
+        </svg>
+        <h2>Calendar reminders</h2>
+        <p>See your next meeting beside the clock. Click the countdown to join early or skip the reminder. Works with calendars synced to Apple Calendar, including Google.</p>
+        <a href="guide.html#calendar">Set up your calendar →</a>
+      </article>
+      <article>
+        <svg class="diagram" aria-hidden="true" width="52" height="40" viewBox="0 0 52 40" stroke="currentColor" stroke-width="1.5" fill="#cbf0e5">
+          <rect x="1" y="9" width="21" height="21" rx="5"/>
+          <path d="M5 17h13M5 22h8" stroke-linecap="round"/>
+          <circle cx="37" cy="20" r="10"/><path d="M34 16l7 4-7 4z" fill="currentColor"/>
+          <circle cx="46" cy="10" r="5" fill="#ff827c"/>
+        </svg>
+        <h2>Custom tray icons</h2>
+        <p>Drag pinned apps into place. Keep the original icon, switch to a transparent logo or bring your own PNG or SVG.</p>
+        <a href="guide.html#tray-icons">Customize your tray →</a>
+      </article>
+      <article>
+        <svg class="diagram" aria-hidden="true" width="52" height="40" viewBox="0 0 52 40" stroke="currentColor" stroke-width="1.5" fill="#cbf0e5">
+          <rect x="1" y="3" width="50" height="34" rx="5"/>
+          <path d="M1 14h50M8 9h12m5 0h5m8 0h5" stroke-linecap="round"/>
+        </svg>
+        <h2>Top or bottom</h2>
+        <p>Place Taskbar below the Mac menu bar or along the bottom edge. Increase the height for larger icons or widen buttons to see longer titles.</p>
+        <a href="guide.html#customize">Adjust the bar →</a>
       </article>
     </section>
     <section id="audio" aria-labelledby="audio-title">
