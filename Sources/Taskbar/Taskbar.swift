@@ -263,7 +263,7 @@ final class ScreenPanels: NSObject, NSWindowDelegate {
                     extensions: extensions,
                     shortcuts: shortcuts,
                     displayID: id, spaceID: space, fullScreenOverlay: overlay,
-                    openSettings: { [weak self] in self?.showSettings() },
+                    openSettings: { [weak self] in self?.showSettings(on: id) },
                     show: { [weak self] kind in self?.showPopup(kind, on: id) },
                     dismissPopup: { [weak self] in
                         self?.closePopup()
@@ -422,7 +422,7 @@ final class ScreenPanels: NSObject, NSWindowDelegate {
             }
             content = AnyView(CalendarPopup(catalog: catalog, agenda: agenda, settings: { [weak self] in
                 self?.navigation.section = SettingsNavigation.calendar
-                self?.showSettings()
+                self?.showSettings(on: id)
             }, dismiss: dismiss))
         case .meeting(let event):
             guard agenda.nextMeeting == event, agenda.minutesUntilMeeting(at: Date()) != nil else { return }
@@ -500,7 +500,7 @@ final class ScreenPanels: NSObject, NSWindowDelegate {
         }
     }
 
-    func showSettings() {
+    func showSettings(on display: CGDirectDisplayID? = nil) {
         // Report a blocked open even if the main queue never recovers.
         let watchdog = DispatchWorkItem {
             Logger(subsystem: "io.taskbar.app", category: "Settings")
@@ -510,7 +510,8 @@ final class ScreenPanels: NSObject, NSWindowDelegate {
         defer { DispatchQueue.main.async { watchdog.cancel() } }
         closePopup()
         previews.dismiss()
-        if settingsWindow == nil {
+        let firstOpen = settingsWindow == nil
+        if firstOpen {
             let settings = TaskbarSettings(navigation: navigation, agenda: agenda, catalog: catalog, store: store, shortcuts: shortcuts, updates: updates,
                                            extensions: extensions, dock: dock,
                                            showSetup: { [weak self] in self?.showSetup() })
@@ -518,12 +519,23 @@ final class ScreenPanels: NSObject, NSWindowDelegate {
             window.styleMask = [.titled, .closable, .miniaturizable]
             window.title = "Taskbar Settings"
             window.isReleasedWhenClosed = false
-            window.center()
+            window.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary, .canJoinAllApplications]
             settingsWindow = window
         }
-        NSApp.activate()
-        settingsWindow?.deminiaturize(nil)
-        settingsWindow?.makeKeyAndOrderFront(nil)
+        guard let window = settingsWindow else { return }
+        let screens = NSScreen.screens
+        let target = display.flatMap { id in
+            screens.first { ($0.deviceDescription[Self.screenNumber] as? NSNumber)?.uint32Value == id }
+        } ?? screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main
+        if window.isMiniaturized { window.deminiaturize(nil) }
+        if let target, firstOpen || window.screen != target || !target.visibleFrame.intersects(window.frame) {
+            let bounds = target.visibleFrame
+            window.setFrameOrigin(NSPoint(x: round(bounds.midX - window.frame.width / 2),
+                                          y: round(bounds.midY - window.frame.height / 2)))
+        }
+        // A nonactivating bar can leave another app active even after activate().
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
     }
 
     private func closePopup() {

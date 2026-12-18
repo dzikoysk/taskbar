@@ -796,8 +796,7 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
         try await checkDrawerKeys(defaults: defaults)
 
         try require(!catalog.isLoading, "Previous app scan is still running.")
-        controller.showSettings()
-        controller.showSettings()
+        controller.showSettings(on: displayIDs[0])
         try require(!catalog.isLoading, "Opening Appearance started a full app scan.")
         let settings = NSApp.windows.filter { $0.title == "Taskbar Settings" && $0.isVisible }
         try require(settings.count == 1, "Expected a single Settings window.")
@@ -805,11 +804,25 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
             if let tabs = view as? NSSegmentedControl, tabs.segmentCount == 8 { return tabs }
             return view.subviews.lazy.compactMap { settingsTabs(in: $0) }.first
         }
-        guard let content = settings.first?.contentView, let tabs = settingsTabs(in: content) else {
+        guard let window = settings.first, let content = window.contentView, let tabs = settingsTabs(in: content) else {
             throw Failure("Settings tabs missing")
         }
         // The hosting controller lays out AppKit controls on the next run loop.
         try await Task.sleep(for: .milliseconds(150))
+        try require(window.isKeyWindow, "Settings did not take focus on first open")
+        for id in displayIDs.reversed() {
+            controller.showSettings(on: id)
+            try await Task.sleep(for: .milliseconds(150))
+            try require(window.screen.flatMap(Self.displayID) == id && window.isKeyWindow,
+                        "Settings did not follow the requesting display")
+        }
+        try require(NSApp.windows.filter { $0.title == "Taskbar Settings" }.count == 1, "Duplicate Settings windows")
+        window.setFrameOrigin(CGPoint(x: window.frame.minX + 10, y: window.frame.minY))
+        let position = window.frame.origin
+        window.close()
+        controller.showSettings(on: displayIDs[0])
+        try await Task.sleep(for: .milliseconds(200))
+        try require(window.isKeyWindow && window.frame.origin == position, "Settings lost focus or position on reopen")
         content.layoutSubtreeIfNeeded()
         let frame = tabs.convert(tabs.bounds, to: content)
         try require(!frame.isEmpty && content.bounds.contains(frame), "Settings tabs \(frame) clipped by \(content.bounds)")
