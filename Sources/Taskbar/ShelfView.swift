@@ -54,9 +54,11 @@ struct ShelfView: View {
     @Environment(\.shelfPalette) private var palette
     let displayID: CGDirectDisplayID
     var spaceID: WindowSpaces.ID? = nil
+    var fullScreenOverlay = false
     let openSettings: () -> Void
     private var isPrimary: Bool { displayID == store.primaryDisplayID }
     private var showsDesktopButton: Bool {
+        if fullScreenOverlay { return false }
         if options.desktop.shows(onMain: isPrimary) { return true }
         // Keep undo reachable if the last visible button was hidden or disconnected.
         let hasOtherButton = store.hasOtherDisplays && options.desktop.shows(onMain: false)

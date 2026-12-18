@@ -1,6 +1,19 @@
 import CoreGraphics
 import Foundation
 
+enum FullScreenMode: String, CaseIterable, Sendable {
+    case hidden = "Hidden"
+    case autoHide = "Auto-hide"
+    case visible = "Always visible"
+
+    static let key = "fullScreenMode"
+    static let animationKey = "animateFullScreenBar"
+    static let delayKey = "fullScreenRevealDelayMS"
+    static let defaultDelay = 200.0
+    static let defaultAnimation = true
+    static let delayRange = 0.0...2000.0
+}
+
 struct BarLayout: Equatable, Sendable {
     enum Position: String, Sendable { case bottom, top }
     static let heightKey = "taskbarHeight"
@@ -9,6 +22,9 @@ struct BarLayout: Equatable, Sendable {
     static let border: CGFloat = 4
     static let baseControlHeight = CGFloat(heights.lowerBound) - border
     var scale: CGFloat { (height - Self.border) / Self.baseControlHeight }
+    var fullScreen = FullScreenMode.autoHide
+    var animateFullScreen = FullScreenMode.defaultAnimation
+    var revealDelay = FullScreenMode.defaultDelay
     let position: Position
     let height: CGFloat
 
@@ -20,6 +36,23 @@ struct BarLayout: Equatable, Sendable {
     init(defaults: UserDefaults) {
         self.init(position: Position(rawValue: defaults.string(forKey: Self.positionKey) ?? "") ?? .bottom,
                   height: defaults.integer(forKey: Self.heightKey))
+        fullScreen = FullScreenMode(rawValue: defaults.string(forKey: FullScreenMode.key) ?? "") ?? .autoHide
+        animateFullScreen = defaults.object(forKey: FullScreenMode.animationKey) as? Bool ?? FullScreenMode.defaultAnimation
+        let delay = defaults.double(forKey: FullScreenMode.delayKey)
+        if defaults.object(forKey: FullScreenMode.delayKey) != nil && FullScreenMode.delayRange.contains(delay) {
+            revealDelay = delay
+        }
+    }
+
+    func atRevealEdge(_ point: CGPoint, in screen: CGRect) -> Bool {
+        guard point.x >= screen.minX, point.x < screen.maxX else { return false }
+        let distance = position == .bottom ? point.y - screen.minY : screen.maxY - point.y
+        return distance >= 0 && distance <= 2
+    }
+
+    func overlayFrame(in screen: CGRect, topInset: CGFloat) -> CGRect {
+        let inset = position == .top ? topInset : 0
+        return frame(in: screen.divided(atDistance: inset, from: .maxYEdge).remainder)
     }
 
     // AppKit measures y from the bottom. Keep the four-point resize strip

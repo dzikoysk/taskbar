@@ -352,6 +352,10 @@ final class WindowStore: ObservableObject {
 
     func toggle(_ window: ShelfWindow, rememberPreview: @escaping (ShelfWindow) async -> Void) {
         cancelPendingToggle()
+        if let key = inventory.identity(for: window.id), spaces.fullScreen.contains(key.space) {
+            raise(window)
+            return
+        }
         guard window.isFocused, BarOptions.previewsEnabled, CGPreflightScreenCaptureAccess() else {
             act(on: window, toggleMinimize: true)
             return
@@ -814,8 +818,9 @@ final class WindowStore: ObservableObject {
 
         scanning = true
         let generation = desktopGeneration
+        let includeFullScreen = layout.fullScreen != .hidden
         scanner.async { [weak self, displays] in
-            let result = Self.scan(candidates, displays: displays)
+            let result = Self.scan(candidates, displays: displays, includeFullScreen: includeFullScreen)
             let stillCurrent = result.spaces.active == WindowSpaces.current().active
             Task { @MainActor in
                 guard let self else { return }
@@ -866,7 +871,7 @@ final class WindowStore: ObservableObject {
     private func fitFocusedWindow(_ windows: [WindowSnapshot<WindowIdentity>]) {
         fitted = fitted.filter { inventory.contains($0.key) }
         guard BarOptions.fitEnabled, let focused = windows.first(where: { $0.isFocused && !$0.isMinimized }),
-              let frame = focused.frame,
+              !spaces.fullScreen.contains(focused.space), let frame = focused.frame,
               let displayID = DisplayLayout.display(for: frame, among: displays),
               let display = displays.first(where: { $0.id == displayID })
         else {
@@ -958,7 +963,7 @@ final class WindowStore: ObservableObject {
         windows = next
     }
 
-    nonisolated private static func scan(_ apps: [AppSnapshot], displays: [ShelfDisplay]) -> ScanResult {
+    nonisolated private static func scan(_ apps: [AppSnapshot], displays: [ShelfDisplay], includeFullScreen: Bool = false) -> ScanResult {
         var result = ScanResult(spaces: .current())
         for app in apps {
             let appElement = AXUIElementCreateApplication(app.pid)
@@ -982,7 +987,7 @@ final class WindowStore: ObservableObject {
 
                 let frame = windowFrame(window)
                 let display = memberships.count > 1 ? DisplayLayout.display(for: frame, among: displays) : nil
-                guard let space = result.spaces.owner(of: memberships, display: display) else { continue }
+                guard let space = result.spaces.owner(of: memberships, display: display, includeFullScreen: includeFullScreen) else { continue }
                 let title: String? = attribute(window, kAXTitleAttribute)
                 let minimized: Bool? = attribute(window, kAXMinimizedAttribute)
                 let identity = WindowIdentity(pid: app.pid, element: window, number: number, space: space)

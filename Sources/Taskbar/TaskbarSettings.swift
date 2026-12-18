@@ -48,6 +48,9 @@ struct BarOptions: DynamicProperty {
     @AppStorage("monochromePins") var monochromePins = false
     var sound = ControlPlacement("showSound")
     var clock = ControlPlacement("showClock")
+    @AppStorage(FullScreenMode.key) var fullScreen = FullScreenMode.autoHide
+    @AppStorage(FullScreenMode.animationKey) var animateFullScreen = FullScreenMode.defaultAnimation
+    @AppStorage(FullScreenMode.delayKey) var revealDelay = FullScreenMode.defaultDelay
     @AppStorage("showClockDate") var showClockDate = false
     var desktop = ControlPlacement("showDesktopButton")
     @AppStorage(LauncherShortcut.key) var launcherShortcut = LauncherShortcut.read(from: .standard)
@@ -159,6 +162,34 @@ struct TaskbarSettings: View {
             Divider()
             DockSettings(dock: dock)
             Divider()
+            HStack {
+                Text("Full-screen apps").font(.headline)
+                Spacer()
+                Picker("Full-screen apps", selection: options.$fullScreen) {
+                    ForEach(FullScreenMode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }
+                .labelsHidden().pickerStyle(.segmented).fixedSize()
+            }
+            if options.fullScreen == .visible {
+                Text("Taskbar covers part of the full-screen app. Maximize the window instead to leave room for Taskbar.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+            if options.fullScreen == .autoHide {
+                HStack {
+                    Text("Reveal delay")
+                    Spacer()
+                    Slider(value: options.$revealDelay, in: FullScreenMode.delayRange, step: 50)
+                        .accessibilityLabel("Full-screen reveal delay")
+                        .accessibilityValue("\(options.revealDelay, format: .number) milliseconds")
+                        .frame(width: 230)
+                    Text("\(options.revealDelay, format: .number) ms")
+                        .monospacedDigit().frame(width: 66, alignment: .trailing)
+                }
+                Toggle("Fade Taskbar in and out", isOn: options.$animateFullScreen)
+                Text("Hold the pointer at the edge where Taskbar normally appears.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+            Divider()
             Text("Keyboard shortcuts").font(.headline)
             VStack(alignment: .leading, spacing: 5) {
                 HStack {
@@ -169,7 +200,7 @@ struct TaskbarSettings: View {
                     }
                     .labelsHidden()
                     .pickerStyle(.segmented)
-                    .frame(width: 300)
+                    .fixedSize()
                 }
                 Text("Double-tap the same key to search for apps.")
                     .font(.callout).foregroundStyle(.secondary)
@@ -183,7 +214,7 @@ struct TaskbarSettings: View {
                     }
                     .labelsHidden()
                     .pickerStyle(.segmented)
-                    .frame(width: 300)
+                    .fixedSize()
                 }
                 if options.slotMode != .off && (!store.isTrusted || shortcuts.unavailable) {
                     Text(store.isTrusted ? "Window shortcuts unavailable. Turn them off and on to retry." :

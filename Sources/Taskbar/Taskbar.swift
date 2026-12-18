@@ -60,6 +60,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func start() {
+        panels.dock.migrateAlwaysHidden()
         store.start()
         AudioMixer.shared.start()
         catalog.startBadgeUpdates(for: store)
@@ -160,10 +161,12 @@ final class ScreenPanels: NSObject, NSWindowDelegate {
     }
     private var panels: [PanelKey: ShelfPanel] = [:]
     private var panelSpaces = WindowSpaces.unavailable
+    private var edgeMonitor: Any?
+    private var localEdgeMonitor: Any?
     private var spaceSubscription: AnyCancellable?
     private var layoutSubscription: AnyCancellable?
     private var modeSubscription: AnyCancellable?
-    private let dock = DockController()
+    fileprivate let dock = DockController()
     private var setupWindow: NSWindow?
     private var settingsWindow: NSWindow?
     private var meetingPanel: MeetingPanel?
@@ -229,27 +232,37 @@ final class ScreenPanels: NSObject, NSWindowDelegate {
         }
         let connectedIDs = Set(connected.map { $0.0 })
         for key in Array(panels.keys) {
-            if !connectedIDs.contains(key.display) || !spaces.keepsPanel(space: key.space, on: key.display) {
-                panels.removeValue(forKey: key)?.orderOut(nil)
+            let keep: Bool
+            if panels[key]?.overlay == true {
+                keep = layout.fullScreen != .hidden && key.space == spaces.desktop(on: key.display)
+                    && key.space.map(spaces.fullScreen.contains) == true
+            } else {
+                keep = spaces.keepsPanel(space: key.space, on: key.display)
+            }
+            if !connectedIDs.contains(key.display) || !keep {
+                panels.removeValue(forKey: key)?.hideBar()
             }
         }
 
         for (id, screen) in connected {
             let space = spaces.desktop(on: id)
-            if let space, spaces.fullScreen.contains(space) { continue }
+            let overlay = space.map(spaces.fullScreen.contains) == true
+            if overlay && layout.fullScreen == .hidden { continue }
             let key = PanelKey(display: id, space: space)
-            let frame = layout.frame(in: screen.visibleFrame)
+            let frame = overlay
+                ? layout.overlayFrame(in: screen.frame, topInset: max(screen.safeAreaInsets.top, NSStatusBar.system.thickness))
+                : layout.frame(in: screen.visibleFrame)
             if let existing = panels[key] {
                 existing.layout(in: frame, using: layout)
             } else {
-                let panel = ShelfPanel(contentRect: frame, layout: layout, shared: space == nil)
+                let panel = ShelfPanel(contentRect: frame, layout: layout, shared: space == nil, overlay: overlay)
                 panel.controls.currentPopup = { [weak self] in self?.openPopup?.panel }
                 let view = ShelfView(
                     edge: panel.edge, agenda: agenda, store: store,
                     catalog: catalog,
                     extensions: extensions,
                     shortcuts: shortcuts,
-                    displayID: id, spaceID: space,
+                    displayID: id, spaceID: space, fullScreenOverlay: overlay,
                     openSettings: { [weak self] in self?.showSettings() },
                     show: { [weak self] kind in self?.showPopup(kind, on: id) },
                     dismissPopup: { [weak self] in
@@ -286,10 +299,17 @@ final class ScreenPanels: NSObject, NSWindowDelegate {
                 panel.install(host, in: panel.controls)
                 panel.layout(in: frame, using: layout)
                 panels[key] = panel
-                panel.orderFrontRegardless()
-                panel.addChildWindow(panel.controls, ordered: .above)
+                panel.holdOpen = { [weak self, weak panel] in
+                    guard let self else { return false }
+                    return self.openPopup?.display == id || self.previews.isShowing(on: panel?.screen)
+                }
+                if !overlay { panel.showBar() }
+            }
+            if let panel = panels[key], overlay {
+                panel.configureReveal(in: screen.frame)
             }
         }
+        monitorEdges(layout.fullScreen == .autoHide && panels.values.contains { $0.overlay })
         store.setDisplays(connected.map { id, screen in
             let bounds = CGDisplayBounds(id)
             let usable = screen.visibleFrame
@@ -304,6 +324,32 @@ final class ScreenPanels: NSObject, NSWindowDelegate {
         updateMeetingPanel()
     }
 
+    // Observe movement only while a full-screen display needs edge activation.
+    private func monitorEdges(_ enabled: Bool) {
+        if enabled {
+            if edgeMonitor == nil {
+                edgeMonitor = NSEvent.addGlobalMonitorForEvents(matching: .mouseMoved) { [weak self] _ in
+                    self?.pointerMoved()
+                }
+                localEdgeMonitor = NSEvent.addLocalMonitorForEvents(matching: .mouseMoved) { [weak self] event in
+                    self?.pointerMoved()
+                    return event
+                }
+            }
+        } else {
+            if let edgeMonitor { NSEvent.removeMonitor(edgeMonitor) }
+            if let localEdgeMonitor { NSEvent.removeMonitor(localEdgeMonitor) }
+            edgeMonitor = nil
+            localEdgeMonitor = nil
+        }
+    }
+
+    private func pointerMoved() {
+        for panel in panels.values where panel.overlay && !panel.isVisible {
+            panel.checkEdge()
+        }
+    }
+
     private func updateMeetingPanel() {
         if case .meeting(let event)? = openPopup?.kind,
            agenda.nextMeeting != event || agenda.minutesUntilMeeting(at: Date()) == nil {
@@ -311,9 +357,8 @@ final class ScreenPanels: NSObject, NSWindowDelegate {
             return
         }
         let primary = CGMainDisplayID()
-        let display = panels.keys.first { key in
-            key.display == primary && key.space == panelSpaces.desktop(on: primary)
-        } ?? panels.keys.first { $0.space == panelSpaces.desktop(on: $0.display) }
+        let ordinary = panels.keys.filter { panels[$0]?.overlay == false && $0.space == panelSpaces.desktop(on: $0.display) }
+        let display = ordinary.first { $0.display == primary } ?? ordinary.first
         guard let alert = agenda.currentAlert, let display, let shelf = panels[display],
               let usable = shelf.screen?.visibleFrame else {
             meetingPanel?.orderOut(nil)
@@ -342,7 +387,8 @@ final class ScreenPanels: NSObject, NSWindowDelegate {
         setupWindow?.close()
         setupWindow = nil
         previews.dismiss()
-        panels.values.forEach { $0.orderOut(nil) }
+        monitorEdges(false)
+        panels.values.forEach { $0.hideBar() }
         panels.removeAll()
     }
 
@@ -352,7 +398,9 @@ final class ScreenPanels: NSObject, NSWindowDelegate {
         let wasOpen = openPopup?.kind == kind && openPopup?.display == id
         closePopup()
         let key = PanelKey(display: id, space: panelSpaces.desktop(on: id))
-        guard !wasOpen, let shelf = panels[key], let screen = shelf.screen else { return }
+        guard !wasOpen, let shelf = panels[key] else { return }
+        if shelf.overlay { shelf.showBar() }
+        guard let screen = shelf.screen else { return }
 
         var preferredSize = kind.size
         let content: AnyView
@@ -395,6 +443,7 @@ final class ScreenPanels: NSObject, NSWindowDelegate {
         let y = BarLayout.popupY(for: shelf.frame, in: usable, height: size.height)
         let frame = CGRect(x: max(usable.minX, x), y: max(usable.minY, y), width: size.width, height: size.height)
         let panel = ShelfPopupPanel(contentRect: frame, dismiss: dismiss)
+        if shelf.overlay { panel.collectionBehavior = .taskbarOverlay }
         let view = PopupContentView(content: content, focus: panel.focus).padding(14)
             .frame(width: size.width, height: size.height, alignment: .topLeading)
             .modifier(ShelfSurface(cornerRadius: 16))
@@ -511,15 +560,138 @@ private final class ShelfControlsPanel: NSPanel {
     }
 }
 
+extension NSWindow.CollectionBehavior {
+    static let taskbarOverlay: Self = [.canJoinAllApplications, .canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenAuxiliary]
+}
+
 @MainActor
-private final class ShelfPanel: NSPanel, NSWindowDelegate {
+final class ShelfPanel: NSPanel, NSWindowDelegate {
     let edge = ShelfEdge()
-    let controls: ShelfControlsPanel
+    fileprivate let controls: ShelfControlsPanel
     private var materialObserver: AnyCancellable?
 
     private var barLayout: BarLayout
 
-    init(contentRect frame: CGRect, layout: BarLayout, shared: Bool) {
+    let overlay: Bool
+    var holdOpen: (() -> Bool)?
+    var pointer: () -> CGPoint = { NSEvent.mouseLocation }
+    private var displayFrame = CGRect.zero
+    private var reveal: Timer?
+    private var dismissal: Timer?
+    private var fade: Timer?
+
+    private var animates: Bool {
+        overlay && barLayout.fullScreen == .autoHide && barLayout.animateFullScreen
+            && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    }
+
+    private var shouldStayOpen: Bool {
+        let point = pointer()
+        let region = barLayout.position == .top
+            ? CGRect(x: frame.minX, y: frame.minY, width: frame.width, height: displayFrame.maxY - frame.minY + 1)
+            : frame
+        return region.contains(point) || NSEvent.pressedMouseButtons != 0 || holdOpen?() == true
+    }
+
+    private func setOpacity(_ value: CGFloat) {
+        alphaValue = value
+        controls.alphaValue = value
+    }
+
+    private func fadeBar(to target: CGFloat) {
+        fade?.invalidate()
+        let start = alphaValue
+        let began = ProcessInfo.processInfo.systemUptime
+        let duration = (target == 0 ? 0.10 : 0.14) * abs(target - start)
+        guard duration > 0 else {
+            if target == 0 { hideBar() }
+            return
+        }
+        let animation = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] timer in
+            guard let self else { timer.invalidate(); return }
+            MainActor.assumeIsolated {
+                if target == 0 && self.shouldStayOpen {
+                    self.fadeBar(to: 1)
+                    return
+                }
+                let t = min(1, (ProcessInfo.processInfo.systemUptime - began) / duration)
+                self.setOpacity(start + (target - start) * t * t * (3 - 2 * t))
+                if t >= 1 {
+                    self.fade?.invalidate()
+                    self.fade = nil
+                    if target == 0 { self.hideBar() }
+                }
+            }
+        }
+        fade = animation
+        RunLoop.main.add(animation, forMode: .common)
+    }
+
+    func configureReveal(in screen: CGRect) {
+        displayFrame = screen
+        reveal?.invalidate()
+        reveal = nil
+        if barLayout.fullScreen == .visible || isVisible { showBar() }
+        else { checkEdge() }
+    }
+
+    func checkEdge() {
+        guard barLayout.atRevealEdge(pointer(), in: displayFrame) else {
+            reveal?.invalidate()
+            reveal = nil
+            return
+        }
+        guard reveal == nil else { return }
+        if barLayout.revealDelay == 0 { showBar(); return }
+        reveal = Timer.scheduledTimer(withTimeInterval: barLayout.revealDelay / 1000, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.reveal = nil
+                if self.barLayout.atRevealEdge(self.pointer(), in: self.displayFrame) { self.showBar() }
+            }
+        }
+    }
+
+    func showBar() {
+        reveal?.invalidate()
+        reveal = nil
+        fade?.invalidate()
+        fade = nil
+        if !isVisible {
+            if animates { setOpacity(0) }
+            orderFrontRegardless()
+            addChildWindow(controls, ordered: .above)
+        }
+        if animates { fadeBar(to: 1) }
+        else { setOpacity(1) }
+        dismissal?.invalidate()
+        guard overlay, barLayout.fullScreen == .autoHide else { return }
+        // Default run-loop mode suspends this check during native menu tracking.
+        dismissal = Timer.scheduledTimer(withTimeInterval: 0.18, repeats: true) { [weak self] timer in
+            guard let self else { timer.invalidate(); return }
+            MainActor.assumeIsolated {
+                guard !self.shouldStayOpen else { return }
+                if self.animates { self.fadeBar(to: 0) }
+                else { self.hideBar() }
+            }
+        }
+    }
+
+    func hideBar() {
+        fade?.invalidate()
+        fade = nil
+        reveal?.invalidate()
+        reveal = nil
+        dismissal?.invalidate()
+        dismissal = nil
+        if controls.parent === self { removeChildWindow(controls) }
+        controls.orderOut(nil)
+        orderOut(nil)
+        setOpacity(1)
+    }
+
+    init(contentRect frame: CGRect, layout: BarLayout, shared: Bool, overlay: Bool) {
+        self.overlay = overlay
         barLayout = layout
         let style: NSWindow.StyleMask = [.borderless, .nonactivatingPanel]
         controls = ShelfControlsPanel(contentRect: barLayout.controls(in: frame), styleMask: style, backing: .buffered, defer: false)
@@ -528,8 +700,8 @@ private final class ShelfPanel: NSPanel, NSWindowDelegate {
             panel.isFloatingPanel = true
             panel.hidesOnDeactivate = false
             panel.isMovable = false
-            panel.level = .floating
-            panel.collectionBehavior = shared
+            panel.level = overlay ? .statusBar : .floating
+            panel.collectionBehavior = overlay ? .taskbarOverlay : shared
                 ? [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenNone]
                 : [.transient, .ignoresCycle, .fullScreenNone]
         }

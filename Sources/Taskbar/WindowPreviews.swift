@@ -9,6 +9,9 @@ final class WindowPreviews {
     private var pending: Task<Void, Never>?
     private var dismissal: Task<Void, Never>?
     private var panel: NSPanel?
+    func isShowing(on screen: NSScreen?) -> Bool {
+        panel?.isVisible == true && panel?.screen == screen
+    }
     private var menuObserver: AnyCancellable?
     private var windowObserver: AnyCancellable?
     private var preferenceObserver: AnyCancellable?
@@ -183,8 +186,9 @@ final class WindowPreviews {
         panel.isOpaque = false
         panel.hasShadow = false
         panel.hidesOnDeactivate = false
-        panel.level = .floating
-        panel.collectionBehavior = [.moveToActiveSpace, .ignoresCycle, .fullScreenNone]
+        let overlay = shelf.collectionBehavior.contains(.canJoinAllApplications)
+        panel.level = overlay ? .popUpMenu : .floating
+        panel.collectionBehavior = overlay ? .taskbarOverlay : [.moveToActiveSpace, .ignoresCycle, .fullScreenNone]
         panel.setAccessibilityLabel("Window preview")
         let content = VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 7) {

@@ -49,11 +49,25 @@ struct DockPreferences: Codable, Equatable, Sendable {
         return seconds
     }
 
-    func applyOverrides() throws {
+    // Startup should not launch System Events or request Automation access.
+    static func hiddenState() throws -> (active: Bool, noBouncing: Bool?) {
+        guard try readDelay() == hiddenDelay,
+              CFPreferencesCopyValue("autohide" as CFString, domain as CFString,
+                                     kCFPreferencesCurrentUser, kCFPreferencesAnyHost) as? Bool == true
+        else { return (false, nil) }
+        return (true, try readNoBouncing())
+    }
+
+    static func suppressBouncing() throws {
+        guard try hiddenState().active else { return }
+        try applyOverrides(revealDelay: hiddenDelay, noBouncing: true, bounceOnly: true)
+    }
+
+    private static func applyOverrides(revealDelay: Double?, noBouncing: Bool?, bounceOnly: Bool = false) throws {
         let delayChanged = try Self.readDelay() != revealDelay
+        guard !bounceOnly || !delayChanged else { return }
         let bounceChanged = try Self.readNoBouncing() != noBouncing
         guard delayChanged || bounceChanged else { return }
-        let domain = Self.domain
         guard let dock = NSRunningApplication.runningApplications(withBundleIdentifier: domain).first,
               dock.processIdentifier > 0 else {
             throw Failure(message: "Wait for the Dock to finish starting, then try again.")
@@ -108,7 +122,7 @@ struct DockPreferences: Codable, Equatable, Sendable {
                     : "Couldn’t read or change the Dock. Check Desktop & Dock in System Settings.")
             }
             if let target, target.edge == edge, target.autoHide == hidden {
-                try target.applyOverrides()
+                try applyOverrides(revealDelay: target.revealDelay, noBouncing: target.noBouncing)
             }
             return Self(edge: edge, autoHide: hidden, revealDelay: try readDelay(), noBouncing: try readNoBouncing())
         }.value
@@ -139,6 +153,37 @@ final class DockController: ObservableObject {
         self.defaults = defaults
         self.exchange = exchange
         original = defaults.data(forKey: Self.key).flatMap { try? JSONDecoder().decode(Settings.self, from: $0) }
+    }
+
+    // Only 0.6.1 saved the reveal delay without also handling icon bounces.
+    func migrateAlwaysHidden(
+        read: () throws -> (active: Bool, noBouncing: Bool?) = Settings.hiddenState,
+        enable: () throws -> Void = Settings.suppressBouncing
+    ) {
+        let migrated = "didMigrateAlwaysHiddenBouncing"
+        guard !defaults.bool(forKey: migrated) else { return }
+        do {
+            if original != nil, let backup = defaults.data(forKey: Self.delayKey),
+               defaults.object(forKey: Self.bounceKey) == nil {
+                _ = try JSONDecoder().decode(Double?.self, from: backup)
+                let state = try read()
+                if state.active && state.noBouncing != true {
+                    defaults.set(try JSONEncoder().encode(state.noBouncing), forKey: Self.bounceKey)
+                    do {
+                        try enable()
+                    } catch {
+                        // Allow another attempt if the Dock wasn't available at login.
+                        if let after = try? read(), after.noBouncing != true {
+                            defaults.removeObject(forKey: Self.bounceKey)
+                        }
+                        throw error
+                    }
+                }
+            }
+            defaults.set(true, forKey: migrated)
+        } catch {
+            self.error = error.localizedDescription
+        }
     }
 
     enum Action { case read, moveAndHide, edge(Settings.Edge), visibility(Settings.Visibility), restore }
@@ -245,9 +290,6 @@ struct DockSettings: View {
                         }
                     }
                     .fixedSize()
-                }
-                if current.visibility == .hidden && current.noBouncing != true {
-                    Button("Apply Always Hidden to Bouncing Icons") { run(.visibility(.hidden)) }
                 }
                 Text("Always Hidden delays edge reveal for 24 hours and turns off icon bouncing. Switching this mode on or off restarts the Dock.")
                     .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)

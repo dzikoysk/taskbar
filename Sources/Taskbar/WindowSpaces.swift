@@ -83,12 +83,13 @@ struct WindowSpaces: Sendable, Equatable {
         return Set(ids)
     }
 
-    func owner(of memberships: Set<ID>, display: CGDirectDisplayID? = nil) -> ID? {
+    func owner(of memberships: Set<ID>, display: CGDirectDisplayID? = nil, includeFullScreen: Bool = false) -> ID? {
         if self == .fallback { return 0 }
         if let display, let local = byDisplay[display], memberships.contains(local) {
-            return fullScreen.contains(local) ? nil : local
+            return !includeFullScreen && fullScreen.contains(local) ? nil : local
         }
-        return active.intersection(memberships).subtracting(fullScreen).min()
+        let matches = active.intersection(memberships)
+        return matches.subtracting(fullScreen).min() ?? (includeFullScreen ? matches.min() : nil)
     }
 }
 

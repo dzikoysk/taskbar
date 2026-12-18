@@ -502,8 +502,22 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
         defaults.set(Data("null".utf8), forKey: "dockDelayBeforeAlwaysHidden")
         live.autoHide = true
         live.revealDelay = DockPreferences.hiddenDelay
-        await controller().perform(.visibility(.hidden))
-        try require(live.noBouncing == true, "Existing 0.6.1 setting was not upgraded")
+        var migrations = 0
+        func migrate() {
+            controller().migrateAlwaysHidden(read: { (live.visibility == .hidden, live.noBouncing) }, enable: {
+                migrations += 1
+                live.noBouncing = true
+            })
+        }
+        let unavailable = controller()
+        unavailable.migrateAlwaysHidden(read: { (true, nil) }, enable: { throw CocoaError(.fileWriteUnknown) })
+        try require(unavailable.error != nil, "Failed migration was not reported")
+        migrate()
+        try require(live.noBouncing == true && migrations == 1, "Existing 0.6.1 setting was not upgraded")
+        live.noBouncing = false
+        migrate()
+        try require(live.noBouncing == false && migrations == 1, "Migration overrode a later user change")
+        live.noBouncing = true
         await controller().perform(.restore)
         try require(live == initial, "Upgraded Dock preferences did not restore")
         await controller().perform(.visibility(.hidden))
@@ -511,6 +525,14 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
         await controller().perform(.restore)
         try require(live.noBouncing == false, "Overwrote an external bounce preference")
 
+        for (owned, active, suppressed) in [(false, true, false), (true, false, false), (true, true, true)] {
+            defaults.removeObject(forKey: "didMigrateAlwaysHiddenBouncing")
+            defaults.set(try JSONEncoder().encode(initial), forKey: "originalDockPreferences")
+            if owned { defaults.set(Data("null".utf8), forKey: "dockDelayBeforeAlwaysHidden") }
+            else { defaults.removeObject(forKey: "dockDelayBeforeAlwaysHidden") }
+            controller().migrateAlwaysHidden(read: { (active, suppressed) }, enable: { migrations += 1 })
+            try require(migrations == 1, "Migrated an unrelated or already configured Dock")
+        }
         print("Setup: verified four steps, login, Dock consent, partial failure, persistence and restore.")
     }
 
@@ -565,6 +587,7 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
         try await checkTrayLogos()
         try await checkCalendar()
         try await checkMeetingPanel()
+        try await checkFullScreenBar()
         try await checkSetup()
         try checkLauncherTap()
         try await checkSlotFilter()
@@ -1145,6 +1168,78 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
                     "The lower-right corner does not reach the desktop button action.")
     }
 
+    private func checkFullScreenBar() async throws {
+        let suite = "io.taskbar.fullscreen-test." + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var layout = BarLayout(defaults: defaults)
+        try require(layout.fullScreen == .autoHide && layout.revealDelay == 200 && layout.animateFullScreen, "Full-screen defaults")
+        defaults.set(FullScreenMode.hidden.rawValue, forKey: FullScreenMode.key)
+        defaults.set(0, forKey: FullScreenMode.delayKey)
+        defaults.set(false, forKey: FullScreenMode.animationKey)
+        let hidden = BarLayout(defaults: defaults)
+        try require(!hidden.animateFullScreen, "Explicit fade opt-out lost")
+        try require(hidden.fullScreen == .hidden && hidden.revealDelay == 0, "Hidden mode or zero delay lost")
+        let bounds = NSScreen.screens[0].frame
+        let edge = CGPoint(x: bounds.midX, y: bounds.minY + 1)
+        let outside = CGPoint(x: bounds.midX, y: bounds.midY)
+        let frame = layout.overlayFrame(in: bounds, topInset: 30)
+        try require(frame.minY == bounds.minY && layout.atRevealEdge(edge, in: bounds)
+                    && !layout.atRevealEdge(CGPoint(x: bounds.maxX + 1, y: edge.y), in: bounds), "Wrong display edge")
+        let panel = ShelfPanel(contentRect: frame, layout: layout, shared: false, overlay: true)
+        defer { panel.hideBar() }
+        var point = edge
+        panel.pointer = { point }
+        panel.configureReveal(in: bounds)
+        try await Task.sleep(for: .milliseconds(80))
+        try require(!panel.isVisible, "Revealed before the delay")
+        point = outside
+        panel.checkEdge()
+        try await Task.sleep(for: .milliseconds(330))
+        try require(!panel.isVisible, "Leaving the edge did not cancel reveal")
+        point = edge
+        panel.checkEdge()
+        try await Task.sleep(for: .milliseconds(390))
+        try require(panel.isVisible && panel.childWindows?.first?.isVisible == true, "Missing full-screen controls")
+        point = outside
+        panel.holdOpen = { true }
+        try await Task.sleep(for: .milliseconds(400))
+        try require(panel.isVisible, "Popup lost the bar")
+        panel.holdOpen = nil
+        try await Task.sleep(for: .milliseconds(400))
+        try require(!panel.isVisible, "Bar did not hide")
+        defaults.set(true, forKey: FullScreenMode.animationKey)
+        var top = BarLayout(position: .top)
+        top.animateFullScreen = BarLayout(defaults: defaults).animateFullScreen
+        try require(top.animateFullScreen, "Animation preference lost")
+        top.revealDelay = 0
+        let topFrame = top.overlayFrame(in: bounds, topInset: 30)
+        panel.layout(in: topFrame, using: top)
+        point = CGPoint(x: bounds.midX, y: bounds.maxY)
+        panel.configureReveal(in: bounds)
+        try require(panel.isVisible && topFrame.maxY == bounds.maxY - 30, "Top edge reveal")
+        let reduced = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        try require(panel.alphaValue == (reduced ? 1 : 0), "Unexpected initial opacity")
+        try await Task.sleep(for: .milliseconds(210))
+        try require(panel.alphaValue == 1 && panel.childWindows?.first?.alphaValue == 1, "Incomplete fade in")
+        point = outside
+        try await Task.sleep(for: .milliseconds(400))
+        try require(!panel.isVisible, "Animated bar stayed visible")
+        point = CGPoint(x: bounds.midX, y: bounds.maxY)
+        panel.checkEdge()
+        panel.hideBar()
+        try await Task.sleep(for: .milliseconds(190))
+        try require(!panel.isVisible && panel.alphaValue == 1, "Fade survived panel removal")
+        layout.animateFullScreen = true
+        layout.fullScreen = .visible
+        panel.layout(in: frame, using: layout)
+        point = outside
+        panel.configureReveal(in: bounds)
+        try await Task.sleep(for: .milliseconds(400))
+        try require(panel.isVisible, "Always visible mode hid")
+        print("Full screen: verified defaults, delay, edge cancellation, repeat reveal, popup retention and visibility.")
+    }
+
     private func checkSpaces() throws {
         struct Key: WindowIdentifier {
             let pid: pid_t = 101
@@ -1159,6 +1254,10 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
         try require(!moved.keepsPanel(space: 1, on: 10) && moved.keepsPanel(space: 1, on: 11),
                     "A moved desktop left its old display panel behind")
         moved.fullScreen = [2]
+        try require(moved.owner(of: [2], includeFullScreen: true) == 2
+                    && moved.owner(of: [1], includeFullScreen: true) == nil
+                    && moved.owner(of: [2, 3], display: 11, includeFullScreen: true) == 3,
+                    "Full-screen window leaked across Spaces")
         try require(moved.owner(of: [2]) == nil && moved.owner(of: [3]) == 3 && !moved.keepsPanel(space: 2, on: 10),
                     "Full-screen Space contributed invisible shortcuts or a floating bar")
         let linked = WindowSpaces(active: [1], known: [1, 2])
