@@ -228,11 +228,15 @@ struct ShelfView: View {
     private func windowButton(_ window: ShelfWindow, slots: WindowSlots, width: CGFloat, index: Int, count: Int, metrics: ShelfMetrics) -> some View {
         let badged = store.applicationID(for: window).map(catalog.dockBadges.contains) ?? false
         let state = window.isMinimized ? "Minimized" : window.isFocused ? "Active" : "Open"
+        let status = window.isFullScreen ? "\(state), Full screen" : state
         let isDragging = drag?.id == window.id
         let slot = !shortcuts.unavailable && options.slotMode != .off ? slots.number(for: window.id) : nil
         let badge = options.slotMode.showsNumbers(commandHeld: shortcuts.numbersRevealed) ? slot : nil
         let compact = badge != nil && width < metrics.points(58)
-        let showsTitle = width >= metrics.points(badge == nil ? 58 : 86)
+        let titleWidth = metrics.points(badge == nil ? 58 : 86)
+        let showsTitle = width >= titleWidth
+        let inlineMarker = window.isFullScreen && width >= titleWidth + metrics.points(10) + metrics.points(7)
+        let fullScreenIcon = Image(systemName: "arrow.up.left.and.arrow.down.right")
         return Button {
             dismissPopup()
             toggleWindow(window)
@@ -247,7 +251,22 @@ struct ShelfView: View {
                         .overlay(alignment: .topTrailing) {
                             if badged { notificationDot(metrics) }
                         }
+                        .overlay(alignment: .bottomLeading) {
+                            if window.isFullScreen && !inlineMarker {
+                                fullScreenIcon
+                                    .font(.system(size: metrics.points(7), weight: .bold))
+                                    .foregroundStyle(palette.symbol)
+                                    .frame(width: metrics.points(11), height: metrics.points(11))
+                                    .background(palette.background, in: Circle())
+                                    .offset(x: -metrics.points(2), y: metrics.points(2))
+                                    .accessibilityHidden(true)
+                            }
+                        }
                         .offset(x: compact ? -metrics.points(4) : 0, y: compact ? -metrics.points(2) : 0)
+                    if inlineMarker {
+                        fullScreenIcon.font(.system(size: metrics.points(10), weight: .medium))
+                            .accessibilityHidden(true)
+                    }
                     if showsTitle {
                         Text(window.title)
                             .opacity(window.isMinimized ? 0.62 : 1)
@@ -272,7 +291,7 @@ struct ShelfView: View {
         .buttonStyle(ShelfButtonStyle(selected: window.isFocused))
         .accessibilityLabel("\(window.appName), \(window.title)")
         .accessibilityHint(slot.map { "Command + \($0)" } ?? "")
-        .accessibilityValue(badged ? "\(state), Dock badge" : state)
+        .accessibilityValue(badged ? "\(status), Dock badge" : status)
         .onHover { hoverWindow(window, $0) }
         .onDisappear { hoverWindow(window, false) }
         .highPriorityGesture(reorderGesture(for: window, width: width, metrics: metrics))

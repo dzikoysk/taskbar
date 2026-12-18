@@ -1,3 +1,4 @@
+import Combine
 import CoreAudio
 import Foundation
 
@@ -37,14 +38,25 @@ enum MixerChecks {
         defer { defaults.removePersistentDomain(forName: suite) }
         let mixer = AudioMixer(defaults: defaults)
         defer { mixer.stop() }
+        mixer.setOpen(true)
+        var resets = 0
+        let observation = mixer.$current.dropFirst().sink { if $0.isEmpty { resets += 1 } }
+        mixer.serviceRestarted()
+        precondition(resets > 0)
+        mixer.stop()
+        let stopped = resets
+        mixer.serviceRestarted()
+        precondition(resets == stopped)
+        observation.cancel()
+        let starred = AudioMixer(defaults: defaults)
         // Synthetic endpoints cannot be selected through Core Audio. Starring must still work.
-        mixer.favorite(usb)
-        mixer.favorite(speaker)
-        precondition(mixer.warning == nil && mixer.current.isEmpty)
+        starred.favorite(usb)
+        starred.favorite(speaker)
+        precondition(starred.warning == nil && starred.current.isEmpty)
         let restored = AudioMixer(defaults: defaults)
         precondition(restored.rules.preferred == ["Input": usb.id, "Output": speaker.id])
-        mixer.favorite(usb)
-        precondition(mixer.rules.preferred == ["Output": speaker.id])
+        starred.favorite(usb)
+        precondition(starred.rules.preferred == ["Output": speaker.id])
         var rules = MixerRules()
         precondition(rules.replacement(for: 3, among: inputs, applyPreference: true) == nil)
         rules.disabled.insert(headset.id)
@@ -55,6 +67,20 @@ enum MixerChecks {
         precondition(rules.replacement(for: 3, among: inputs, applyPreference: false) == usb)
         precondition(rules.replacement(for: 1, among: inputs, applyPreference: false) == nil)
         precondition(rules.replacement(for: 1, among: inputs, applyPreference: true) == usb)
+        var switches = DeviceSwitches()
+        func reconnect(_ time: Double, changed: Bool) -> MixerDevice? {
+            switches.replacement(on: .input, current: 1, devices: inputs, previous: changed ? [builtin] : inputs, rules: rules, at: time)
+        }
+        switches.selected(.input, at: 1)
+        precondition(reconnect(2, changed: true) == nil)
+        precondition(reconnect(3, changed: false) == usb)
+        precondition(reconnect(4, changed: false) == nil)
+        switches.selected(.input, at: 5)
+        precondition(reconnect(6, changed: true) == nil)
+        switches.selected(.input, at: 6)
+        precondition(reconnect(9, changed: false) == nil)
+        precondition(switches.replacement(on: .input, current: 1, devices: [usb, builtin],
+            previous: inputs, rules: rules, at: 10) == nil)
         let saved = try JSONDecoder().decode(MixerRules.self, from: JSONEncoder().encode(rules))
         precondition(saved == rules)
         let gain = MixerGain()

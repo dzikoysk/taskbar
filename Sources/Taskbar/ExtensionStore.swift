@@ -60,8 +60,9 @@ final class ExtensionStore: ObservableObject {
             guard let self else { return }
             for plugin in installed where plugin.enabled && plugin.manifest != nil && plugin.error == nil &&
                 (plugin.id == "builtin." + name || plugin.observed.contains("usage:" + name)) {
-                run(plugin.id, action: "render")
+                requestRender(plugin.id)
             }
+            schedule()
         }
         discoverChanges()
     }
@@ -285,13 +286,17 @@ final class ExtensionStore: ObservableObject {
 
     func refresh(_ id: String) {
         guard plugins[id] != nil else { return }
-        if jobs[id] != nil {
-            if plugins[id]?.enabled == true { run(id, action: "render") }
-            return
-        }
-        plugins[id]?.error = nil
-        plugins[id]?.nextRun = .distantPast
+        requestRender(id)
         schedule()
+    }
+
+    private func requestRender(_ id: String) {
+        if jobs[id] != nil {
+            run(id, action: "render")
+        } else {
+            plugins[id]?.error = nil
+            plugins[id]?.nextRun = .distantPast
+        }
     }
 
     func run(_ id: String, action: String) {

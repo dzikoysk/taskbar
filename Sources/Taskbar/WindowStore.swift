@@ -6,6 +6,7 @@ import Synchronization
 
 private let windowLog = Logger(subsystem: "io.taskbar.app", category: "Windows")
 private let windowTitleChanged = Notification.Name("io.taskbar.windowTitleChanged")
+private let windowGeometryChanged = Notification.Name("io.taskbar.windowGeometryChanged")
 private let windowActivity = Notification.Name("io.taskbar.windowActivity")
 
 private struct WindowIdentity: WindowIdentifier, Sendable {
@@ -24,6 +25,13 @@ private struct WindowIdentity: WindowIdentifier, Sendable {
         hasher.combine(pid)
         hasher.combine(CFHash(element))
     }
+}
+
+private struct AppDirectory: Sendable {
+    let names: [pid_t: String]
+    let ids: [pid_t: String]
+    let order: [pid_t]
+    let timestamp = ProcessInfo.processInfo.systemUptime
 }
 
 private struct AppSnapshot {
@@ -148,12 +156,18 @@ final class WindowStore: ObservableObject {
     private var pendingSpaceChange = false
     private let scanner = DispatchQueue(label: "io.taskbar.window-scan", qos: .userInitiated)
     private let actions = DispatchQueue(label: "io.taskbar.window-actions", qos: .userInitiated)
+    @Published private(set) var visualsPaused = false
+    private var screensAsleep = false
+    private var sessionInactive = false
     private var workspaceSubscriptions: Set<AnyCancellable> = []
     private var refreshTimer: Timer?
     private var polling = WindowPolling()
     private var activityObservers: [pid_t: AXObserver] = [:]
     private var subscribedApps: Set<pid_t> = []
     private let registrations = DispatchQueue(label: "io.taskbar.windowSubscriptions", qos: .utility)
+    private var directory: AppDirectory?
+    private var directoryVersion = 0
+    private var frameReads: Set<WindowIdentity> = []
     private var titleReads: Set<WindowIdentity> = []
     private var scanning = false
     private var desktopGeneration: UInt64 = 0
@@ -173,7 +187,13 @@ final class WindowStore: ObservableObject {
     private var minimizeTimeout: Task<Void, Never>?
     private typealias Restores = [WindowSpaces.ID: DesktopRestore<WindowIdentity>]
     private var desktopWindows: Restores = [:]
-    @Published private(set) var spaces = WindowSpaces.unavailable
+    @Published private(set) var spaces = WindowSpaces.unavailable {
+        didSet {
+            guard !spaces.active.isEmpty, spaces != .fallback else { return }
+            let pairs = spaces.savedOrigins
+            if pairs != oldValue.savedOrigins { UserDefaults.standard.set(pairs, forKey: WindowSpaces.originsKey) }
+        }
+    }
     private var hasRestore: Bool {
         spaces.hasTargets(desktopWindows, in: visibility)
     }
@@ -196,6 +216,16 @@ final class WindowStore: ObservableObject {
                 self.refreshTitle(identity)
             }
             .store(in: &workspaceSubscriptions)
+        let geometry = NotificationCenter.default.publisher(for: windowGeometryChanged)
+            .compactMap { $0.object as? WindowIdentity }
+            .receive(on: RunLoop.main)
+        geometry.throttle(for: .milliseconds(100), scheduler: RunLoop.main, latest: true)
+            .sink { [weak self] in self?.refreshFrame($0) }
+            .store(in: &workspaceSubscriptions)
+        // Recheck Space membership and window fitting once the drag settles.
+        geometry.debounce(for: .milliseconds(160), scheduler: RunLoop.main)
+            .sink { [weak self] _ in self?.refresh() }
+            .store(in: &workspaceSubscriptions)
         NotificationCenter.default.publisher(for: windowActivity)
             .filter { [weak self] notification in
                 // Destruction also fires for controls. Only tracked windows need a scan.
@@ -205,7 +235,17 @@ final class WindowStore: ObservableObject {
             .throttle(for: .milliseconds(100), scheduler: RunLoop.main, latest: true)
             .sink { [weak self] _ in self?.handleActivity() }
             .store(in: &workspaceSubscriptions)
+        NSWorkspace.shared.publisher(for: \.runningApplications, options: [.new])
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.invalidateDirectory() }
+            .store(in: &workspaceSubscriptions)
         let workspace = NSWorkspace.shared.notificationCenter
+        for name in [NSWorkspace.screensDidSleepNotification, NSWorkspace.screensDidWakeNotification,
+                     NSWorkspace.sessionDidResignActiveNotification, NSWorkspace.sessionDidBecomeActiveNotification] {
+            workspace.publisher(for: name).receive(on: RunLoop.main)
+                .sink { [weak self] _ in self?.workspaceChanged(name) }
+                .store(in: &workspaceSubscriptions)
+        }
         for name in [
             NSWorkspace.didLaunchApplicationNotification,
             NSWorkspace.didTerminateApplicationNotification,
@@ -216,7 +256,12 @@ final class WindowStore: ObservableObject {
             workspace.publisher(for: name)
                 .receive(on: DispatchQueue.main)
                 .sink { [weak self] _ in
-                    if name == NSWorkspace.didActivateApplicationNotification { self?.checkSpaces() }
+                    if name == NSWorkspace.didActivateApplicationNotification {
+                        self?.checkSpaces()
+                    } else if name == NSWorkspace.didLaunchApplicationNotification ||
+                                name == NSWorkspace.didTerminateApplicationNotification {
+                        self?.invalidateDirectory()
+                    }
                     self?.handleActivity()
                 }
                 .store(in: &workspaceSubscriptions)
@@ -231,15 +276,15 @@ final class WindowStore: ObservableObject {
     // A slow AX client can hold the scanner for several round trips. Switch
     // using only WindowServer IDs, then let AX refresh titles, focus and frames.
     private func checkSpaces(notification: Bool = false) {
-        guard isTrusted else { return }
+        guard isTrusted, !visualsPaused else { return }
         if notification { pendingSpaceChange = true }
         spaceProbe &+= 1
         let probe = spaceProbe
         spaceReader.async { [weak self, inventory, spaces] in
-            let current = WindowSpaces.current()
+            let current = inventory.resolve(.current(), after: spaces)
             let valid = inventory.validatedCache(for: current) { key, space in
                 guard let id = key.number else { return false }
-                return WindowSpaces.spaces(for: id).contains(space)
+                return WindowSpaces.spaces(for: id).contains { current.barID($0) == space }
             }
             Task { @MainActor in
                 guard let self, self.spaceProbe == probe, self.isTrusted,
@@ -276,6 +321,29 @@ final class WindowStore: ObservableObject {
         desktopWindows[0] = nil
     }
 
+    private func workspaceChanged(_ name: Notification.Name) {
+        switch name {
+        case NSWorkspace.screensDidSleepNotification: screensAsleep = true
+        case NSWorkspace.screensDidWakeNotification: screensAsleep = false
+        case NSWorkspace.sessionDidResignActiveNotification: sessionInactive = true
+        case NSWorkspace.sessionDidBecomeActiveNotification: sessionInactive = false
+        default: return
+        }
+        let paused = screensAsleep || sessionInactive
+        guard paused != visualsPaused else { return }
+        visualsPaused = paused
+        if !paused {
+            invalidateDirectory()
+            checkSpaces(notification: true)
+            handleActivity()
+        }
+    }
+
+    private func invalidateDirectory() {
+        directory = nil
+        directoryVersion &+= 1
+    }
+
     private func handleActivity() {
         updatePolling(activity: true)
         refresh()
@@ -290,7 +358,7 @@ final class WindowStore: ObservableObject {
             Task { @MainActor in
                 guard let self, self.refreshTimer != nil else { return }
                 self.updatePolling(activity: false)
-                if !self.scanning { self.refresh() }
+                if !self.scanning && !self.visualsPaused { self.refresh() }
             }
         }
         timer.tolerance = interval * 0.1
@@ -304,6 +372,7 @@ final class WindowStore: ObservableObject {
         refreshTimer?.invalidate()
         refreshTimer = nil
         workspaceSubscriptions.removeAll()
+        invalidateDirectory()
     }
 
     var hasOtherDisplays: Bool { displays.count > 1 }
@@ -621,10 +690,10 @@ final class WindowStore: ObservableObject {
         cancelPendingToggle()
         guard hasWindow(window.id), let identity = inventory.identity(for: window.id) else { return }
         actionError = nil
-        actions.async { [weak self] in
+        actions.async { [weak self, spaces] in
             let element = identity.element
             let button: AXUIElement? = Self.attribute(element, kAXCloseButtonAttribute)
-            guard Self.isCurrent(identity, space: identity.space) else { return }
+            guard Self.isOnBar(identity, spaces: spaces) else { return }
             let result = button.map { AXUIElementPerformAction($0, kAXPressAction as CFString) }
             Task { @MainActor in
                 self?.finishAction(result == .success, error: "Couldn’t close the window.")
@@ -635,8 +704,8 @@ final class WindowStore: ObservableObject {
     private func act(on window: ShelfWindow, toggleMinimize: Bool, requireFocus: Bool = false) {
         guard hasWindow(window.id), let identity = inventory.identity(for: window.id) else { return }
         actionError = nil
-        actions.async { [weak self] in
-            let result = Self.performAction(on: identity, toggleMinimize: toggleMinimize, requireFocus: requireFocus)
+        actions.async { [weak self, spaces] in
+            let result = Self.performAction(on: identity, spaces: spaces, toggleMinimize: toggleMinimize, requireFocus: requireFocus)
             Task { @MainActor in
                 guard let result else {
                     self?.refresh()
@@ -648,8 +717,17 @@ final class WindowStore: ObservableObject {
         }
     }
 
+    // Explicit button actions can reach a linked Space. Bulk operations stay on the physical desktop.
+    nonisolated private static func isOnBar(_ identity: WindowIdentity, spaces: WindowSpaces) -> Bool {
+        if spaces.active.contains(identity.space) { return isCurrent(identity, space: identity.space) }
+        let now = WindowSpaces.current().linkingFullScreen(from: spaces)
+        guard now.active == spaces.active, now.buttonSpaces.contains(identity.space),
+              let id = WindowSpaces.windowID(identity.element) else { return false }
+        return WindowSpaces.spaces(for: id).contains(identity.space)
+    }
+
     nonisolated private static func performAction(
-        on identity: WindowIdentity, toggleMinimize: Bool, requireFocus: Bool
+        on identity: WindowIdentity, spaces: WindowSpaces, toggleMinimize: Bool, requireFocus: Bool
     ) -> (succeeded: Bool, minimized: Bool)? {
         guard let app = NSRunningApplication(processIdentifier: identity.pid), !app.isTerminated else { return nil }
 
@@ -661,7 +739,7 @@ final class WindowStore: ObservableObject {
             let focused: AXUIElement? = attribute(appElement, kAXFocusedWindowAttribute)
             return focused.map { CFEqual($0, element) } == true
         }
-        if minimized == false && isTargetFocused() {
+        if spaces.active.contains(identity.space), minimized == false && isTargetFocused() {
             if toggleMinimize {
                 var settable = DarwinBoolean(false)
                 if AXUIElementIsAttributeSettable(element, kAXMinimizedAttribute as CFString, &settable) == .success,
@@ -673,7 +751,7 @@ final class WindowStore: ObservableObject {
             return (true, false)
         }
 
-        guard !requireFocus, isCurrent(identity, space: identity.space) else { return nil }
+        guard !requireFocus, isOnBar(identity, spaces: spaces) else { return nil }
         if app.isHidden { _ = app.unhide() }
         if minimized == true, !setMinimized(false, on: identity) { return (false, false) }
         _ = AXUIElementSetAttributeValue(element, kAXMainAttribute as CFString, kCFBooleanTrue)
@@ -713,9 +791,26 @@ final class WindowStore: ObservableObject {
         }, uniquingKeysWith: { first, _ in first })
     }
 
+    private func refreshFrame(_ key: WindowIdentity) {
+        guard !visualsPaused, isTrusted, !changingDesktop, let id = inventory.id(for: key),
+              frameReads.insert(key).inserted else { return }
+        let generation = desktopGeneration
+        scanner.async { [weak self] in
+            let frame = Self.windowFrame(key.element)
+            Task { @MainActor in
+                guard let self else { return }
+                self.frameReads.remove(key)
+                guard self.refreshTimer != nil, self.isTrusted, !self.changingDesktop,
+                      self.desktopGeneration == generation, let frame,
+                      self.inventory.updateFrame(frame, for: key, id: id) else { return }
+                self.publishWindows()
+            }
+        }
+    }
+
     private func refreshTitle(_ identity: WindowIdentity) {
         // App-wide observers also receive events for controls inside the window.
-        guard isTrusted, !changingDesktop, let id = inventory.id(for: identity), hasWindow(id),
+        guard !visualsPaused, isTrusted, !changingDesktop, let id = inventory.id(for: identity), hasWindow(id),
               titleReads.insert(identity).inserted else { return }
         scanner.async { [weak self] in
             let title: String? = Self.attribute(identity.element, kAXTitleAttribute)
@@ -745,10 +840,11 @@ final class WindowStore: ObservableObject {
     private func addObserver(_ pid: pid_t) {
         var result: AXObserver?
         guard AXObserverCreate(pid, { _, element, event, _ in
-            if event as String == kAXTitleChangedNotification || event as String == kAXUIElementDestroyedNotification {
+            let geometry = event as String == kAXWindowMovedNotification || event as String == kAXWindowResizedNotification
+            if geometry || event as String == kAXTitleChangedNotification || event as String == kAXUIElementDestroyedNotification {
                 var owner: pid_t = 0
                 guard AXUIElementGetPid(element, &owner) == .success else { return }
-                let name = event as String == kAXTitleChangedNotification ? windowTitleChanged : windowActivity
+                let name = geometry ? windowGeometryChanged : (event as String == kAXTitleChangedNotification ? windowTitleChanged : windowActivity)
                 NotificationCenter.default.post(name: name, object: WindowIdentity(pid: owner, element: element))
             } else {
                 NotificationCenter.default.post(name: windowActivity, object: nil)
@@ -785,6 +881,7 @@ final class WindowStore: ObservableObject {
     }
 
     private func refresh() {
+        guard !visualsPaused else { return }
         let trusted = AXIsProcessTrusted()
         if isTrusted != trusted { isTrusted = trusted }
         guard trusted else {
@@ -806,29 +903,34 @@ final class WindowStore: ObservableObject {
             return
         }
 
-        let frontPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
-        let apps = Self.runningApps()
-        let candidates = apps.map {
-            AppSnapshot(pid: $0.processIdentifier, isFrontmost: $0.processIdentifier == frontPID)
-        }
-        let names = Dictionary(apps.map {
-            ($0.processIdentifier, $0.localizedName ?? "Window")
-        }, uniquingKeysWith: { first, _ in first })
-        let ids = Self.applicationIDs(apps)
-
         scanning = true
         let generation = desktopGeneration
-        let includeFullScreen = layout.fullScreen != .hidden
-        scanner.async { [weak self, displays] in
-            let result = Self.scan(candidates, displays: displays, includeFullScreen: includeFullScreen)
+        let version = directoryVersion
+        scanner.async { [weak self, displays, spaces, inventory, directory] in
+            let frontPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
+            let listing: AppDirectory
+            if let directory, ProcessInfo.processInfo.systemUptime - directory.timestamp < WindowPolling.idleInterval,
+               frontPID.map({ directory.names[$0] != nil }) ?? true {
+                listing = directory
+            } else {
+                let apps = Self.runningApps()
+                let names = Dictionary(apps.map {
+                    ($0.processIdentifier, $0.localizedName ?? "Window")
+                }, uniquingKeysWith: { first, _ in first })
+                listing = AppDirectory(names: names, ids: Self.applicationIDs(apps), order: apps.map(\.processIdentifier))
+            }
+            let candidates = listing.order.map { AppSnapshot(pid: $0, isFrontmost: $0 == frontPID) }
+            let result = Self.scan(candidates, displays: displays, taskbar: (spaces, inventory))
             let stillCurrent = result.spaces.active == WindowSpaces.current().active
             Task { @MainActor in
                 guard let self else { return }
                 self.scanning = false
+                guard self.refreshTimer != nil else { return }
+                if self.directoryVersion == version { self.directory = listing }
                 if self.isTrusted && !self.changingDesktop && generation == self.desktopGeneration {
                     if stillCurrent {
-                        self.appIDs = ids
-                        self.reconcile(result, names: names)
+                        self.appIDs = listing.ids
+                        self.reconcile(result, names: listing.names)
                     } else {
                         self.checkSpaces(notification: true)
                     }
@@ -939,10 +1041,10 @@ final class WindowStore: ObservableObject {
     }
 
     func panelContent(display: CGDirectDisplayID, space: WindowSpaces.ID?) -> (windows: [ShelfWindow], slots: WindowSlots) {
-        guard let space, spaces.desktop(on: display) != space else {
+        guard let space, spaces.desktop(on: display).map(spaces.barID) != spaces.barID(space) else {
             return (taskWindows.filter { $0.displayID == display }, slots)
         }
-        let saved = inventory.savedWindows(on: space, names: appNames, displays: displays).filter {
+        let saved = inventory.savedWindows(on: spaces.barID(space), names: appNames, displays: displays).filter {
             $0.isConfirmed && $0.displayID == display && appNames[$0.pid] != nil && isVisibleApp($0.pid)
         }
         let combined = taskWindows.filter { $0.displayID != display } + saved
@@ -950,21 +1052,32 @@ final class WindowStore: ObservableObject {
     }
 
     private func publishWindows() {
-        let next = inventory.windows(names: appNames, displays: displays).filter { isVisibleApp($0.pid) }
+        let next = inventory.windows(names: appNames, displays: displays, onActiveSpace: { [spaces] key in
+            spaces.origins.isEmpty || spaces.active.contains(key.space)
+        }).filter { window in
+            if layout.fullScreen == .hidden, let display = window.displayID,
+               let active = spaces.desktop(on: display), spaces.fullScreen.contains(active) { return false }
+            return isVisibleApp(window.pid)
+        }
         let nextSlots = WindowSlots(windows: next, displays: displays)
         if slots != nextSlots { slots = nextSlots }
         guard windows != next else { return }
         // A changing song title or terminal clock should not keep the fast timer running.
         if refreshTimer != nil && !windows.elementsEqual(next, by: {
-            $0.id == $1.id && $0.frame == $1.frame && $0.isMinimized == $1.isMinimized && $0.isFocused == $1.isFocused
+            $0.id == $1.id && $0.isMinimized == $1.isMinimized && $0.isFocused == $1.isFocused
         }) {
             updatePolling(activity: true)
         }
         windows = next
     }
 
-    nonisolated private static func scan(_ apps: [AppSnapshot], displays: [ShelfDisplay], includeFullScreen: Bool = false) -> ScanResult {
-        var result = ScanResult(spaces: .current())
+    nonisolated private static func scan(_ apps: [AppSnapshot], displays: [ShelfDisplay],
+                                         taskbar: (spaces: WindowSpaces, inventory: SpaceInventory<WindowIdentity>)? = nil) -> ScanResult {
+        let current = WindowSpaces.current()
+        // Show Desktop omits the taskbar inventory so it only acts on physically active desktops.
+        var result = ScanResult(spaces: taskbar.map { $0.inventory.resolve(current, after: $0.spaces) } ?? current)
+        let eligible = result.spaces.buttonSpaces
+        var observed = [pid_t: Set<CGWindowID>]()
         for app in apps {
             let appElement = AXUIElementCreateApplication(app.pid)
             var value: CFTypeRef?
@@ -978,16 +1091,18 @@ final class WindowStore: ObservableObject {
             for window in windows {
                 let number = WindowSpaces.windowID(window)
                 let memberships = number.map(WindowSpaces.spaces(for:)) ?? []
-                if result.spaces != .fallback && result.spaces.active.isDisjoint(with: memberships) { continue }
+                if result.spaces != .fallback && eligible.isDisjoint(with: memberships) { continue }
                 let role: String? = attribute(window, kAXRoleAttribute)
                 let subrole: String? = attribute(window, kAXSubroleAttribute)
+                if let number, role != nil { observed[app.pid, default: []].insert(number) }
                 guard role == kAXWindowRole else { continue }
                 if let subrole, subrole != kAXStandardWindowSubrole,
                    subrole != kAXDialogSubrole, subrole != kAXUnknownSubrole { continue }
 
                 let frame = windowFrame(window)
                 let display = memberships.count > 1 ? DisplayLayout.display(for: frame, among: displays) : nil
-                guard let space = result.spaces.owner(of: memberships, display: display, includeFullScreen: includeFullScreen) else { continue }
+                guard let space = result.spaces.owner(of: memberships, display: display,
+                                                      includeFullScreen: taskbar != nil) else { continue }
                 let title: String? = attribute(window, kAXTitleAttribute)
                 let minimized: Bool? = attribute(window, kAXMinimizedAttribute)
                 let identity = WindowIdentity(pid: app.pid, element: window, number: number, space: space)
@@ -998,8 +1113,32 @@ final class WindowStore: ObservableObject {
                     title: title.flatMap { $0.isEmpty ? nil : $0 },
                     frame: frame,
                     isMinimized: minimized ?? false,
-                    isFocused: focused.map { CFEqual($0, window) } ?? false, space: space
+                    isFocused: current.active.contains(space) && focused.map { CFEqual($0, window) } == true,
+                    space: space, isFullScreen: current.fullScreen.contains(space)
                 ))
+            }
+        }
+        // AXWindows can omit every window on the inactive side of the pair.
+        // Keep only known handles whose WindowServer membership still matches.
+        if let inventory = taskbar?.inventory, !result.spaces.origins.isEmpty || !inventory.lastScan.origins.isEmpty {
+            let found = Set(result.windows.map(\.identity))
+            let linked = inventory.linkedWindows(in: result.spaces, excluding: result.unreachable)
+            for (bar, cached, minimized) in linked where !found.contains(cached) {
+                guard apps.contains(where: { $0.pid == cached.pid }), let number = cached.number,
+                      observed[cached.pid]?.contains(number) != true else { continue }
+                let memberships = WindowSpaces.spaces(for: number)
+                var owner = result.spaces.linkedSpace(for: number, memberships: memberships, previous: bar)
+                // On exit fs_wid disappears before the desktop membership returns.
+                if owner == nil, memberships.isEmpty, inventory.lastScan.fullScreen.contains(cached.space),
+                   WindowSpaces.windowID(cached.element) == number {
+                    owner = current.fullScreen.contains(cached.space) ? cached.space : bar
+                }
+                guard let space = owner, eligible.contains(space) else { continue }
+                var key = cached
+                key.space = space
+                result.windows.append(WindowSnapshot(identity: key, title: nil, frame: nil,
+                                                     isMinimized: minimized, isFocused: false,
+                                                     space: space, isFullScreen: current.fullScreen.contains(space)))
             }
         }
         return result

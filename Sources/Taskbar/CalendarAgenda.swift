@@ -294,6 +294,7 @@ final class CalendarAgenda {
         guard Self.leadRange.contains(minutes), minutes != leadMinutes else { return }
         leadMinutes = minutes
         defaults.set(minutes, forKey: "calendarLeadMinutes")
+        onAlertChange?()
     }
 
     func minutesUntilMeeting(at date: Date) -> Int? {

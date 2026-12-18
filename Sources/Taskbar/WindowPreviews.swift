@@ -38,14 +38,21 @@ final class WindowPreviews {
             .map { _ in BarOptions.previewsEnabled }
             .removeDuplicates()
             .sink { [weak self] _ in self?.warmMissingPreviews() }
-        windowObserver = store.$windows.receive(on: RunLoop.main).sink { [weak self] _ in
-            guard let self else { return }
-            if let id = self.windowID, !self.store.hasWindow(id) { self.dismiss() }
-            self.warmMissingPreviews()
-        }
+        windowObserver = store.$windows.combineLatest(store.$visualsPaused)
+            .receive(on: RunLoop.main).sink { [weak self] _ in
+                guard let self else { return }
+                if let id = self.windowID, !self.store.hasWindow(id) { self.dismiss() }
+                self.warmMissingPreviews()
+            }
     }
 
     private func warmMissingPreviews() {
+        guard !store.visualsPaused else {
+            retryTimer = nil
+            cache.pause()
+            dismiss()
+            return
+        }
         let allowed = checkCaptureAccess()
         if allowed { cache.update(store.windows, retaining: store.pendingPreviewIDs) }
         guard BarOptions.previewsEnabled, !store.windows.isEmpty else {
@@ -262,7 +269,7 @@ final class WindowPreviews {
     }
 
     private func capture(_ window: ShelfWindow, previousID: CGWindowID?) async -> PreviewFrame? {
-        guard checkCaptureAccess(), let target = await store.previewTarget(for: window.id),
+        guard !store.visualsPaused, checkCaptureAccess(), let target = await store.previewTarget(for: window.id),
               target.isMinimized == window.isMinimized, !Task.isCancelled,
               let content = await content(), !Task.isCancelled,
               await store.previewTarget(for: window.id) == target, !Task.isCancelled, checkCaptureAccess() else { return nil }

@@ -101,8 +101,9 @@ final class AudioMixer: ObservableObject {
     private var pendingRefresh: Task<Void, Never>?
     private var running = false
     private var open = false
-    private var firstScan = true
-    private var lastSwitch = [AudioSide: Date]()
+    private var switches = DeviceSwitches()
+    private var listenerGeneration = 0
+    private var recoveryRetry: Task<Void, Never>?
     private let defaults: UserDefaults
 
     init(defaults: UserDefaults = .standard) {
@@ -137,11 +138,39 @@ final class AudioMixer: ObservableObject {
     }
 
     private func stopMonitoring() {
+        listenerGeneration &+= 1
+        recoveryRetry?.cancel()
+        recoveryRetry = nil
         listeners.removeAll()
         pendingRefresh?.cancel()
         pendingRefresh = nil
         timer?.invalidate()
         timer = nil
+    }
+
+    func serviceRestarted() {
+        guard running else { return }
+        let interrupted = Set(taps.keys)
+        stopMonitoring()
+        for tap in taps.values { tap.invalidateAfterServiceRestart() }
+        taps.removeAll()
+        failed.removeAll()
+        errors.removeAll()
+        reservations = DeviceReservations()
+        switches = DeviceSwitches()
+        devices = []
+        current = [:]
+        applications = []
+        output = nil
+        refresh()
+        guard !interrupted.isEmpty else { return }
+        // Devices can reappear before the service accepts tap creation.
+        recoveryRetry = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(3))
+            guard !Task.isCancelled, let self else { return }
+            for id in interrupted { self.failed[id] = nil }
+            self.refresh()
+        }
     }
 
     private func enqueueRefresh() {
@@ -158,13 +187,13 @@ final class AudioMixer: ObservableObject {
         guard running else { return }
         let needed = open || rules != MixerRules() || !levels.isEmpty || !reservations.held.isEmpty
         guard needed else { stopMonitoring(); return }
-        var changes = Set([kAudioHardwarePropertyDevices, kAudioHardwarePropertyDefaultInputDevice,
-                           kAudioHardwarePropertyDefaultOutputDevice].map {
+        var changes = Set([kAudioHardwarePropertyServiceRestarted, kAudioHardwarePropertyDevices,
+                           kAudioHardwarePropertyDefaultInputDevice, kAudioHardwarePropertyDefaultOutputDevice].map {
             AudioChange(object: SoundOutput.system, selector: $0)
         })
         for device in devices where device.exclusive && rules.disabled.contains(device.id) {
             changes.insert(AudioChange(object: device.object, selector: kAudioDevicePropertyHogMode))
-            changes.insert(AudioChange(object: device.object, selector: kAudioDevicePropertyDeviceIsRunning))
+            changes.insert(AudioChange(object: device.object, selector: kAudioDevicePropertyDeviceIsRunningSomewhere))
         }
         if open || !levels.isEmpty {
             changes.insert(AudioChange(object: SoundOutput.system, selector: kAudioHardwarePropertyProcessObjectList))
@@ -176,14 +205,22 @@ final class AudioMixer: ObservableObject {
         listeners = listeners.filter { changes.contains($0.key) }
         let existing = listeners.count
         for change in changes where listeners[change] == nil {
+            let generation = listenerGeneration
             listeners[change] = AudioListener(change) { [weak self] _, _ in
-                Task { @MainActor in self?.enqueueRefresh() }
+                Task { @MainActor in
+                    guard let self, self.listenerGeneration == generation else { return }
+                    if change.selector == kAudioHardwarePropertyServiceRestarted {
+                        self.serviceRestarted()
+                    } else {
+                        self.enqueueRefresh()
+                    }
+                }
             }
         }
         // Playback can start between reading the process list and attaching listeners.
         defer { if listeners.count > existing { enqueueRefresh() } }
         // Keep checking live tap health, failed registrations and device switch cooldowns.
-        let settling = lastSwitch.values.contains { Date().timeIntervalSince($0) < 2 }
+        let settling = switches.settling(at: ProcessInfo.processInfo.systemUptime)
         let frequent = open || !taps.isEmpty || listeners.count < changes.count || settling
         let interval: TimeInterval = frequent ? 1 : 10
         guard timer?.timeInterval != interval else { return }
@@ -205,15 +242,13 @@ final class AudioMixer: ObservableObject {
             devices = MixerDevice.connected()
             for side in AudioSide.allCases {
                 let list = devices.filter { $0.side == side }
-                let changed = list != previous.filter { $0.side == side }
                 current[side] = side.current
-                if let replacement = rules.replacement(for: current[side], among: list, applyPreference: firstScan || changed),
-                   Date().timeIntervalSince(lastSwitch[side] ?? .distantPast) > 2 {
+                if let replacement = switches.replacement(on: side, current: current[side], devices: list,
+                    previous: previous, rules: rules, at: ProcessInfo.processInfo.systemUptime) {
                     select(replacement)
                 }
             }
             reservations.sync(devices, rules: rules)
-            firstScan = false
             if open { output = SoundOutput.current() }
         }
         guard open || !levels.isEmpty else { return }
@@ -233,7 +268,7 @@ final class AudioMixer: ObservableObject {
             warning = "Couldn’t switch devices. Check Sound Settings."
             return
         }
-        lastSwitch[device.side] = Date()
+        switches.selected(device.side, at: ProcessInfo.processInfo.systemUptime)
         current[device.side] = device.object
         output = SoundOutput.current()
     }
@@ -241,6 +276,7 @@ final class AudioMixer: ObservableObject {
     func favorite(_ device: MixerDevice) {
         guard !rules.disabled.contains(device.id) else { return }
         warning = nil
+        switches.cancelPreference(device.side)
         let key = device.side.rawValue
         rules.preferred[key] = rules.preferred[key] == device.id ? nil : device.id
         saveDevices()
@@ -275,6 +311,7 @@ final class AudioMixer: ObservableObject {
     }
 
     func resetDevices() {
+        switches = DeviceSwitches()
         rules = MixerRules()
         reservations.stop()
         warning = reservations.held.isEmpty ? nil : "Couldn’t release a device. Quit Taskbar to release it."

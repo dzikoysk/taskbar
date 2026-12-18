@@ -107,6 +107,13 @@ final class MixerTap {
         deadline = ProcessInfo.processInfo.systemUptime + 2
     }
 
+    // A restarted audio service can reuse the old numeric IDs for unrelated objects.
+    func invalidateAfterServiceRestart() {
+        callback = nil
+        aggregate = 0
+        tap = 0
+    }
+
     deinit {
         if let callback {
             AudioDeviceStop(aggregate, callback)

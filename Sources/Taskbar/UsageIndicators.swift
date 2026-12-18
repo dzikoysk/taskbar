@@ -18,6 +18,7 @@ final class UsageIndicators: ObservableObject {
     private var claudeRefresh: Task<Void, Never>?
     private let claudeFiles = FileChanges()
     private var claudeDirty = false
+    private var staleReadings = [Bool]()
     private var lastCodexRead: Date?
 
     func start() {
@@ -62,6 +63,14 @@ final class UsageIndicators: ObservableObject {
             refreshClaude()
         }
 
+        if let snapshot = claude {
+            let stale = snapshot.readings.map(ClaudeUsage.Snapshot.stale)
+            if stale != staleReadings {
+                staleReadings = stale
+                claude = snapshot
+            }
+        }
+
         guard options.codex else {
             codexRefresh?.cancel()
             codexRefresh = nil
@@ -94,7 +103,10 @@ final class UsageIndicators: ObservableObject {
             let result = await Task.detached(priority: .utility) { UsageOptions().claude ? ClaudeUsage.read() : nil }.value
             guard !Task.isCancelled, let self else { return }
             self.claudeRefresh = nil
-            if UsageOptions().claude, self.claude != result { self.claude = result }
+            if UsageOptions().claude, self.claude != result {
+                self.staleReadings = result?.readings.map(ClaudeUsage.Snapshot.stale) ?? []
+                self.claude = result
+            }
             if self.claudeDirty {
                 self.claudeDirty = false
                 self.refreshClaude()

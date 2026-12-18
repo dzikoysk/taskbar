@@ -528,10 +528,17 @@ final class ScreenPanels: NSObject, NSWindowDelegate {
             screens.first { ($0.deviceDescription[Self.screenNumber] as? NSNumber)?.uint32Value == id }
         } ?? screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main
         if window.isMiniaturized { window.deminiaturize(nil) }
-        if let target, firstOpen || window.screen != target || !target.visibleFrame.intersects(window.frame) {
+        if let target {
             let bounds = target.visibleFrame
-            window.setFrameOrigin(NSPoint(x: round(bounds.midX - window.frame.width / 2),
-                                          y: round(bounds.midY - window.frame.height / 2)))
+            let frame = window.frame
+            var origin = frame.origin
+            if firstOpen || window.screen != target {
+                origin = NSPoint(x: round(bounds.midX - frame.width / 2), y: round(bounds.midY - frame.height / 2))
+            }
+            // Keep the title bar reachable after a resolution or Dock change.
+            origin.x = max(bounds.minX, min(origin.x, bounds.maxX - frame.width))
+            origin.y = min(bounds.maxY - frame.height, max(bounds.minY, origin.y))
+            if origin != frame.origin { window.setFrameOrigin(origin) }
         }
         // A nonactivating bar can leave another app active even after activate().
         window.makeKeyAndOrderFront(nil)

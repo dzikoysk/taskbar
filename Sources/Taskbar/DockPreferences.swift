@@ -247,6 +247,8 @@ final class DockController: ObservableObject {
             }
             if target.revealDelay != Settings.hiddenDelay {
                 defaults.removeObject(forKey: Self.delayKey)
+            }
+            if target.noBouncing != true {
                 defaults.removeObject(forKey: Self.bounceKey)
             }
             if case .restore = action {

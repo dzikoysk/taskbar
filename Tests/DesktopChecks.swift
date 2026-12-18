@@ -180,10 +180,14 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
                     && agenda.minutesUntilMeeting(at: start.addingTimeInterval(-901)) == nil
                     && agenda.minutesUntilMeeting(at: start) == nil, "Meeting countdown boundaries")
         try require(agenda.nextMeeting?.title == "Design review", "Event without a video link skipped")
+        var alertChanges = 0
+        agenda.onAlertChange = { alertChanges += 1 }
         agenda.setLeadMinutes(5)
         try require(agenda.minutesUntilMeeting(at: start.addingTimeInterval(-301)) == nil
                     && agenda.minutesUntilMeeting(at: start.addingTimeInterval(-300)) == 5, "Custom lead time ignored")
         agenda.setLeadMinutes(0)
+        try require(alertChanges == 1, "Lead change did not update the early meeting panel exactly once")
+        agenda.onAlertChange = nil
         let reopened = CalendarAgenda(defaults: defaults, reader: reader)
         try require(reopened.leadMinutes == 5 && reopened.showUpcoming && !reopened.showAlerts, "Badge preferences lost")
         agenda.refresh()
@@ -486,7 +490,9 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
         try require(live.revealDelay == 0.35 && !live.autoHide, "Legacy restore lost custom delay")
         await controller().perform(.visibility(.hidden))
         live.revealDelay = 0.6
+        await controller().perform(.edge(.right))
         await controller().perform(.restore)
+        try require(live.noBouncing == initial.noBouncing, "Edge change discarded the Dock bounce backup")
         try require(live.revealDelay == 0.6, "Restore overwrote a newer external delay")
 
         for flag: Bool? in [nil, false, true] {
@@ -823,6 +829,12 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
         controller.showSettings(on: displayIDs[0])
         try await Task.sleep(for: .milliseconds(200))
         try require(window.isKeyWindow && window.frame.origin == position, "Settings lost focus or position on reopen")
+        if let bounds = window.screen?.visibleFrame, bounds.width >= window.frame.width {
+            window.setFrameOrigin(CGPoint(x: bounds.maxX - 10, y: position.y))
+            controller.showSettings(on: displayIDs[0])
+            try require(window.frame.maxX <= bounds.maxX && window.frame.minX >= bounds.minX,
+                        "Reopening Settings left it offscreen")
+        }
         content.layoutSubtreeIfNeeded()
         let frame = tabs.convert(tabs.bounds, to: content)
         try require(!frame.isEmpty && content.bounds.contains(frame), "Settings tabs \(frame) clipped by \(content.bounds)")
@@ -1090,7 +1102,7 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
             let fixtures = WindowStore()
             fixtures.setTestWindows([1, 2].map { id in
                 ShelfWindow(id: id, pid: getpid(), appName: "Fixture", title: "Test", frame: nil,
-                            displayID: display, isMinimized: id == 2, isFocused: id == 1)
+                            displayID: display, isMinimized: id == 2, isFocused: id == 1, isFullScreen: id == 1)
             }, applicationIDs: [getpid(): "unpin.fixture"])
             apps.setTestBadges(["unpin.fixture", pin.id, "unrelated"], for: fixtures)
             try require(apps.dockBadges == [pin.id, "unpin.fixture"], "Wrong tray and unpinned window badges.")
@@ -1296,6 +1308,80 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
         let before = scan(first, 2)
         try require(before.map(\.title) == ["A", "B", "D"], "Missing minimized or secondary window")
         inventory.move(before[1].id, relativeTo: before[0].id, after: false)
+        var shared = inventory
+        let full = WindowSpaces(active: [4, 3], known: [1, 2, 3, 4], byDisplay: [10: 4, 11: 3],
+                                fullScreen: [4], knownByDisplay: [10: [1, 2, 4], 11: [3]])
+            .linkingFullScreen(from: first)
+        try require(full.buttonSpaces == [1, 3, 4] && full.owner(of: [1]) == nil,
+                    "Full screen should share buttons but not Show Desktop")
+        let suite = "io.taskbar.origin-check." + UUID().uuidString
+        let preferences = UserDefaults(suiteName: suite)!
+        defer { preferences.removePersistentDomain(forName: suite) }
+        var transition = full
+        transition.fullScreenWindows = [22: 4]
+        transition.uuids = [1: "desktop", 2: "other", 4: "fullscreen"]
+        try require(transition.linkedSpace(for: 22, memberships: [], previous: 1) == 4
+                    && transition.linkedSpace(for: 22, memberships: [], previous: 2) == nil
+                    && transition.linkedSpace(for: 23, memberships: [], previous: 1) == nil,
+                    "Transition lost a button or retained an unrelated window")
+        preferences.set(transition.savedOrigins, forKey: WindowSpaces.originsKey)
+        let relaunched = WindowSpaces(active: full.active, known: full.known, byDisplay: full.byDisplay,
+                                     fullScreen: [4], knownByDisplay: full.knownByDisplay, uuids: transition.uuids)
+        try require(relaunched.linkingFullScreen(from: .unavailable, defaults: preferences).barID(4) == 1,
+                    "Taskbar forgot the source desktop after restarting")
+        var recycled = relaunched
+        recycled.uuids[4] = "different"
+        try require(recycled.linkingFullScreen(from: .unavailable, defaults: preferences).barID(4) == 4,
+                    "A recycled Space ID inherited an unrelated taskbar")
+        let fromOther = WindowSpaces(active: second.active, known: full.known, byDisplay: second.byDisplay,
+                                     fullScreen: [4], knownByDisplay: full.knownByDisplay, uuids: transition.uuids)
+            .linkingFullScreen(from: transition)
+        try require(recycled.linkingFullScreen(from: fromOther).barID(4) == 2,
+                    "Recycled live full-screen ID reused its previous desktop")
+        var newSource = relaunched
+        newSource.uuids[1] = "different-desktop"
+        try require(newSource.linkingFullScreen(from: fromOther).barID(4) == 4,
+                    "Recycled desktop inherited a full-screen window")
+        let unlinked = WindowSpaces(active: full.active, known: full.known, byDisplay: full.byDisplay,
+                                    fullScreen: [4], knownByDisplay: full.knownByDisplay)
+        var interrupted = inventory
+        interrupted.suspend()
+        try require(interrupted.resolve(unlinked, after: .unavailable).barID(4) == 1,
+                    "A failed Space read lost the origin")
+        shared.activate(full, validated: [:])
+        let combined = before.map { window in
+            WindowSnapshot(identity: Key(name: window.title), title: window.title, frame: window.frame,
+                           isMinimized: window.isMinimized, isFocused: window.title == "A",
+                           space: window.title == "A" ? 4 : window.title == "B" ? 1 : 3,
+                           isFullScreen: window.title == "A")
+        }
+        shared.reconcile(combined, spaces: full, unreachable: [], at: 3, running: [101])
+        let inFull = shared.windows(names: [:], displays: displays)
+        try require(inFull.map(\.id) == [before[1].id, before[0].id, before[2].id] && inFull[1].isFullScreen,
+                    "Entering full screen changed identity, order or display")
+        var exiting = shared
+        exiting.activate(first, validated: [:])
+        let retained = exiting.linkedWindows(in: first, excluding: [])
+        try require(retained.count == 2 && retained.contains { $0.identity.name == "B" && $0.minimized },
+                    "Early notification dropped the outgoing desktop or its minimized state")
+        try require(exiting.linkedWindows(in: first, excluding: [101]).isEmpty,
+                    "Linked windows bypassed the AX timeout")
+        func leaving(on desktop: WindowSpaces.ID) -> WindowSpaces {
+            WindowSpaces(active: [desktop, 3], known: full.known, byDisplay: [10: desktop, 11: 3],
+                         fullScreen: [4], knownByDisplay: full.knownByDisplay).linkingFullScreen(from: full)
+        }
+        let source = leaving(on: 1)
+        let unrelated = leaving(on: 2)
+        try require(full.owner(of: [1], includeFullScreen: true) == 1
+                    && source.owner(of: [4], includeFullScreen: true) == 4
+                    && source.owner(of: [4]) == nil && unrelated.owner(of: [4], includeFullScreen: true) == nil,
+                    "Window scan mixed up a linked window, Show Desktop or another desktop")
+        try require(source.buttonSpaces == full.buttonSpaces && unrelated.buttonSpaces == [2, 3]
+                    && full.linkingFullScreen(from: unrelated).barID(4) == 1, "Full-screen window changed desktop")
+        shared.reconcile(combined, spaces: source, unreachable: [], at: 4, running: [101])
+        try require(shared.windows(names: [:], displays: displays).map(\.id) == inFull.map(\.id),
+                    "Returning to the original desktop reordered buttons")
+        try require(first.linkingFullScreen(from: source).origins.isEmpty, "Closed full-screen Space survived")
         inventory.activate(second, validated: [:])
         try require(inventory.windows(names: [:], displays: displays).map(\.title) == ["D"],
                     "Switch kept stale windows or blanked the unaffected display")

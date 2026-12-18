@@ -12,6 +12,32 @@ enum PreviewCacheChecks {
             ShelfWindow(id: id, pid: 101, appName: "Sample", title: String(id), frame: frame, displayID: 1,
                         isMinimized: minimized, isFocused: id == 16 && !minimized)
         }
+        var linked = window(90)
+        linked.onActiveSpace = false
+        var linkedAttempts = 0
+        let paired = PreviewCache { item, _ in
+            linkedAttempts += 1
+            return PreviewFrame(source: CGWindowID(item.id), image: image)
+        }
+        await paired.prepareDesktop([linked], retaining: [])
+        precondition(linkedAttempts == 0 && !paired.needsRetry([linked]))
+        let hovered = await paired.request(linked.id)
+        precondition(hovered != nil && linkedAttempts == 1)
+        paired.update([linked], retaining: [])
+        precondition(paired.frame(for: linked.id) != nil)
+        let sleeping = window(91, minimized: true)
+        paired.update([linked, sleeping], retaining: [])
+        paired.pause()
+        precondition(paired.frame(for: linked.id) != nil && paired.needsRetry([sleeping]))
+        let spaceSwitch = PreviewCache { item, _ in
+            if item.id < 4 { try? await Task.sleep(for: .seconds(2)) }
+            return PreviewFrame(source: CGWindowID(item.id), image: image)
+        }
+        var previous = (1...3).map { window(UInt64($0)) }
+        spaceSwitch.update(previous, retaining: [])
+        for index in previous.indices { previous[index].onActiveSpace = false }
+        await spaceSwitch.prepareDesktop(previous + [window(4)], retaining: [])
+        precondition(spaceSwitch.frame(for: 4) != nil)
         let many = (1...60).map { window(UInt64($0)) }
         var captures = 0
         let storage = NSCache<NSNumber, PreviewFrame>()

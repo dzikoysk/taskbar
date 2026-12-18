@@ -37,6 +37,12 @@ enum WindowInventoryChecks {
 
         inventory.reconcile([observe(first, frame: right), observe(second, frame: left), observe(otherApp, frame: right)],
                             unreachable: [], at: 1)
+        let frameID = inventory.id(for: first)!
+        precondition(!inventory.updateFrame(left, for: second, id: frameID))
+        precondition(!inventory.updateFrame(.zero, for: first, id: frameID))
+        precondition(inventory.updateFrame(left, for: first, id: frameID))
+        precondition(inventory.windows(names: names, displays: displays).first?.displayID == external.id)
+        precondition(inventory.updateFrame(right, for: first, id: frameID))
         var timing = WindowInventory<Identity>()
         func sample(_ time: Double, _ snapshots: [WindowSnapshot<Identity>], unreachable: Set<pid_t> = []) -> [ShelfWindow] {
             timing.reconcile(snapshots, unreachable: unreachable, at: time, running: [50])

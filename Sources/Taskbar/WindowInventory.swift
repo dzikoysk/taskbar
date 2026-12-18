@@ -25,6 +25,7 @@ struct WindowSnapshot<Identifier: WindowIdentifier> {
     let isMinimized: Bool
     let isFocused: Bool
     var space: UInt64 = 0
+    var isFullScreen = false
 }
 
 struct ShelfWindow: Equatable, Identifiable {
@@ -37,7 +38,9 @@ struct ShelfWindow: Equatable, Identifiable {
     let isMinimized: Bool
     let isFocused: Bool
     var isConfirmed = true
+    var onActiveSpace = true
     var captureID: CGWindowID?
+    var isFullScreen = false
 }
 
 struct WindowInventory<Identifier: WindowIdentifier>: Sendable {
@@ -50,6 +53,7 @@ struct WindowInventory<Identifier: WindowIdentifier>: Sendable {
         var lastDisplayID: CGDirectDisplayID?
         var isMinimized = false
         var isFocused = false
+        var isFullScreen = false
         var unavailableSince: TimeInterval?
     }
 
@@ -91,6 +95,7 @@ struct WindowInventory<Identifier: WindowIdentifier>: Sendable {
             if let frame = window.frame, !window.isMinimized || entry.lastFrame == nil {
                 entry.lastFrame = frame
             }
+            entry.isFullScreen = window.isFullScreen
             entry.isMinimized = window.isMinimized
             entry.isFocused = window.isFocused && !window.isMinimized
             entry.unavailableSince = nil
@@ -132,7 +137,16 @@ struct WindowInventory<Identifier: WindowIdentifier>: Sendable {
         order.insert(identity, at: after ? targetIndex + 1 : targetIndex)
     }
 
+    func isMinimized(_ identity: Identifier) -> Bool { entries[identity]?.isMinimized == true }
+
     func id(for identity: Identifier) -> UInt64? { entries[identity]?.id }
+
+    mutating func updateFrame(_ frame: CGRect, for identity: Identifier, id: UInt64) -> Bool {
+        guard let entry = entries[identity], entry.id == id, !entry.isMinimized,
+              !frame.isEmpty, frame != entry.lastFrame else { return false }
+        entries[identity]?.lastFrame = frame
+        return true
+    }
 
     mutating func updateTitle(_ title: String?, for identity: Identifier, id: UInt64) -> Bool {
         guard let title, !title.isEmpty, let entry = entries[identity],
@@ -145,7 +159,8 @@ struct WindowInventory<Identifier: WindowIdentifier>: Sendable {
         entries.values.first { $0.id == id }?.identity
     }
 
-    mutating func windows(names: [pid_t: String], displays: [ShelfDisplay]) -> [ShelfWindow] {
+    mutating func windows(names: [pid_t: String], displays: [ShelfDisplay],
+                          onActiveSpace: (Identifier) -> Bool = { _ in true }) -> [ShelfWindow] {
         let connected = Set(displays.map(\.id))
         return order.compactMap { identity in
             guard let window = entries[identity] else { return nil }
@@ -169,7 +184,9 @@ struct WindowInventory<Identifier: WindowIdentifier>: Sendable {
                 displayID: display,
                 isMinimized: window.isMinimized,
                 isFocused: window.isFocused,
-                isConfirmed: window.confirmAfter == nil
+                isConfirmed: window.confirmAfter == nil,
+                onActiveSpace: onActiveSpace(window.identity),
+                isFullScreen: window.isFullScreen
             )
         }
     }

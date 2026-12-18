@@ -66,6 +66,38 @@ struct MixerDevice: Identifiable, Equatable {
     }
 }
 
+struct DeviceSwitches {
+    private var deadlines = [AudioSide: TimeInterval]()
+    private var pending = Set<AudioSide>()
+
+    func settling(at time: TimeInterval) -> Bool {
+        deadlines.values.contains { time < $0 }
+    }
+
+    mutating func selected(_ side: AudioSide, at time: TimeInterval) {
+        deadlines[side] = time + 2
+        pending.remove(side)
+    }
+
+    mutating func cancelPreference(_ side: AudioSide) {
+        pending.remove(side)
+    }
+
+    mutating func replacement(on side: AudioSide, current: UInt32?, devices: [MixerDevice],
+                              previous: [MixerDevice], rules: MixerRules, at time: TimeInterval) -> MixerDevice? {
+        if let favorite = rules.preferred[side.rawValue],
+           let connected = devices.first(where: { $0.id == favorite }) {
+            if !previous.contains(where: { $0.id == favorite && $0.object == connected.object }) {
+                pending.insert(side)
+            }
+        } else {
+            pending.remove(side)
+        }
+        guard time >= deadlines[side, default: 0] else { return nil }
+        return rules.replacement(for: current, among: devices, applyPreference: pending.remove(side) != nil)
+    }
+}
+
 struct MixerRules: Codable, Equatable {
     var preferred = [String: String]()
     var disabled = Set<String>()
@@ -106,7 +138,7 @@ struct DeviceReservations {
         for device in targets where held[device.id] == nil {
             let object = device.object
             guard owner(object) == UInt32.max,
-                  SoundOutput.ids(object, kAudioDevicePropertyDeviceIsRunning) == [0],
+                  SoundOutput.ids(object, kAudioDevicePropertyDeviceIsRunningSomewhere) == [0],
                   SoundOutput.write(UInt32.max, to: object, key: hog),
                   owner(object) == UInt32(getpid()) else { continue }
             held[device.id] = object

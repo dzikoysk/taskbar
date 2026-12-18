@@ -191,10 +191,14 @@ final class AppCatalog: ObservableObject {
 
     func startBadgeUpdates(for store: WindowStore) {
         badgeWindows = store
-        refreshBadges()
-        badgeTimer = Timer.publish(every: 2, on: .main, in: .common).autoconnect().sink { [weak self] _ in
-            self?.refreshBadges()
-        }
+        badgeTimer = store.$visualsPaused
+            .map { paused -> AnyPublisher<Date, Never> in
+                if paused { return Empty().eraseToAnyPublisher() }
+                return Timer.publish(every: 2, tolerance: 0.2, on: .main, in: .common)
+                    .autoconnect().prepend(Date()).eraseToAnyPublisher()
+            }
+            .switchToLatest()
+            .sink { [weak self] _ in self?.refreshBadges() }
     }
 
     func stopBadgeUpdates() { badgeTimer = nil }

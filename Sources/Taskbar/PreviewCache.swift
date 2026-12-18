@@ -41,16 +41,23 @@ final class PreviewCache {
 
     func needsRetry(_ windows: [ShelfWindow]) -> Bool {
         windows.contains { window in
-            window.frame != nil && needsCapture(window) && jobs[window.id] == nil && frame(for: window.id) == nil &&
+            window.onActiveSpace && window.frame != nil && needsCapture(window) && jobs[window.id] == nil && frame(for: window.id) == nil &&
                 (!window.isMinimized || attempted[window.id]?.window.isMinimized != true)
         }
     }
 
-    func clear() {
-        onFrame = nil
-        jobs.values.forEach { $0.cancel() }
+    func pause() {
+        for (id, task) in jobs {
+            task.cancel()
+            attempted[id] = nil
+        }
         jobs.removeAll()
         queue.removeAll()
+    }
+
+    func clear() {
+        onFrame = nil
+        pause()
         retained.removeAll()
         current.removeAll()
         attempted.removeAll()
@@ -63,11 +70,13 @@ final class PreviewCache {
         let keep = active.union(missing)
         for id in retained.subtracting(keep) { saved.removeObject(forKey: NSNumber(value: id)) }
         retained = keep
-        for id in Array(jobs.keys) where !active.contains(id) { jobs.removeValue(forKey: id)?.cancel() }
+        for id in Array(jobs.keys) where !active.contains(id) || (forDesktop && current[id]?.onActiveSpace == false) {
+            jobs.removeValue(forKey: id)?.cancel()
+        }
         attempted = attempted.filter { active.contains($0.key) }
         let now = ContinuousClock.now
         let needed = windows.filter { window in
-            guard window.frame != nil, forDesktop || needsCapture(window), frame(for: window.id) == nil,
+            guard window.onActiveSpace, window.frame != nil, forDesktop || needsCapture(window), frame(for: window.id) == nil,
                   jobs[window.id] == nil else { return false }
             if window.isMinimized { return !forDesktop && attempted[window.id]?.window.isMinimized != true }
             guard !forDesktop, let last = attempted[window.id] else { return true }
@@ -156,7 +165,7 @@ final class PreviewCache {
     func prepareDesktop(_ windows: [ShelfWindow], retaining missing: Set<ID>) async {
         update(windows, retaining: missing, forDesktop: true)
         let deadline = ContinuousClock.now + .milliseconds(850)
-        while !jobs.isEmpty && !Task.isCancelled && .now < deadline {
+        while jobs.keys.contains(where: { current[$0]?.onActiveSpace == true }) && !Task.isCancelled && .now < deadline {
             // Don't spend the whole Show Desktop budget on a few stalled apps.
             if !queue.isEmpty {
                 for id in Array(jobs.keys) where !queue.isEmpty {
