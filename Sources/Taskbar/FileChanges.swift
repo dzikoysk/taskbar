@@ -5,6 +5,11 @@ import Combine
 // so a second edit during the read is observed on the replacement file.
 @MainActor
 final class FileChanges {
+    private let background: Bool
+    private var opening: Task<Void, Never>?
+
+    init(background: Bool = false) { self.background = background }
+
     private var watched: Set<URL>?
     private var sources: [DispatchSourceFileSystemObject] = []
     private var pending: Task<Void, Never>?
@@ -20,9 +25,28 @@ final class FileChanges {
     private func install(_ paths: Set<URL>, changed: @escaping @MainActor () -> Void) {
         stop()
         watched = paths
+        if background {
+            opening = Task { [weak self] in
+                let handles = await Task.detached(priority: .utility) { Self.openFiles(paths) }.value
+                guard !Task.isCancelled, let self else {
+                    for (_, fd) in handles where fd >= 0 { close(fd) }
+                    return
+                }
+                attach(handles, paths: paths, changed: changed)
+            }
+        } else {
+            attach(Self.openFiles(paths), paths: paths, changed: changed)
+        }
+    }
+
+    private nonisolated static func openFiles(_ paths: Set<URL>) -> [(URL, Int32)] {
+        paths.prefix(96).map { ($0, open($0.path, O_EVTONLY | O_NOFOLLOW)) }
+    }
+
+    private func attach(_ handles: [(URL, Int32)], paths: Set<URL>, changed: @escaping @MainActor () -> Void) {
+        opening = nil
         var missing: [URL] = []
-        for url in paths.prefix(96) {
-            let fd = open(url.path, O_EVTONLY | O_NOFOLLOW)
+        for (url, fd) in handles {
             guard fd >= 0 else { missing.append(url); continue }
             let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd,
                 eventMask: [.write, .rename, .delete, .revoke], queue: .main)
@@ -43,14 +67,23 @@ final class FileChanges {
         let deadline = Date().addingTimeInterval(60)
         fallback = Timer.publish(every: interval, on: .main, in: .common)
             .autoconnect().sink { [weak self, missing] now in
-                guard let self, now >= deadline || paths.count > 96 ||
-                    missing.contains(where: { FileManager.default.fileExists(atPath: $0.path) }) else { return }
-                self.install(paths, changed: changed)
-                changed()
+                guard let self, self.opening == nil else { return }
+                self.opening = Task { [weak self] in
+                    let appeared = await Task.detached(priority: .utility) {
+                        missing.contains { FileManager.default.fileExists(atPath: $0.path) }
+                    }.value
+                    guard !Task.isCancelled, let self else { return }
+                    self.opening = nil
+                    guard now >= deadline || paths.count > 96 || appeared else { return }
+                    self.install(paths, changed: changed)
+                    changed()
+                }
             }
     }
 
     func stop() {
+        opening?.cancel()
+        opening = nil
         watched = nil
         pending?.cancel()
         pending = nil

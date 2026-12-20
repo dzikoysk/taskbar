@@ -1,4 +1,5 @@
 /// <reference path="./taskbar.d.ts" />
+// For an interactive panel example and access rules, see README.md.
 // Save this file to reload. Click the indicator to count, right-click to reset.
 taskbar.extension({
   name: "Counter",

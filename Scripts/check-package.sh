@@ -60,7 +60,7 @@ status="$(printf '{}' | "$binary" --claude-statusline)"
 for resource in runtime.js codex.js claude.js starter.js taskbar.d.ts README.md; do
     cmp "Resources/Extensions/$resource" "$app/Contents/Resources/Extensions/$resource"
 done
-fixture='{"source":"taskbar.extension({name:\"Test\",render(){return {text:\"Ready\"}}})","action":"render","storage":{},"settings":{}}'
+fixture='{"source":"taskbar.extension({name:\"Test\",render(){return {text:\"Ready\"}}})","action":"render","storage":{},"settings":{},"id":"","grants":[],"secrets":{},"published":{},"state":{},"payload":"","windows":"[]","visible":false}'
 printf '%s' "$fixture" | "$binary" --extension-worker | grep -q '"text":"Ready"'
 python3 -I Scripts/check-agent.py "$binary"
 hash="$(shasum -a 256 "$binary")"

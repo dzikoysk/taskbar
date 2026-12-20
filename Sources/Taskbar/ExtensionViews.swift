@@ -4,49 +4,42 @@ struct ExtensionButton: View {
     let plugin: InstalledExtension
     let store: ExtensionStore
     let metrics: ShelfMetrics
-    let clockFont: Font
     @Environment(\.shelfPalette) private var palette
-    @State private var showDetails = false
-
-    private var tint: Color {
-        switch plugin.item?.color {
-        case "red": .red
-        case "orange": .orange
-        case "green": .green
-        case "blue": .blue
-        case "accent": palette.symbol
-        default: palette.foreground.opacity(plugin.id == "builtin.claude" ? 0.6 : 1)
-        }
-    }
+    let show: () -> Void
 
     var body: some View {
         let icon = plugin.item?.icon ?? plugin.manifest?.icon ?? ""
-        let usage = plugin.id == "builtin.codex" || plugin.id == "builtin.claude"
+        let item = plugin.item
+        let style = item?.style
+        let tint = ExtensionDesign.color(item?.color, palette: palette) ?? palette.foreground
         let tooltip = plugin.error ?? plugin.item?.tooltip ?? plugin.name
         Button {
             if plugin.error != nil { store.refresh(plugin.id) }
             else {
-                if plugin.item?.popover != nil { showDetails.toggle() }
+                if item?.popover != nil || item?.panel != nil { show() }
                 if plugin.manifest?.clickable == true { store.run(plugin.id, action: "click") }
             }
         } label: {
-            HStack(spacing: metrics.points(usage ? 9 : 3)) {
+            HStack(spacing: metrics.points(min(24, max(0, style?.spacing ?? 3)))) {
                 if plugin.error != nil {
                     Image(systemName: "exclamationmark.triangle").foregroundStyle(palette.warning)
                 } else {
-                    if icon == "codex" || icon == "claude" {
-                        let size = metrics.points(icon == "codex" ? 12 : 14)
-                        UsageMark(claude: icon == "claude")
-                            .frame(width: size, height: size)
-                            .offset(y: usage ? 1 / metrics.displayScale : 0)
-                    } else if !icon.isEmpty {
-                        Image(systemName: icon).font(.system(size: metrics.points(13)))
+                    if !icon.isEmpty {
+                        ExtensionIcon(name: icon, plugin: plugin, template: style?.template ?? true,
+                            size: metrics.points(min(24, max(8, style?.iconSize ?? 13))))
                     }
-                    Text(verbatim: plugin.item?.text ?? "–").lineLimit(1).monospacedDigit()
+                    if let inline = item?.inline {
+                        ForEach(Array(inline.enumerated()), id: \.offset) { _, node in
+                            ExtensionElement(node: node, plugin: plugin, store: store)
+                        }
+                    }
+                    if item?.text != "" { Text(verbatim: item?.text ?? "–").lineLimit(1).monospacedDigit() }
                 }
             }
             .foregroundStyle(tint)
-            .font(usage ? clockFont.weight(.regular) : .system(size: metrics.points(11), weight: .medium))
+            .opacity(plugin.error == nil ? min(1, max(0.1, style?.opacity ?? 1)) : 1)
+            .font(.system(size: metrics.points(min(24, max(8, style?.size ?? 11))),
+                          weight: ExtensionDesign.weight(style?.weight ?? "medium")))
             .padding(.horizontal, metrics.points(4))
             .frame(minHeight: metrics.buttonHeight)
             .fixedSize(horizontal: true, vertical: false)
@@ -58,12 +51,6 @@ struct ExtensionButton: View {
         .help(tooltip)
         .accessibilityLabel(plugin.name)
         .accessibilityValue(tooltip)
-        .popover(isPresented: $showDetails, arrowEdge: .top) {
-            ScrollView {
-                Text(verbatim: plugin.item?.popover ?? "").frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .padding().frame(width: 280, height: 180)
-        }
         .contextMenu {
             ForEach(Array((plugin.item?.menu ?? []).enumerated()), id: \.offset) { _, item in
                 Button(item.title) { store.run(plugin.id, action: "menu:" + item.id) }
@@ -228,10 +215,25 @@ private struct ExtensionToggle: View {
     let plugin: InstalledExtension
     let store: ExtensionStore
 
+    @State private var review: [String]?
+
     var body: some View {
-        Toggle(plugin.name, isOn: Binding(get: { plugin.enabled }, set: { store.setEnabled($0, id: plugin.id) }))
+        Toggle(plugin.name, isOn: Binding(get: { plugin.enabled }, set: { enabled in
+            if enabled && !plugin.builtIn && !plugin.requiredAccess.isEmpty {
+                review = plugin.requiredAccess.sorted()
+            } else { store.setEnabled(enabled, id: plugin.id) }
+        }))
             .labelsHidden().toggleStyle(.switch).controlSize(.small)
             .disabled(!plugin.enabled && plugin.manifest == nil)
+            .alert("Allow access for " + plugin.name + "?", isPresented: Binding(
+                get: { review != nil }, set: { if !$0 { review = nil } }), presenting: review) { permissions in
+                Button("Cancel", role: .cancel) {}
+                Button("Allow and Enable") { store.setEnabled(true, id: plugin.id, approving: Set(permissions)) }
+            } message: { permissions in
+                let warning = permissions.contains(where: { $0.hasPrefix("process:") })
+                    ? "Running programs can give this extension full access to your account. " : ""
+                Text(warning + "Only enable code you trust. It can send data over HTTPS.\n\n" + permissions.joined(separator: "\n"))
+            }
     }
 }
 
@@ -265,7 +267,7 @@ struct ExtensionSettings: View {
                 }
                 .fixedSize()
             }
-            Text("Only enable scripts you trust. Access labels are informational. Observed access covers Taskbar APIs from completed runs since the last reload. Crashes and timeouts can leave gaps.")
+            Text("Only enable scripts you trust. Review privileged access before enabling. Standard HTTPS and storage access are informational. Observed access covers Taskbar APIs from completed runs since the last reload. Crashes and timeouts can leave gaps.")
                 .foregroundStyle(.secondary).font(.callout).fixedSize(horizontal: false, vertical: true)
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
@@ -375,6 +377,7 @@ private struct ExtensionRow: View {
     let store: ExtensionStore
     let showSource: () -> Void
     @State private var fields: [String: String] = [:]
+    @State private var saving = false
     @State private var removal: ExtensionStore.Removal?
 
     var body: some View {
@@ -423,11 +426,19 @@ private struct ExtensionRow: View {
                                 set: { store.setPresented($0, id: plugin.id) }))
                         }
                     }
-                    if let settings = plugin.manifest?.settings, !settings.isEmpty {
-                        ForEach(settings.keys.sorted(), id: \.self) { key in
-                            TextField(key, text: Binding(get: { fields[key] ?? settings[key] ?? "" }, set: { fields[key] = $0 }))
+                    if let manifest = plugin.manifest, !manifest.fields.isEmpty {
+                        ForEach(manifest.fields.keys.sorted(), id: \.self) { key in
+                            if let field = manifest.fields[key] {
+                                setting(field, key: key, fallback: field.fallback ?? "")
+                            }
                         }
-                        Button("Apply Settings") { store.saveSettings(fields, id: plugin.id) }
+                        Button("Apply Settings") {
+                            saving = true
+                            Task {
+                                defer { saving = false }
+                                if await store.saveSettings(fields, id: plugin.id) { fields = store.settings(plugin.id) }
+                            }
+                        }.disabled(saving)
                     }
                     Text(verbatim: plugin.log.isEmpty ? "No console output" : plugin.log.joined(separator: "\n"))
                         .font(.system(.caption, design: .monospaced)).textSelection(.enabled)
@@ -454,6 +465,26 @@ private struct ExtensionRow: View {
                              } catch { store.message = error.localizedDescription }
                          },
                          secondaryButton: .cancel())
+        }
+    }
+
+    @ViewBuilder private func setting(_ field: ExtensionField, key: String, fallback: String) -> some View {
+        let value = Binding(get: { fields[key] ?? fallback }, set: { fields[key] = $0 })
+        switch field.type {
+        case "secret":
+            HStack {
+                SecureField(field.label + " (unchanged if untouched)", text: value)
+                Button("Clear") { fields[key] = "" }
+            }
+        case "boolean": Toggle(field.label, isOn: Binding(get: { value.wrappedValue == "true" },
+                                                        set: { value.wrappedValue = String($0) }))
+        case "select":
+            Picker(field.label, selection: value) {
+                ForEach(field.options ?? [], id: \.self) { Text(verbatim: $0).tag($0) }
+            }
+        case "number":
+            TextField(field.label, text: value).monospacedDigit()
+        default: TextField(field.label, text: value)
         }
     }
 

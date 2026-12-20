@@ -5,13 +5,17 @@ enum ShelfPopup: Equatable {
     case drawer
     case calendar
     case meeting(AgendaEvent)
+    case files
     case sound
+    case plugin(String)
 
     var size: CGSize {
         switch self {
         case .drawer: CGSize(width: 336, height: 408)
         case .calendar: CGSize(width: 300, height: 300)
         case .meeting: CGSize(width: 350, height: 0)
+        case .files: CGSize(width: 540, height: 432)
+        case .plugin: CGSize(width: 330, height: 48)
         case .sound: CGSize(width: 386, height: 424)
         }
     }
@@ -38,6 +42,7 @@ struct ShelfView: View {
 
     var edge = ShelfEdge()
     let agenda: CalendarAgenda
+    let files: FileShelf
     @GestureState private var drag: TaskDrag?
     @State private var hoveringDesktop = false
 
@@ -345,6 +350,7 @@ struct ShelfView: View {
             switch id {
             case "launcher": return options.launcher.shows(onMain: isPrimary)
             case "pins": return !pins.isEmpty
+            case "files": return !catalog.isPresenting && options.files.shows(onMain: isPrimary)
             case "sound": return options.sound.shows(onMain: isPrimary)
             case "clock": return options.clock.shows(onMain: isPrimary)
             default:
@@ -395,6 +401,19 @@ struct ShelfView: View {
                     .scrollIndicators(.hidden)
             } else {
                 icons
+            }
+        case "files":
+            Button { show(.files) } label: {
+                Image(systemName: "folder")
+                    .font(.system(size: metrics.points(14)))
+                    .frame(width: metrics.points(32), height: metrics.buttonHeight)
+            }
+            .buttonStyle(ShelfButtonStyle())
+            .accessibilityLabel("File Shelf")
+            .help("File Shelf · Drop files here to pin them")
+            .dropDestination(for: URL.self) { urls, _ in
+                guard !catalog.isPresenting else { return }
+                files.pinDroppedFiles(urls)
             }
         case "sound":
             Button { show(.sound) } label: {
@@ -451,7 +470,7 @@ struct ShelfView: View {
             }
         default:
             if let plugin = extensions.plugins[id] {
-                ExtensionButton(plugin: plugin, store: extensions, metrics: metrics, clockFont: clockFont)
+                ExtensionButton(plugin: plugin, store: extensions, metrics: metrics) { show(.plugin(id)) }
             }
         }
     }

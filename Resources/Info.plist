@@ -15,17 +15,19 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>0.6.4</string>
+	<string>0.7.0</string>
 	<key>CFBundleVersion</key>
-	<string>12</string>
+	<string>13</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>26.0</string>
 	<key>LSUIElement</key>
 	<true/>
 	<key>NSHighResolutionCapable</key>
 	<true/>
+	<key>NSDownloadsFolderUsageDescription</key>
+	<string>File Shelf and extensions you approve can list and open downloads. Extensions with write access can create files.</string>
 	<key>NSCalendarsFullAccessUsageDescription</key>
-	<string>Taskbar reads events from your chosen calendars to show your agenda and meeting links. It never changes your calendars.</string>
+	<string>Taskbar reads events for your agenda and meeting links. Extensions you approve can read events from all calendars.</string>
 	<key>NSAudioCaptureUsageDescription</key>
 	<string>Taskbar processes app audio locally to adjust its volume. Audio is never saved or sent anywhere.</string>
 	<key>NSAppleEventsUsageDescription</key>

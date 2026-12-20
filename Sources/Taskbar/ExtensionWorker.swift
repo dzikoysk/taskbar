@@ -1,7 +1,7 @@
 import Foundation
 import IOKit.ps
 import JavaScriptCore
-import Synchronization
+import AppKit
 
 struct ExtensionManifest: Codable, Equatable, Sendable {
     let name: String
@@ -9,9 +9,9 @@ struct ExtensionManifest: Codable, Equatable, Sendable {
     let author: String
     let permissions: [String]
     let seconds: Int
-    let settings: [String: String]
     let icon: String
     let clickable: Bool
+    var fields: [String: ExtensionField] = [:]
 }
 
 struct ExtensionItem: Codable, Equatable, Sendable {
@@ -27,6 +27,11 @@ struct ExtensionItem: Codable, Equatable, Sendable {
     let badge: Bool?
     let menu: [MenuItem]
     let popover: String?
+    var panel: ExtensionNode?
+    var style: ExtensionStyle?
+    var inline: [ExtensionNode]?
+    var published: String?
+    var refreshAt: Double?
 }
 
 struct ExtensionRequest: Codable, Sendable {
@@ -34,8 +39,15 @@ struct ExtensionRequest: Codable, Sendable {
     let action: String
     var settings: [String: String] = [:]
     var storage: [String: String] = [:]
-    var codex: UsageReading?
-    var claude: ClaudeUsage.Snapshot?
+    var id = ""
+    var grants: Set<String> = []
+    var secrets: [String: String] = [:]
+    var published: [String: String] = [:]
+    var state: [String: String] = [:]
+    var payload = ""
+    var windows: String = "[]"
+    var visible = false
+    var deadline: UInt32 { grants.contains(where: { $0.hasPrefix("process:") }) ? 20 : 8 }
 }
 
 struct ExtensionReply: Codable, Sendable {
@@ -46,6 +58,12 @@ struct ExtensionReply: Codable, Sendable {
     var observed: Set<String> = []
     var storage: [String: String] = [:]
     var openURL: URL?
+    var state: [String: String] = [:]
+    var watches: Set<URL> = []
+    var events: Set<String> = []
+    var commands: [[String]] = []
+    var hookOutput: String?
+    var hookData: String?
 }
 
 enum ExtensionResources {
@@ -62,6 +80,32 @@ enum ExtensionResources {
         #endif
     }
 
+    static func source(_ file: URL, id: String, dependency: (URL) -> Void = { _ in }) throws -> String {
+        func part(_ url: URL) throws -> String {
+            let fields = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+            guard fields.isRegularFile == true, fields.isSymbolicLink == false,
+                  (fields.fileSize ?? Int.max) <= 131072 else { throw ScriptFailure("Use regular files up to 128 KB") }
+            return try String(contentsOf: url, encoding: .utf8)
+        }
+        let entry = try part(file)
+        let root = file.deletingLastPathComponent()
+        let manifest = root.appending(component: "manifest.json")
+        guard id.hasSuffix(".taskbar/index.js"), FileManager.default.fileExists(atPath: manifest.path) else { return entry }
+        dependency(manifest)
+        struct Project: Decodable { let scripts: [String] }
+        let project = try JSONDecoder().decode(Project.self, from: Data(try part(manifest).utf8))
+        var prefix = ""
+        for name in project.scripts {
+            guard !name.utf8.contains(47), !name.utf8.contains(0), name.hasSuffix(".js"), name != "index.js"
+            else { throw ScriptFailure("Use sibling .js files in manifest.json") }
+            let helper = root.appending(component: name)
+            dependency(helper)
+            prefix += try part(helper) + "\n;\n"
+            guard prefix.utf8.count + entry.utf8.count <= 131072 else { throw ScriptFailure("Scripts exceed 128 KB") }
+        }
+        return prefix + entry
+    }
+
     static func read(_ name: String) throws -> String {
         try String(contentsOf: directory.appending(path: name), encoding: .utf8)
     }
@@ -75,6 +119,18 @@ enum ExtensionWorker {
         do {
             let input = FileHandle.standardInput.readDataToEndOfFile()
             let request = try JSONDecoder().decode(ExtensionRequest.self, from: input)
+            // The worker can be inside an infinite JS loop when stopped. Clean
+            // up subprocesses on a separate queue before ending the worker.
+            let watchdog = DispatchSource.makeTimerSource(queue: .global())
+            signal(SIGUSR1, SIG_IGN)
+            let cancellation = DispatchSource.makeSignalSource(signal: SIGUSR1, queue: .global())
+            cancellation.setEventHandler { ExtensionProcess.stopAll(); _exit(125) }
+            watchdog.setEventHandler { ExtensionProcess.stopAll(); _exit(124) }
+            cancellation.resume()
+            watchdog.schedule(deadline: .now() + Double(request.deadline))
+            watchdog.resume()
+            alarm(0)
+            defer { cancellation.cancel(); watchdog.cancel() }
             let result = ScriptBridge(request).evaluate()
             let bytes = try JSONEncoder().encode(result)
             guard bytes.count <= 256 * 1024 else { throw ScriptFailure("Result exceeds 256 KB") }
@@ -100,7 +156,7 @@ enum ExtensionWorker {
                 let data = try JSONEncoder().encode(request)
                 try Task.checkCancellation()
                 try process.run()
-                if Task.isCancelled { process.terminate() }
+                if Task.isCancelled && process.isRunning { kill(process.processIdentifier, SIGUSR1) }
                 let writer = input.fileHandleForWriting
                 _ = fcntl(writer.fileDescriptor, F_SETNOSIGPIPE, 1)
                 do {
@@ -112,8 +168,8 @@ enum ExtensionWorker {
                 }
                 let result = output.fileHandleForReading.readDataToEndOfFile()
                 process.waitUntilExit()
-                if process.terminationReason == .uncaughtSignal && process.terminationStatus == SIGALRM {
-                    return ExtensionReply(error: "Script timed out after 8 seconds.")
+                if process.terminationStatus == 124 || (process.terminationReason == .uncaughtSignal && process.terminationStatus == SIGALRM) {
+                    return ExtensionReply(error: "Script timed out after \(request.deadline) seconds.")
                 }
                 guard process.terminationStatus == 0 else { return ExtensionReply(error: "Script worker stopped unexpectedly.") }
                 return try JSONDecoder().decode(ExtensionReply.self, from: result)
@@ -121,26 +177,30 @@ enum ExtensionWorker {
                 return ExtensionReply(error: error.localizedDescription)
             }
         } onCancel: {
-            if process.isRunning { process.terminate() }
+            if process.isRunning { kill(process.processIdentifier, SIGUSR1) }
         }
     }
 }
 
-private struct ScriptFailure: LocalizedError {
+struct ScriptFailure: LocalizedError {
     let errorDescription: String?
     init(_ message: String) { errorDescription = message }
 }
 
-private final class ScriptBridge {
+final class ScriptBridge {
     let request: ExtensionRequest
     var reply: ExtensionReply
+    var children: [String: ExtensionProcess] = [:]
+    private let started = ProcessInfo.processInfo.systemUptime
+    var remaining: TimeInterval { max(0, Double(request.deadline) - (ProcessInfo.processInfo.systemUptime - started) - 1) }
 
     init(_ request: ExtensionRequest) {
         self.request = request
-        reply = ExtensionReply(storage: request.storage)
+        reply = ExtensionReply(storage: request.storage, state: request.state)
     }
 
     func evaluate() -> ExtensionReply {
+        defer { children.values.forEach { $0.close() } }
         do {
             guard let context = JSContext() else { throw ScriptFailure("JavaScriptCore unavailable") }
             let invoke: @convention(block) (String, String) -> String = { [self] name, args in
@@ -153,7 +213,7 @@ private final class ScriptBridge {
                 }
             }
             let factory = context.evaluateScript(try ExtensionResources.read("runtime.js"))
-            let runtime = factory?.call(withArguments: [invoke, request.settings, request.action])
+            let runtime = factory?.call(withArguments: [invoke, request.settings, request.action, request.payload, request.visible])
             context.evaluateScript(request.source, withSourceURL: URL(string: "file:///extension.js"))
             if let exception = context.exception {
                 throw ScriptFailure("\(exception.toString() ?? "Script error") at line \(exception.forProperty("line")?.toInt32() ?? 0)")
@@ -169,8 +229,14 @@ private final class ScriptBridge {
                 let result = try decoder.decode(Result<ExtensionManifest>.self, from: data)
                 reply.manifest = result.value
                 reply.error = result.error
+            } else if request.action == "hook" {
+                let result = try decoder.decode(Result<String>.self, from: data)
+                reply.hookOutput = result.value
+                reply.error = result.error
             } else {
                 let result = try decoder.decode(Result<ExtensionItem>.self, from: data)
+                try result.value?.panel?.validate()
+                try result.value?.inline?.forEach { try $0.validate() }
                 reply.item = result.value
                 reply.error = result.error
             }
@@ -198,17 +264,9 @@ private final class ScriptBridge {
         }
         guard request.action != "inspect" else { throw ScriptFailure("Use APIs only in render or action handlers.") }
         switch name {
-        case "codex", "claude":
-            reply.observed.insert("usage:\(name)")
-            let windows = name == "claude" ? request.claude?.current : nil
-            guard let usage = name == "codex" ? request.codex : windows?.first, usage.isCurrent else { return NSNull() }
-            var value: [String: Any] = ["percent": usage.percent, "minutes": usage.minutes, "detail": usage.detail]
-            if let windows {
-                value["detail"] = ClaudeUsage.Snapshot.detail(windows)
-                value["stale"] = ClaudeUsage.Snapshot.stale(usage)
-            }
-            value["resetsAt"] = usage.resetsAt
-            return value
+        case "published", "usage":
+            reply.observed.insert(name + ":" + key)
+            return request.published[key] as Any? ?? NSNull()
         case "get", "set":
             reply.observed.insert("storage")
             if name == "set" {
@@ -232,12 +290,16 @@ private final class ScriptBridge {
                 return ["percent": current * 100 / max, "charging": values[kIOPSIsChargingKey] as? Bool ?? false] as [String: Any]
             }
             return NSNull()
-        case "fetch", "open":
+        case "http", "open":
             guard let url = URL(string: key), url.scheme == "https", let host = url.host, !host.isEmpty,
                   url.user == nil, url.password == nil else { throw ScriptFailure("Expected an HTTPS URL") }
-            if name == "fetch" {
+            if name == "http" {
                 reply.observed.insert("network:\(host.lowercased())")
-                return try ExtensionHTTP.fetch(url)
+                guard args.count == 2 else { throw ScriptFailure("Missing HTTP options") }
+                let options = try JSONDecoder().decode(ExtensionHTTPOptions.self, from: Data(args[1].utf8))
+                let response = try ExtensionHTTP.fetch(url, options: options)
+                return ["status": response.status, "headers": response.headers,
+                        "body": String(decoding: response.data, as: UTF8.self)] as [String: Any]
             }
             reply.observed.insert("open:\(host.lowercased())")
             try open(url)
@@ -248,43 +310,14 @@ private final class ScriptBridge {
             try open(URL(string: "x-apple.systempreferences:com.apple.Battery-Settings.extension")!)
             return NSNull()
         default:
-            throw ScriptFailure("Unknown Taskbar API")
+            return try systemCall(name, args)
         }
     }
 
     private func open(_ url: URL) throws {
-        guard request.action == "click" || request.action.hasPrefix("menu:") else {
+        guard isInteraction else {
             throw ScriptFailure("Open links or settings only from a click or menu action")
         }
         reply.openURL = url
-    }
-}
-
-private final class ExtensionHTTP: NSObject, URLSessionTaskDelegate {
-    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
-                    newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
-        completionHandler(nil)
-    }
-
-    static func fetch(_ url: URL) throws -> Any {
-        let done = DispatchSemaphore(value: 0)
-        let result = Mutex<Data?>(nil)
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.httpCookieStorage = nil
-        configuration.urlCredentialStorage = nil
-        configuration.timeoutIntervalForResource = 5
-        let session = URLSession(configuration: configuration, delegate: ExtensionHTTP(), delegateQueue: nil)
-        defer { session.invalidateAndCancel() }
-        session.downloadTask(with: url) { file, response, _ in
-            defer { done.signal() }
-            guard let file, let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
-                  let size = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= 1_048_576,
-                  let data = try? Data(contentsOf: file) else { return }
-            result.withLock { $0 = data }
-        }.resume()
-        guard done.wait(timeout: .now() + 6) == .success, let data = result.withLock({ $0 }) else {
-            throw ScriptFailure("HTTPS request failed, timed out or exceeded 1 MB")
-        }
-        return try JSONSerialization.jsonObject(with: data, options: .fragmentsAllowed)
     }
 }

@@ -3,6 +3,7 @@ import ApplicationServices
 import Carbon
 import Darwin
 import EventKit
+import Quartz
 import SwiftUI
 import ServiceManagement
 
@@ -53,7 +54,9 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
     private lazy var catalog = AppCatalog(defaults: UserDefaults(suiteName: panelSuite)!)
     private lazy var controller = ScreenPanels(store: store, catalog: catalog,
                                                agenda: CalendarAgenda(defaults: UserDefaults(suiteName: panelSuite)!,
-                                                                      reader: FixtureCalendarReader()))
+                                                                      reader: FixtureCalendarReader()),
+                                               files: FileShelf(defaults: UserDefaults(suiteName: panelSuite)!,
+                                                                downloads: URL(fileURLWithPath: "/tmp/" + panelSuite)))
 
     static func main() {
         if CommandLine.arguments.dropFirst() == ["--extension-worker"] {
@@ -79,6 +82,63 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
                 exit(1)
             }
         }
+    }
+
+    private func checkExtensionPanel() async throws {
+        let suite = "io.taskbar.panel." + UUID().uuidString
+        let folder = FileManager.default.temporaryDirectory.appending(path: suite)
+        let defaults = UserDefaults(suiteName: suite)!
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: folder)
+        }
+        let source = """
+        const {ui,state} = taskbar
+        taskbar.extension({
+          name:"Panel",
+          render(){return {text:"Panel",popover:{children:taskbar.visible ?
+            [ui.heading("Action preview"),ui.button("Select", "select"),ui.caption("Ready")] : []}}},
+          onAction(id){state.set("clicked",id);taskbar.closePanel()}
+        })
+        """
+        let id = "local.panel.js"
+        try source.write(to: folder.appending(path: "panel.js"), atomically: true, encoding: .utf8)
+        defaults.set(true, forKey: "extension.enabled." + id)
+        let extensions = ExtensionStore(directory: folder, defaults: defaults)
+        extensions.start()
+        defer { extensions.stop() }
+        for _ in 0..<100 where extensions.plugins[id]?.item == nil { try await Task.sleep(for: .milliseconds(50)) }
+        guard let plugin = extensions.plugins[id], plugin.item != nil else { throw Failure("Panel script failed") }
+        let panels = ScreenPanels(store: store, catalog: catalog,
+            agenda: CalendarAgenda(defaults: defaults, reader: FixtureCalendarReader()), extensions: extensions)
+        panels.update()
+        defer { panels.close() }
+        let bar = NSPanel(contentRect: NSRect(x: 100, y: 140, width: 100, height: 32),
+                          styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        bar.contentView = NSHostingView(rootView: ExtensionButton(plugin: plugin, store: extensions,
+            metrics: ShelfMetrics(height: 32, displayScale: 2)) {
+                panels.showPopup(.plugin(id), on: CGMainDisplayID())
+            })
+        bar.orderFrontRegardless()
+        defer { bar.orderOut(nil) }
+        let existing = Set(NSApp.windows.filter(\.isVisible))
+        try await Task.sleep(for: .milliseconds(250))
+        try await click(bar, fromRight: bar.frame.width / 2, y: bar.frame.height / 2)
+        func panel() -> NSWindow? {
+            NSApp.windows.first { $0.isVisible && !existing.contains($0) && $0.level == .popUpMenu && $0.frame.width == 330 && $0.frame.height > 80 }
+        }
+        for _ in 0..<60 where panel() == nil { try await Task.sleep(for: .milliseconds(50)) }
+        guard let window = panel(), extensions.plugins[id]?.visible == true else {
+            let frames = NSApp.windows.filter { $0.isVisible && !existing.contains($0) }.map { $0.frame.size }
+            throw Failure("Expected an attached panel after show. Frames \(frames), bar \(bar.frame.size), visible \(extensions.plugins[id]?.visible == true), error \(extensions.plugins[id]?.error ?? "none")")
+        }
+        try await Task.sleep(for: .milliseconds(220))
+        try await click(window, fromRight: window.frame.width - 40, y: window.frame.height / 2)
+        for _ in 0..<60 where window.isVisible || extensions.plugins[id]?.visible == true { try await Task.sleep(for: .milliseconds(50)) }
+        try require(!window.isVisible && extensions.plugins[id]?.visible == false && extensions.plugins[id]?.state["clicked"] == #""select""#,
+                    "Panel still open \(window.isVisible), state \(extensions.plugins[id]?.state ?? [:]), error \(extensions.plugins[id]?.error ?? "none")")
+        print("Extensions: verified asynchronous panel sizing, button action and close.")
     }
 
     private func checkTrayLogos() async throws {
@@ -248,6 +308,17 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
         print("Calendar: verified permission history, filtering, presentation, countdown, DST and meeting links.")
     }
 
+    private func click(_ panel: NSWindow, fromRight: CGFloat = 39, y: CGFloat = 25) async throws {
+        try await Task.sleep(for: .milliseconds(150))
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            guard let event = NSEvent.mouseEvent(with: type, location: NSPoint(x: panel.frame.width - fromRight, y: y),
+                modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber,
+                context: nil, eventNumber: 1, clickCount: 1, pressure: 1) else { throw Failure("Missing click") }
+            panel.sendEvent(event)
+        }
+        try await Task.sleep(for: .milliseconds(100))
+    }
+
     private func checkMeetingPanel() async throws {
         let suite = "io.taskbar.meetings.\(UUID().uuidString)"
         defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
@@ -294,16 +365,6 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
         apps.isPresenting = false
         try require(alertPanel()?.alertID == first.id, "Pending alert lost after presentation")
 
-        func click(_ panel: NSWindow, fromRight: CGFloat = 39, y: CGFloat = 25) async throws {
-            try await Task.sleep(for: .milliseconds(150))
-            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-                guard let event = NSEvent.mouseEvent(with: type, location: NSPoint(x: panel.frame.width - fromRight, y: y),
-                    modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber,
-                    context: nil, eventNumber: 1, clickCount: 1, pressure: 1) else { throw Failure("Missing click") }
-                panel.sendEvent(event)
-            }
-            try await Task.sleep(for: .milliseconds(100))
-        }
         var attempts = 0
         let simulated = MeetingPanel(alert: first, open: { _ in attempts += 1; return attempts > 1 }) {
             agenda.dismissAlert(first.id)
@@ -591,6 +652,7 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
         defer { UserDefaults.standard.removePersistentDomain(forName: panelSuite) }
         try checkLoginItem()
         try await checkTrayLogos()
+        try await checkExtensionPanel()
         try await checkCalendar()
         try await checkMeetingPanel()
         try await checkFullScreenBar()
@@ -663,7 +725,7 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
             let solid = BarMaterial.read() == .solid
             try require(bar.isOpaque == solid && background.isOpaque == solid, "Wrong initial background mode.")
 
-            for kind in [ShelfPopup.drawer, .calendar, .sound] {
+            for kind in [ShelfPopup.drawer, .calendar, .files, .sound] {
                 controller.showPopup(kind, on: display)
                 let popups = NSApp.windows.filter { $0.isVisible && $0.level == .popUpMenu }
                 try require(popups.count == 1, "Expected one \(kind) popup on display \(display). Found \(popups.count).")
@@ -800,6 +862,7 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
         try checkSpaces()
         try checkDesktopRestore()
         try await checkDrawerKeys(defaults: defaults)
+        try await checkFileKeys()
 
         try require(!catalog.isLoading, "Previous app scan is still running.")
         controller.showSettings(on: displayIDs[0])
@@ -1014,7 +1077,7 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
                 try require(back.frame == expected && bar.frame == layout.controls(in: expected),
                             "Layout mismatch \(layout) \(bar.frame) \(back.frame)")
                 if id == CGMainDisplayID(), let host = bar.contentView { try checkDesktopEdge(host) }
-                for kind in [ShelfPopup.drawer, .calendar, .sound] {
+                for kind in [ShelfPopup.drawer, .calendar, .files, .sound] {
                     controller.showPopup(kind, on: id)
                     guard let popup = NSApp.windows.first(where: { $0.isVisible && $0.level == .popUpMenu }) else {
                         throw Failure("Missing popup")
@@ -1074,14 +1137,14 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
         }
         let id = "local.counter.js"
         try ExtensionResources.read("starter.js").write(to: folder.appending(path: "counter.js"), atomically: true, encoding: .utf8)
-        defaults.set(["launcher", "pins", "sound", "clock", id, "windows"], forKey: "barOrder")
+        defaults.set(["launcher", "pins", "sound", "clock", id, "files", "windows"], forKey: "barOrder")
         defaults.set(true, forKey: "extension.enabled." + id)
         defaults.set(true, forKey: "extension.displays." + id)
         defaults.set([], forKey: "pinnedApplicationIDs")
         let apps = AppCatalog(defaults: defaults)
         let pin = ShelfApp(url: folder.appending(path: "Fixture.app"))
         apps.togglePin(pin)
-        let extensions = ExtensionStore(usage: controller.usage, directory: folder, defaults: defaults)
+        let extensions = ExtensionStore(directory: folder, defaults: defaults)
         extensions.start()
         defer { extensions.stop() }
         var clicks = 0
@@ -1094,7 +1157,7 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
             throw Failure("Expected extension to show \(expected).")
         }
         try await checkCount()
-        for key in ["showLauncher", "showPins", "showSound", "showClock"] {
+        for key in ["showLauncher", "showPins", "showSound", "showClock", "showFiles"] {
             ControlPlacement(key, store: defaults).location = .all
         }
         for screen in NSScreen.screens {
@@ -1109,7 +1172,7 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
             var hits: [UInt64] = []
             var popups: [ShelfPopup] = []
             var pins: [String] = []
-            let shelf = ShelfView(agenda: CalendarAgenda(defaults: defaults), store: fixtures, catalog: apps, extensions: extensions,
+            let shelf = ShelfView(agenda: CalendarAgenda(defaults: defaults), files: controller.files, store: fixtures, catalog: apps, extensions: extensions,
                                   shortcuts: controller.shortcuts, displayID: display, openSettings: {},
                                   show: { popups.append($0) }, dismissPopup: {}, hoverWindow: { _, _ in },
                                   toggleWindow: { hits.append($0.id) }, toggleDesktop: {},
@@ -1147,8 +1210,8 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
                 popups.removeAll()
                 pins.removeAll()
                 let stride = TaskStripLayout.maximumWidth + TaskStripLayout.spacing
-                // Centers of launcher, pin, sound, clock, counter and two window buttons.
-                for x in [CGFloat(26), 62, 96, 144, 205, 335, 335 + stride] {
+                // Centers of launcher, pin, sound, clock, counter, files and two window buttons.
+                for x in [CGFloat(26), 62, 96, 144, 205, 244, 335, 335 + stride] {
                     for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
                         guard let event = NSEvent.mouseEvent(with: type, location: NSPoint(x: x * scale, y: y),
                             modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
@@ -1158,7 +1221,7 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
                     }
                 }
                 try await Task.sleep(for: .milliseconds(50))
-                try require(popups == [.drawer, .sound, .calendar], "Popup clicks at y=\(y) reached \(popups).")
+                try require(popups == [.drawer, .sound, .calendar, .files], "Popup clicks at y=\(y) reached \(popups).")
                 try require(pins == [pin.id], "Pin missed at y=\(y).")
                 clicks += 1
                 try await checkCount()
@@ -1172,7 +1235,7 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
             try require(apps.dockBadges.isEmpty, "A late Dock read leaked badges into Presentation Mode.")
             apps.isPresenting = false
         }
-        print("Launcher, pin, sound, clock, extension and windows: verified center and last pixel on \(NSScreen.screens.count) displays.")
+        print("Launcher, pin, sound, clock, extension, files and windows: verified center and last pixel on \(NSScreen.screens.count) displays.")
     }
 
     private func checkDesktopEdge(_ host: NSView) throws {
@@ -1537,6 +1600,70 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
         undo.restore(in: normal) { restored.append($0); return false }
         try require(restored == [1], "A fresh Show Desktop brought back previously minimized windows.")
         print("Show Desktop: verified one-step undo, manual reset, selective restore, retries and repeated cycles.")
+    }
+
+    private func checkFileKeys() async throws {
+        let folder = controller.files.downloads
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try Data("Sample".utf8).write(to: folder.appending(path: "Sample.txt"))
+        controller.files.select(.downloads)
+        controller.showPopup(.files, on: CGMainDisplayID())
+        guard let panel = NSApp.windows.first(where: { $0.isVisible && $0.level == .popUpMenu }),
+              let host = panel.contentView else { throw Failure("No File Shelf panel") }
+        defer { if panel.isVisible { controller.showPopup(.files, on: CGMainDisplayID()) } }
+        func hasPreview(_ view: NSView) -> Bool {
+            view is QLPreviewView || view.subviews.contains(where: hasPreview)
+        }
+        func press(_ text: String, _ code: Int, _ flags: NSEvent.ModifierFlags = []) async throws {
+            guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags,
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber, context: nil,
+                characters: text, charactersIgnoringModifiers: text, isARepeat: false, keyCode: UInt16(code))
+            else { throw Failure("Could not create file browser key event") }
+            panel.sendEvent(event)
+            try await Task.sleep(for: .milliseconds(150))
+        }
+        try await Task.sleep(for: .milliseconds(350))
+        let toolbarY = panel.frame.height - 29
+        try await click(panel, fromRight: panel.frame.width - 60, y: panel.frame.height - 80)
+        try require(controller.files.page == .recent, "Recent sidebar shortcut did not navigate")
+        let backX: CGFloat = 161
+        try await click(panel, fromRight: panel.frame.width - backX, y: toolbarY)
+        try require(controller.files.page == .downloads, "Back did not restore Downloads")
+        try await click(panel, fromRight: panel.frame.width - (backX + 29), y: toolbarY)
+        try require(controller.files.page == .recent, "Forward did not restore Recent")
+        try await press("[", kVK_ANSI_LeftBracket, .command)
+        try require(controller.files.page == .downloads, "Command-[ did not go back")
+        let nested = try await FileBrowser.create("Nested", in: folder, folder: true)
+        controller.files.select(.folder(nested))
+        try await Task.sleep(for: .milliseconds(150))
+        try await click(panel, fromRight: panel.frame.width - (backX + 58), y: toolbarY)
+        try require(controller.files.page == .downloads, "Parent folder did not return to Downloads")
+        try FileManager.default.removeItem(at: nested)
+        try await Task.sleep(for: .milliseconds(450))
+        let rowY = panel.frame.height - 75
+        let pinInset: CGFloat = 40
+        try await click(panel, fromRight: pinInset, y: rowY)
+        try require(panel.isVisible && controller.files.pinned.first?.lastPathComponent == "Sample.txt",
+                    "Pin click did not pin the file in place")
+        try await click(panel, fromRight: pinInset, y: rowY)
+        try require(panel.isVisible && controller.files.pinned.isEmpty, "Unpin click did not remove the pin")
+        try await click(panel, fromRight: pinInset + 48, y: rowY)
+        try require(hasPreview(host), "Preview button did not open Quick Look")
+        try await press(" ", kVK_Space)
+        try require(!hasPreview(host), "Space did not close the button preview")
+        try await press(" ", kVK_Space)
+        try require(hasPreview(host), "Space did not open Quick Look")
+        try await press(" ", kVK_Space)
+        try require(!hasPreview(host), "Space did not close Quick Look")
+        try await press("f", kVK_ANSI_F, .command)
+        try require(panel.firstResponder is NSTextView, "File Shelf did not focus the filter")
+        try await press("l", kVK_ANSI_L, .command)
+        try require((panel.firstResponder as? NSTextView)?.string.hasPrefix("/") == true, "Missing folder path")
+        try await press(" ", kVK_Space)
+        try require((panel.firstResponder as? NSTextView)?.string.contains(" ") == true && !hasPreview(host),
+                    "File Shelf did not accept spaces in the path field")
+        print("File Shelf: verified sidebar, history, parent navigation, pin clicks, Quick Look and path editing.")
     }
 
     private func checkDrawerKeys(defaults: UserDefaults) async throws {

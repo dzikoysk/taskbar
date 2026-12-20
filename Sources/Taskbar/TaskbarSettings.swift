@@ -46,6 +46,7 @@ struct BarOptions: DynamicProperty {
     var launcher = ControlPlacement("showLauncher")
     var pins = ControlPlacement("showPins")
     @AppStorage("monochromePins") var monochromePins = false
+    var files = ControlPlacement("showFiles")
     var sound = ControlPlacement("showSound")
     var clock = ControlPlacement("showClock")
     @AppStorage(FullScreenMode.key) var fullScreen = FullScreenMode.autoHide
@@ -468,6 +469,7 @@ struct AppearanceSettings: View {
                         .controlSize(.small)
                         .help("Use single-color logos. Right-click a tray icon to choose a custom PNG or SVG.")
                 }
+                shortcut("File Shelf", symbol: "folder", placement: options.files)
                 shortcut("Audio mixer", symbol: "speaker.wave.2", placement: options.sound)
                 shortcut("Clock and calendar", symbol: "clock", placement: options.clock)
                 shortcut("Show Desktop", symbol: "macwindow", placement: options.desktop)

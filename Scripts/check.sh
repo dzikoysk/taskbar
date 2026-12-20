@@ -7,6 +7,10 @@ swift build --arch arm64
 python3 -I Scripts/check-agent.py "$(swift build --arch arm64 --show-bin-path)/Taskbar"
 checks="$(mktemp -d "$root/.build/checks.XXXXXXXX")"
 trap 'rm -rf -- "$checks"' EXIT
+swiftc -swift-version 6 -target arm64-apple-macosx26.0 -module-cache-path "$root/.build/window-checks-cache" \
+    Sources/Taskbar/{FileBrowser,FileChanges}.swift Tests/FileBrowserChecks.swift -o "$checks/file-browser"
+"$checks/file-browser"
+
 swiftc \
     -swift-version 6 \
     -target arm64-apple-macosx26.0 \
@@ -16,11 +20,7 @@ swiftc \
     Sources/Taskbar/WindowSlots.swift \
     Sources/Taskbar/PreviewWindowMatch.swift \
     Sources/Taskbar/PreviewCache.swift \
-    Sources/Taskbar/ClaudeUsage.swift \
-    Sources/Taskbar/CodexUsage.swift \
     Sources/Taskbar/FileChanges.swift \
-    Sources/Taskbar/UsageIndicators.swift \
-    Tests/UsageChecks.swift \
     Tests/DisplayLayoutChecks.swift \
     Tests/WindowInventoryChecks.swift \
     Tests/PreviewCacheChecks.swift \
@@ -30,7 +30,7 @@ swiftc \
 
 swiftc -swift-version 6 -target arm64-apple-macosx26.0 \
     -module-cache-path "$root/.build/window-checks-cache" \
-    Sources/Taskbar/{ClaudeUsage,CodexUsage,FileChanges,UsageIndicators,ExtensionWorker,ExtensionStore,ExtensionGuide}.swift \
+    Sources/Taskbar/{FileChanges,SoundOutput,MixerDevices}.swift Sources/Taskbar/Extension{API,Bridge,Guide,Hook,Process,Store,System,Worker}.swift Tests/UsageChecks.swift Tests/PluginAPIChecks.swift \
     Tests/ExtensionChecks.swift -o "$checks/extension-checks"
 "$checks/extension-checks"
 

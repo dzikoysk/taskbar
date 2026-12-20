@@ -7,6 +7,16 @@ struct ExtensionChecks {
             ExtensionWorker.main()
             return
         }
+        if CommandLine.arguments.dropFirst() == ["app-server", "--listen", "stdio://"] {
+            UsageChecks.respondToClient()
+            return
+        }
+        if CommandLine.arguments.count == 3 && CommandLine.arguments[1] == "--child-test" {
+            try String(getpid()).write(toFile: CommandLine.arguments[2], atomically: true, encoding: .utf8)
+            sleep(30)
+            return
+        }
+        try await PluginAPIChecks.run()
         let executable = "/Users/Test's folder/Taskbar.app/Contents/MacOS/Taskbar"
         let config = try ExtensionGuide.config(executable: executable)
         let json = try JSONSerialization.jsonObject(with: Data(config.utf8)) as? [String: [String: [String: Any]]]
@@ -24,20 +34,7 @@ struct ExtensionChecks {
         request = ExtensionRequest(source: starter, action: "menu:reset", storage: result.storage)
         result = await ExtensionWorker.run(request)
         precondition(result.item?.text == "Count 0")
-        for name in ["codex", "claude"] {
-            let code = try ExtensionResources.read(name + ".js")
-            let reading = UsageReading(percent: 13.6, minutes: 300, resetsAt: nil, observedAt: Date().timeIntervalSince1970)
-            result = await ExtensionWorker.run(ExtensionRequest(source: code, action: "render", codex: reading, claude: .init(readings: [reading])))
-            precondition(result.item?.text == "14%" && result.observed == ["usage:" + name])
-            result = await ExtensionWorker.run(ExtensionRequest(source: code, action: "render"))
-            precondition(result.item?.text == "–")
-        }
-        let claude = try ExtensionResources.read("claude.js")
-        let now = Date().timeIntervalSince1970
-        let stale = UsageReading(percent: 36, minutes: 300, resetsAt: now + 500, observedAt: now - 1200)
-        let week = UsageReading(percent: 21, minutes: 10080, resetsAt: now + 80000, observedAt: now - 1200)
-        result = await ExtensionWorker.run(ExtensionRequest(source: claude, action: "render", claude: .init(readings: [stale, week])))
-        precondition(result.item?.text == "~36%" && result.item?.tooltip.contains("7d usage: ~21%") == true)
+        try await UsageChecks.run()
         let script = """
         taskbar.extension({ name: "Test", async render() {
           const value = await Promise.resolve("OK")
@@ -87,7 +84,7 @@ struct ExtensionChecks {
         let file = directory.appending(path: "test.js")
         try starter.write(to: file, atomically: true, encoding: .utf8)
         defaults.set(true, forKey: "showClaude")
-        let manager = ExtensionStore(usage: UsageIndicators(), directory: directory, defaults: defaults)
+        let manager = ExtensionStore(directory: directory, defaults: defaults)
         let projectName = #"Bill's "Focus""#
         let project = try manager.createProject(named: projectName)
         let projectID = "local.\(projectName).taskbar/index.js"
@@ -124,6 +121,20 @@ struct ExtensionChecks {
         try await wait { manager.plugins[projectID]?.item?.text == "Count 0" }
         manager.run(projectID, action: "click")
         try await wait { manager.plugins[projectID]?.item?.text == "Count 1" }
+        let helper = project.appending(path: "extra.js")
+        try "const title = 'Before'".write(to: helper, atomically: true, encoding: .utf8)
+        try #"{"scripts":["extra.js"]}"#.write(to: project.appending(path: "manifest.json"), atomically: true, encoding: .utf8)
+        try "taskbar.extension({name:title,render(){return {text:title}}})".write(to: index, atomically: true, encoding: .utf8)
+        try await wait { manager.plugins[projectID]?.item?.text == "Before" }
+        try "const title = 'After'".write(to: helper, atomically: false, encoding: .utf8)
+        try await wait { manager.plugins[projectID]?.item?.text == "After" }
+        try "taskbar.extension({name:title,permissions:['windows:read'],render(){return {text:'ready'}}})"
+            .write(to: index, atomically: true, encoding: .utf8)
+        try await wait { manager.plugins[projectID]?.enabled == false }
+        manager.setEnabled(true, id: projectID)
+        precondition(manager.plugins[projectID]?.enabled == false)
+        manager.setEnabled(true, id: projectID, approving: ["windows:read"])
+        try await wait { manager.plugins[projectID]?.item?.text == "ready" }
         // A second render must wake up without another file change.
         let periodic = """
         taskbar.extension({name:"Clock", permissions:["storage"], refresh:"1s", render(){
@@ -133,6 +144,8 @@ struct ExtensionChecks {
         }})
         """
         try periodic.write(to: index, atomically: true, encoding: .utf8)
+        try await wait { manager.plugins[projectID]?.manifest?.name == "Clock" }
+        manager.setEnabled(true, id: projectID)
         try await wait { manager.plugins[projectID]?.item?.text == "Tick 1" }
         try example.replacingOccurrences(of: #""Count""#, with: #""Tasks""#).write(to: index, atomically: true, encoding: .utf8)
         try await wait { manager.plugins[projectID]?.item?.text == "Tasks 1" }
@@ -173,14 +186,14 @@ struct ExtensionChecks {
         manager.run(id, action: "click")
         try await wait { manager.plugins[id]?.item?.text == "Count 2" }
         manager.move([manager.order.firstIndex(of: id)!], to: 0)
-        let reopened = ExtensionStore(usage: UsageIndicators(), directory: directory, defaults: defaults)
+        let reopened = ExtensionStore(directory: directory, defaults: defaults)
         precondition(reopened.leading.first == id && reopened.trailing.contains("clock"))
         let initialOrder = reopened.order
         for control in initialOrder where control != "windows" {
             let wasLeading = reopened.leading.contains(control)
             let from = reopened.order.firstIndex(of: control)!
             reopened.move([from], to: wasLeading ? reopened.order.count : 0)
-            let saved = ExtensionStore(usage: UsageIndicators(), directory: directory, defaults: defaults)
+            let saved = ExtensionStore(directory: directory, defaults: defaults)
             precondition(saved.leading.contains(control) != wasLeading)
             precondition(saved.trailing.contains(control) == wasLeading)
             precondition(saved.order.count == initialOrder.count && Set(saved.order) == Set(initialOrder))

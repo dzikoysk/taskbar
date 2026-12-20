@@ -14,7 +14,9 @@
   <link rel="icon" href="taskbar.svg" type="image/svg+xml">
   <link rel="stylesheet" href="style.css">
   <link rel="stylesheet" href="guide.css">
+  <link rel="stylesheet" href="extensions.css">
   <script defer src="guide.js"></script>
+  <script defer src="extensions.js"></script>
 </head>
 <body>
   <a class="skip" href="#main">Skip to content</a>
@@ -36,15 +38,17 @@
       <a href="#windows">Window controls</a>
       <a href="#slots">Window numbers</a>
       <a href="#launcher">Launcher and pins</a>
+      <a href="#files">File Shelf</a>
       <a href="#mixer">Audio mixer</a>
       <a href="#customize">Appearance and app rules</a>
       <a href="#presentation">Presentation Mode</a>
       <a href="#displays">Multiple displays</a>
-      <a href="#extensions">JavaScript extensions</a>
-      <a href="#usage">Built-in extensions</a>
       <span class="toc">Help</span>
       <a href="#troubleshooting">Troubleshooting</a>
       <a href="#updates">Update or uninstall</a>
+      <span class="toc">Extensions</span>
+      <a href="#usage">Built-in extensions</a>
+      <a href="#extensions">JavaScript extensions</a>
     </aside>
     <article>
       <h1>Taskbar guide</h1>
@@ -123,6 +127,15 @@ open dist/Taskbar.app</code></pre></div>
         <p>The pin adds a shortcut to the taskbar. The star adds it to <strong>Quick Access</strong>, available by right-clicking empty space on any taskbar. The menu also includes <strong>Applications…</strong> if the launcher button is visible on any connected display. Pinning to either location also puts the app at the top of the launcher. All other visible apps follow alphabetically.</p>
         <p>A red dot appears on the tray icon and each window button when the app has a badge in the macOS Dock. Presentation Mode hides these dots. An unread message inside an app only appears here if the app publishes a Dock badge.</p>
       </section>
+      <section id="files">
+        <h2>File Shelf</h2>
+        <p>Click the folder on the bar and drag a file straight into another app. <strong>Recent</strong> starts with Downloads. Use the gear menu to include other folders, such as the folder where you save screenshots. Recent groups files added or changed directly in those folders under Today, Yesterday and Earlier.</p>
+        <p>Hover over a file or folder and click its pin, or drop it onto the taskbar folder button or <strong>Pinned</strong> in the sidebar. Pins save paths across launches. Unpinning leaves the original in place. A moved or deleted item appears as unavailable.</p>
+        <p>Use the sidebar to jump to a folder. Back and Forward retrace your visits, including Recent and Pinned. Click the up arrow to open the parent folder. Click the address bar to edit a path or the copy icon to copy it.</p>
+        <p>Press <kbd>⌘F</kbd> to filter the list or <kbd>⌘L</kbd> to enter a folder path. Right-click to create a file or folder, copy a path or open Terminal. Click <strong>Preview</strong> on the highlighted row or press Space with the list focused for Quick Look. The gear menu lets you show hidden files and choose which app opens folders externally.</p>
+        <p>Choose where File Shelf appears in <strong>Settings → Appearance</strong>. Presentation Mode hides it.</p>
+      </section>
+
       <section id="mixer">
         <h2>Audio mixer</h2>
         <p>Click the speaker on the bar and open <strong>Applications</strong>. Use <strong>General</strong> for overall volume. Apps appear below it as they play audio. Drag an app’s slider or click its speaker to mute it. Taskbar saves each level. To stop processing an app’s audio, unmute it and set it to 100%.</p>
@@ -174,57 +187,6 @@ open dist/Taskbar.app</code></pre></div>
         <p>Clicking a control opens its panel on that screen. Show Desktop still affects windows on all screens. The keyboard launcher opens on the main display when its bar is visible.</p>
         <p>Drag a window across screens. Its button moves to the display containing the largest part of the window. A minimized window stays on its last display while that display is connected. Disconnect the external screens and the laptop takes over the full bar.</p>
       </section>
-      <section id="extensions">
-        <h2>JavaScript extensions</h2>
-        <p>Open <strong>Settings → Extensions → New Extension</strong>, enter a name and click <strong>Create Extension</strong>. Taskbar opens your project in Finder. Naming it <code>My counter</code> creates <code>~/.config/taskbar/extensions/My counter.taskbar/</code>.</p>
-        <p>Open that folder in an editor or coding agent. Start with <code>README.md</code> for a walkthrough and a sample prompt. Edit <code>index.js</code> to change the button. The included <a href="https://github.com/dzikoysk/taskbar/blob/main/Resources/Extensions/taskbar.d.ts"><code>taskbar.d.ts</code></a> provides editor hints. Only <code>index.js</code> runs inside a project.</p>
-        <p>Review the code and enable the extension in Settings. Click to count, then right-click to reset. Save changes to reload. To get back to the project, choose <strong>Options and console → Open Folder</strong>.</p>
-        <p>For a single-file extension, save this example as <code>~/.config/taskbar/extensions/utc.js</code>. Review the script, then enable it in Extensions.</p>
-        <div class="code"><pre><code>taskbar.extension({
-  name: "UTC clock",
-  icon: "globe",
-  refresh: "10s",
-  render() {
-    return { text: new Date().toISOString().slice(11, 16) + " UTC" }
-  }
-})</code></pre></div>
-        <p>Click <strong>Show Source</strong> to read or copy the JavaScript for any extension, including Codex and Claude. To adapt a built-in, save a copy under a new filename in your extensions folder. Leave the app bundle intact.</p>
-        <p>To remove a local extension, click the trash icon beside <strong>Show Source</strong> and confirm <strong>Move to Trash</strong>. Taskbar moves the single script or the entire project folder and keeps script settings and stored data. Layout and visibility reset. To undo, put it back in its original location and enable it again. You can turn off built-in extensions with their switches.</p>
-        <p>Scripts run in a fresh JavaScriptCore process with an eight-second limit. Use <code>taskbar.storage</code> to save state between runs. Open <strong>Options and console</strong> to change settings and see the last 20 log messages.</p>
-        <h3 id="extension-agents">Build with an AI agent</h3>
-        <p>In <strong>Settings → Extensions → Agent Setup</strong>, choose <strong>Copy Agent Prompt</strong>. Paste it into a new local session and finish the last sentence. The command points to your copy of Taskbar. For an app in Applications, try this prompt.</p>
-        <div class="code"><pre><code>Run /Applications/Taskbar.app/Contents/MacOS/Taskbar --extension-guide
-and follow the guide to create a battery indicator that turns red
-below 20% and opens Battery settings when clicked.</code></pre></div>
-        <p>For a chat without terminal access, use <strong>Copy AI Instructions</strong> instead. Paste the API and example along with your request. Review the generated code before enabling it.</p>
-        <h3>Optional MCP setup</h3>
-        <p>For repeat use, select <strong>Agent Setup → Copy MCP Config</strong>. Merge the <code>taskbar</code> entry into your client's <code>mcpServers</code> JSON. If the client uses a different format, set its stdio command to the copied executable path and pass <code>--mcp</code> as the only argument. Update the path if you move Taskbar.</p>
-        <p>For Codex CLI or Claude Code, you can register the server from the terminal instead. Choose the command for your client and adjust the app path if needed.</p>
-        <div class="code"><pre><code>codex mcp add taskbar -- /Applications/Taskbar.app/Contents/MacOS/Taskbar --mcp</code></pre></div>
-        <div class="code"><pre><code>claude mcp add taskbar -- /Applications/Taskbar.app/Contents/MacOS/Taskbar --mcp</code></pre></div>
-        <p>Start a new session and ask the agent to call <code>taskbar_extension_guide</code> before building your extension. The tool takes no arguments and returns the same instructions, API and example. It cannot install or enable scripts. The agent needs its own file access to save your extension.</p>
-        <h3>Layout and visibility</h3>
-        <p>In <strong>Settings → Layout</strong>, drag controls above Windows to place them on the left or below it to place them on the right. Show Desktop stays at the far right. In an extension's options, choose <strong>All displays</strong> to repeat it across monitors. Local extensions can also opt into Presentation Mode. Hidden extensions keep running.</p>
-        <div class="tip"><strong>Use trusted scripts.</strong> Taskbar reads each definition by running the top level, even when disabled. Data and action APIs are only available once enabled. Requested access comes from the script. Observed access lists calls from completed runs since reload. Undeclared calls are flagged and still allowed. Scripts can send data over HTTPS. Keep secrets out of settings, storage and logs.</div>
-      </section>
-      <section id="usage">
-        <h2>Built-in extensions</h2>
-        <p>Taskbar includes usage indicators for Codex and Claude. Enable either one in <strong>Settings → Extensions</strong>. Both are off on fresh installs. Hover over the percentage to see the usage period. A dash means no current reading is available.</p>
-        <h3>Codex</h3>
-        <p>Taskbar runs the signed-in Codex CLI about every two minutes. It checks <code>~/.local/bin/codex</code>, <code>/opt/homebrew/bin/codex</code> and <code>/usr/local/bin/codex</code> in that order. Only enable this if you trust the installed CLI. It may contact OpenAI using your account.</p>
-        <h3>Claude</h3>
-        <p>Taskbar shows five-hour usage when available and weekly usage otherwise. Hover to see both limits, their sources, sample times and any known reset times. A tilde means the reading is at least 15 minutes old. Readings expire after an hour or at their reset time, whichever comes first.</p>
-        <p>Taskbar checks local data every 10 seconds. If Claude Desktop stops updating, open Claude’s icon in the macOS menu bar. The percentage inside the app can be newer than its saved history.</p>
-        <p>Interactive Claude Code sessions can also report usage after a response. Running <code>claude -p</code> does not update the terminal status line.</p>
-        <p>For optional Claude Code updates, merge this setting into <code>~/.claude/settings.json</code>. Adjust the executable path to match your installation. Preserve any existing status line you want to keep.</p>
-        <div class="code"><pre><code>{
-  "statusLine": {
-    "type": "command",
-    "command": "'/Applications/Taskbar.app/Contents/MacOS/Taskbar' --claude-statusline"
-  }
-}</code></pre></div>
-        <p>The command stores percentages, window lengths, reset times and observation times in <code>~/Library/Application Support/Taskbar/ClaudeUsage.json</code>. Turning off the indicator stops reading the file. Remove the status line command to stop writing it.</p>
-      </section>
       <section id="troubleshooting">
         <h2>Troubleshooting</h2>
         <details><summary>New windows stopped appearing after a rebuild</summary>
@@ -254,7 +216,232 @@ below 20% and opens Battery settings when clicked.</code></pre></div>
         <p>For a regular source build, quit Taskbar from the menu bar. Pull the latest changes in your checkout, repeat the build and replace your installed copy before opening it.</p>
         <p>To reuse a signing identity, put its 40-character certificate fingerprint in <code>~/Library/Application Support/Taskbar/signing-identity.sha1</code>. Keep the private key in Keychain. See the <a href="https://github.com/dzikoysk/taskbar/blob/main/RELEASING.md#rebuilding-and-checks">build notes</a> for signing options.</p>
         <p>To uninstall, restore the original Dock if you want it back, turn off Launch at login in Behavior, quit Taskbar, revoke its permissions, remove any Claude Code status line command for Taskbar and delete the app. You can then remove its Application Support folder and preferences if you no longer need them.</p>
-        <a class="back" href="#main">Back to top ↑</a>
+      </section>
+      <section id="usage">
+        <h2>Built-in extensions</h2>
+        <p>Taskbar includes usage indicators for Codex and Claude. Enable either one in <strong>Settings → Extensions</strong>. Both are off on fresh installs. Hover over the percentage to see the usage period. A dash means no current reading is available.</p>
+        <h3>Codex</h3>
+        <p>Taskbar runs the signed-in Codex CLI about every two minutes. It checks <code>~/.local/bin/codex</code>, <code>/opt/homebrew/bin/codex</code>, <code>/usr/local/bin/codex</code>, <code>/usr/bin/codex</code> and <code>/bin/codex</code> in that order. Only enable this if you trust the installed CLI. It may contact OpenAI using your account.</p>
+        <h3>Claude</h3>
+        <p>Taskbar shows five-hour usage when available and weekly usage otherwise. Hover to see both limits, their sources, sample times and any known reset times. A tilde means the reading is at least 15 minutes old. Readings expire after an hour or at their reset time, whichever comes first.</p>
+        <p>The extension watches local files for changes and checks again every minute. If Claude Desktop stops updating, open Claude’s icon in the macOS menu bar. The percentage inside the app can be newer than its saved history.</p>
+        <p>Interactive Claude Code sessions can also report usage after a response. Running <code>claude -p</code> does not update the terminal status line.</p>
+        <p>For optional Claude Code updates, merge this setting into <code>~/.claude/settings.json</code>. Adjust the executable path to match your installation. Preserve any existing status line you want to keep.</p>
+        <div class="code"><pre><code>{
+  "statusLine": {
+    "type": "command",
+    "command": "'/Applications/Taskbar.app/Contents/MacOS/Taskbar' --claude-statusline"
+  }
+}</code></pre></div>
+        <p>The command stores percentages, window lengths, reset times and observation times in <code>~/Library/Application Support/Taskbar/Hooks/</code>. Turning off the indicator stops reading the file. Remove the status line command to stop writing it.</p>
+      </section>
+      <section id="extensions" class="extensions">
+        <h2>JavaScript extensions</h2>
+        <p>Write a button and its panel in JavaScript. Taskbar renders the controls on your Mac and reloads your code when you save.</p>
+        <div class="extension-links">
+          <a href="#start">Create a project</a>
+          <a href="#extension-agents">Build with an agent</a>
+          <a href="#examples">Examples</a>
+          <a href="#api">API</a>
+          <a href="#permissions">Permissions</a>
+          <a href="#debug">Testing</a>
+        </div>
+        <div id="components">
+          <h3>Component previews</h3>
+          <div class="choices" role="group" aria-label="Choose an example">
+            <button type="button" aria-pressed="true" data-demo="progress">Progress</button>
+            <button type="button" aria-pressed="false" data-demo="counter">Counter</button>
+            <button type="button" aria-pressed="false" data-demo="chart">Chart</button>
+          </div>
+          <div class="scene">
+            <div class="panel" id="demo-panel">
+              <div id="progress">
+                <div class="pair"><strong>Reading progress</strong><output for="amount">65%</output></div>
+                <input aria-label="Reading progress" id="amount" type="range" min="0" max="100" value="65">
+                <div class="pair"><small>This session</small><button type="button" id="reset">Reset</button></div>
+              </div>
+              <div id="counter" hidden>
+                <div class="pair"><strong>Completed tasks</strong><output>3</output></div>
+                <div class="pair"><button type="button" id="minus">Undo</button><button type="button" id="plus">Complete task</button></div>
+              </div>
+              <div id="chart" hidden>
+                <div class="pair"><strong>Pages read</strong><output>7 days</output></div>
+                <svg viewBox="0 0 280 48" role="img" aria-label="Sample reading history"><polyline fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"></polyline></svg>
+                <div class="pair"><small>Sample history</small><button type="button" id="range">Show 14 days</button></div>
+              </div>
+            </div>
+            <div class="mini-bar">
+              <img src="taskbar.svg" width="18" height="18" alt="">
+              <span>index.js</span>
+              <button type="button" id="indicator" aria-expanded="true" aria-controls="demo-panel">65%</button>
+              <time>09:41</time>
+            </div>
+          </div>
+          <details class="source" open>
+            <summary>View source <span>index.js</span></summary>
+            <div class="code" data-source="progress"><pre><code>const { ui, state } = taskbar
+
+taskbar.extension({
+  name: "Reading progress",
+  onAction(id, value) {
+    state.set("fraction", id === "reset" ? 0 : value)
+  },
+  render() {
+    const fraction = state.get("fraction", 0.65)
+    const text = Math.round(fraction * 100) + "%"
+    return { text, popover: { children: [
+      ui.row([ui.heading("Reading progress"), ui.spacer(), ui.text(text)]),
+      ui.slider("Reading progress", "adjust", { value: fraction }),
+      ui.row([ui.caption("This session"), ui.spacer(), ui.button("Reset", "reset")])
+    ] } }
+  }
+})</code></pre></div>
+            <div class="code" data-source="counter" hidden><pre><code>const { ui, state } = taskbar
+const count = () => state.get("done", 3)
+
+taskbar.extension({
+  name: "Tasks",
+  onAction(id) {
+    state.set("done", Math.max(0, count() + (id === "plus" ? 1 : -1)))
+  },
+  render() {
+    return { text: count() + " done", popover: { children: [
+      ui.row([ui.heading("Completed tasks"), ui.spacer(), ui.text(String(count()))]),
+      ui.row([ui.button("Undo", "minus"), ui.spacer(), ui.button("Complete task", "plus")])
+    ] } }
+  }
+})</code></pre></div>
+            <div class="code" data-source="chart" hidden><pre><code>const { ui, state } = taskbar
+const pages = [7, 11, 6, 14, 8, 18, 12, 9, 15, 8, 13, 12, 22, 18]
+
+taskbar.extension({
+  name: "Reading history",
+  onAction() {
+    state.set("days", state.get("days", 7) === 7 ? 14 : 7)
+  },
+  render() {
+    const days = state.get("days", 7)
+    const values = pages.slice(-days)
+    const total = values.reduce((a, b) => a + b, 0)
+    const label = days === 7 ? "Show 14 days" : "Show 7 days"
+    return { text: total + " pages", popover: { children: [
+      ui.row([ui.heading("Pages read"), ui.spacer(), ui.text(days + " days")]),
+      ui.chart(values),
+      ui.row([ui.caption("Sample history"), ui.spacer(), ui.button(label, "range")])
+    ] } }
+  }
+})</code></pre></div>
+          </details>
+        </div>
+        <div id="start">
+          <h3>Create a project</h3>
+          <ol>
+            <li>Open <strong>Taskbar Settings → Extensions → New Extension</strong>. Enter a name and click <strong>Create Extension</strong>.</li>
+            <li>Open the folder in your editor. Replace <code>index.js</code> with the source from a preview above and save.</li>
+            <li>Review <strong>Show Source</strong>, enable the extension and click its button on the bar. Change the label and save again to see it reload.</li>
+          </ol>
+          <p>Each project includes a README and <code>taskbar.d.ts</code> for editor hints. Keep the folder under <code>~/.config/taskbar/extensions/</code>. To load helper scripts before <code>index.js</code>, list them in the <code>scripts</code> array in <code>manifest.json</code>.</p>
+          <details>
+            <summary>Single-file example · UTC clock</summary>
+          <p>For a single-file extension, save this example as <code>~/.config/taskbar/extensions/utc.js</code>. Review the script, then enable it in Extensions.</p>
+          <div class="code javascript"><pre><code>taskbar.extension({
+  name: "UTC clock",
+  icon: "globe",
+  refresh: "10s",
+  render() {
+    return { text: new Date().toISOString().slice(11, 16) + " UTC" }
+  }
+})</code></pre></div>
+          </details>
+          <h4>Layout and visibility</h4>
+          <p>In <strong>Settings → Layout</strong>, drag controls above Windows to place them on the left or below it to place them on the right. Show Desktop stays at the far right. In an extension's options, choose <strong>All displays</strong> to repeat it across monitors. Local extensions can also opt into Presentation Mode. Hidden extensions keep running.</p>
+        </div>
+        <div id="extension-agents">
+          <h3>Build with an agent</h3>
+          <p>Open the new project folder in your coding agent. Copy this prompt and replace the battery example with your idea.</p>
+          <div class="code agent-prompt"><pre><code>Read README.md, taskbar.d.ts and index.js in this folder. Use the installed Taskbar API to build a battery indicator that turns red below 20%. Show the charge and a button to open Battery settings in its panel. Handle Macs without a battery.
+
+Edit index.js and declare the access you use. Explain how to test the result. Leave enabling the extension to me.</code></pre></div>
+          <h4>Give the agent the installed API</h4>
+          <p>In <strong>Settings → Extensions → Agent Setup</strong>, choose <strong>Copy Agent Prompt</strong> for the correct path on your Mac. If the agent has no terminal, use <strong>Copy AI Instructions</strong>. For a standard installation you can also run this command.</p>
+          <div class="code"><pre><code>/Applications/Taskbar.app/Contents/MacOS/Taskbar --extension-guide</code></pre></div>
+          <h4>Optional MCP setup</h4>
+          <p>For repeat use, select <strong>Agent Setup → Copy MCP Config</strong>. Merge the <code>taskbar</code> entry into your client's <code>mcpServers</code> JSON. If the client uses a different format, set its stdio command to the copied executable path and pass <code>--mcp</code> as the only argument. Update the path if you move Taskbar.</p>
+          <p>For Codex CLI or Claude Code, you can register the server from the terminal instead. Choose the command for your client and adjust the app path if needed.</p>
+          <div class="code"><pre><code>codex mcp add taskbar -- /Applications/Taskbar.app/Contents/MacOS/Taskbar --mcp</code></pre></div>
+          <div class="code"><pre><code>claude mcp add taskbar -- /Applications/Taskbar.app/Contents/MacOS/Taskbar --mcp</code></pre></div>
+          <p>Start a new session and ask the agent to call <code>taskbar_extension_guide</code> before building your extension. The tool takes no arguments and returns the same instructions, API and example. It cannot install or enable scripts. The agent needs its own file access to save your extension.</p>
+        </div>
+        <div id="examples">
+          <h3>Example projects</h3>
+          <p>Copy a <code>.taskbar</code> folder from <a href="https://github.com/dzikoysk/taskbar/tree/main/Examples/Extensions">Examples/Extensions</a> into your extensions directory. Check the API against your installed version before enabling it.</p>
+          <dl>
+            <dt><a href="https://github.com/dzikoysk/taskbar/blob/main/Examples/Extensions/Calendar.taskbar/index.js">Month &amp; agenda ↗</a></dt>
+            <dd>Build a seven-column grid, browse months and open meeting links. Calendar access covers every calendar Taskbar can read.</dd>
+            <dt><a href="https://github.com/dzikoysk/taskbar/blob/main/Examples/Extensions/Files.taskbar/index.js">Download browser ↗</a></dt>
+            <dd>Watch Downloads, browse folders, preview files with Quick Look and pin files by dropping them onto the panel.</dd>
+            <dt><a href="https://github.com/dzikoysk/taskbar/blob/main/Examples/Extensions/Credits.taskbar/index.js">AI usage ↗</a></dt>
+            <dd>Combine Codex usage with an OpenRouter balance. Enter the API key in <strong>Options and console</strong> and apply settings.</dd>
+          </dl>
+          <p>The bundled <a href="https://github.com/dzikoysk/taskbar/blob/main/Resources/Extensions/codex.js">Codex</a> and <a href="https://github.com/dzikoysk/taskbar/blob/main/Resources/Extensions/claude.js">Claude</a> scripts show how to read a CLI, watch files and receive JSON through a hook.</p>
+        </div>
+        <div id="api">
+          <h3>JavaScript API</h3>
+          <p>Call <code>taskbar.extension()</code> once at the top level. Taskbar runs this part even while disabled to inspect the definition. Put data access inside callbacks.</p>
+          <dl>
+            <dt>Render</dt><dd>Return a label, icon or inline elements from <code>render()</code>. Add a <code>popover</code> with a string or an array of controls under <code>children</code>. Use <code>taskbar.visible</code> to defer work until the panel opens.</dd>
+            <dt>Handle input</dt><dd>Use <code>onClick()</code> for the bar, <code>onMenu(id)</code> for the right-click menu and <code>onAction(id, value)</code> for panel controls. Taskbar renders again after each action.</dd>
+            <dt>Keep state</dt><dd>Every invocation starts in a fresh JavaScriptCore context. Use <code>taskbar.state</code> for session JSON and <code>taskbar.storage</code> for persistent strings up to 16 KB.</dd>
+            <dt>Refresh</dt><dd>Set <code>refresh</code> between <code>1s</code> and <code>24h</code>. The default is one minute. Subscribe to changes in <code>setup()</code> and handle them with <code>onEvent(name)</code>.</dd>
+            <dt>Style</dt><dd>Use SF Symbols or a project asset like <code>./icon.svg</code>. Set <code>style.template</code> to <code>false</code> for original colors. Use <code>ui.row</code>, <code>ui.column</code> and <code>ui.grid</code> to arrange controls.</dd>
+          </dl>
+          <h4>Send an authenticated request</h4>
+          <p>This example reads your OpenRouter balance every five minutes. Set the key in <strong>Options and console</strong>. The script sends it in the Authorization header and displays the balance on the bar.</p>
+          <div class="code javascript"><pre><code>taskbar.extension({
+  name: "OpenRouter balance",
+  refresh: "5m",
+  permissions: ["network:openrouter.ai"],
+  settings: { key: { type: "secret", label: "OpenRouter API key" } },
+  async render() {
+    const key = taskbar.secrets.key
+    if (!key) return { text: "Add API key" }
+    const { data } = await taskbar.fetchJSON(
+      "https://openrouter.ai/api/v1/credits",
+      { headers: { Authorization: "Bearer " + key } }
+    )
+    const remaining = data.total_credits - data.total_usage
+    return { text: "$" + remaining.toFixed(2) }
+  }
+})</code></pre></div>
+          <p>See <a href="https://github.com/dzikoysk/taskbar/blob/main/Resources/Extensions/taskbar.d.ts">all methods and types</a> and the <a href="https://github.com/dzikoysk/taskbar/blob/main/Resources/Extensions/README.md">authoring guide</a> for project helpers, hooks and limits.</p>
+        </div>
+        <div id="permissions">
+          <h3>Permissions</h3>
+          <p>Taskbar runs the top level of each script to read its definition, even when disabled. Data and action APIs are available only after you enable it.</p>
+          <p>Declare access in <code>permissions</code>. Taskbar asks for approval when you enable a local extension with privileged access. If that set changes, Taskbar disables the extension until you approve it again.</p>
+          <h4>Requires approval</h4>
+          <dl>
+            <dt>Files</dt><dd><code>files:read:~/Downloads/**</code> covers the folder and its descendants. Use an exact path for one file. Creation needs a separate <code>files:write:</code> grant for the directory.</dd>
+            <dt>Calendar</dt><dd><code>calendar:read</code> also requires macOS Calendar Full Access. The built-in agenda filters do not apply to extensions.</dd>
+            <dt>Secrets</dt><dd>A setting with <code>type: "secret"</code> adds <code>secret:&lt;key&gt;</code> automatically. Taskbar stores it in Keychain. The extension can read the value.</dd>
+            <dt>System</dt><dd><code>system:stats</code>, <code>audio:read</code> and <code>notifications</code> cover system metrics, audio devices and notifications.</dd>
+            <dt>Apps and windows</dt><dd>Use <code>apps:read</code> or <code>windows:read</code> to list them. Launch and focus require <code>apps:launch</code> and <code>windows:activate</code>.</dd>
+            <dt>Clipboard</dt><dd>Request <code>clipboard:read</code> and <code>clipboard:write</code> separately.</dd>
+            <dt>Events</dt><dd>Declare each subscription, for example <code>events:calendar</code> or <code>events:shortcut:ctrl+alt+g</code>. Shortcuts observe key presses without blocking other apps.</dd>
+            <dt>Programs</dt><dd><code>process:codex</code> lets the extension run that command with arguments it chooses. A program runs as you and can access data beyond the extension's file grants.</dd>
+          </dl>
+          <h4>Reported access</h4>
+          <p>Labels like <code>network:example.com</code>, <code>open:example.com</code>, <code>storage</code>, <code>published:codex</code>, <code>system:battery</code> and <code>settings:battery</code> are informational. Scripts can send data to any HTTPS host. Only enable code you trust.</p>
+          <p>Open links, create files, launch apps, activate windows and write to the clipboard from an interaction handler. Keep credentials out of source, logs, storage and published values.</p>
+        </div>
+        <div id="debug">
+          <h3>Testing and sharing</h3>
+          <p>Each run starts a fresh JavaScriptCore process with an eight-second limit, or twenty seconds with process access. Save state between runs with <code>taskbar.storage</code>.</p>
+          <p>Use <strong>Show Source</strong> to inspect any extension. To adapt a built-in, save a copy under a new filename in your extensions folder.</p>
+          <p>Open <strong>Options and console</strong> to see errors and the last 20 log messages. Compare <strong>Requested</strong> and <strong>Observed</strong> after exercising each action. A crash or timeout can leave gaps.</p>
+          <p>Share the whole project folder. Recipients can inspect it before enabling. To remove an extension, choose <strong>Move to Trash</strong>. Clear any secret fields and apply settings first if you want to delete its saved keys. To restore a project, put it back in its original location and enable it again. Settings and stored data are kept, but layout and visibility reset.</p>
+          <a class="back" href="#main">Back to top ↑</a>
+        </div>
       </section>
     </article>
   </main>

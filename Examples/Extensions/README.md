@@ -1,0 +1,9 @@
+# Taskbar extension examples
+
+Copy one `.taskbar` folder into `~/.config/taskbar/extensions/`. Open **Taskbar Settings → Extensions**, review **Show Source**, then enable it. To keep editor hints after copying, put [taskbar.d.ts](../../Resources/Extensions/taskbar.d.ts) next to the copied `index.js` and change the reference on its first line to `./taskbar.d.ts`.
+
+- [Calendar](Calendar.taskbar/index.js) displays a month grid, a daily agenda and Join links. Enable Calendar access in Taskbar first. The example reads all calendars available to Taskbar, independently of the built-in calendar filters.
+- [Files](Files.taskbar/index.js) browses Downloads and its subfolders. Open, drag, preview or right-click a file. Drop files from Downloads onto the Pinned page. Press Return in either creation field to create an empty file or folder. It never replaces existing files.
+- [Credits](Credits.taskbar/index.js) shows your OpenRouter balance and adds Codex usage if that provider is enabled. Enter your OpenRouter API key under **Options and console**, then apply settings. It requests the balance every five minutes and when you click Refresh.
+
+The [authoring guide](../../Resources/Extensions/README.md) explains the callbacks, data access, settings and local testing. The bundled [Claude](../../Resources/Extensions/claude.js) and [Codex](../../Resources/Extensions/codex.js) providers are also plain JavaScript.

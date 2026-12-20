@@ -8,7 +8,10 @@ enum ExtensionGuide {
         Otherwise create a unique .js file under ~/.config/taskbar/extensions/ (create the folder if needed).
         Keep it under 128 KB. Do not edit the app bundle or overwrite unrelated scripts.
         Register one extension at the top level. Put data access and side effects inside callbacks.
-        Declare every access in permissions. Keep secrets out of settings, storage and logs.
+        Declare every access in permissions. Use secret fields for Keychain values. Never log or publish secrets.
+        Use taskbar.ui for native panels. Handle control IDs in onAction. Keep JSON state in taskbar.state.
+        Use taskbar.visible to defer expensive panel work. Review process grants as full account access.
+        For project helpers use manifest.json with a scripts array. Keep existing projects compatible.
         Explain the requested access and how to test the result. Leave enabling it to the user.
         Tell the user how to review the code with Show Source in Taskbar Settings > Extensions,
         enable it themselves, and check Options and console for logs.

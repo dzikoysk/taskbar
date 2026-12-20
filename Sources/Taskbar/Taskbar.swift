@@ -31,7 +31,12 @@ enum TaskbarApp {
         }
         if CommandLine.arguments.dropFirst() == ["--claude-statusline"] {
             umask(0o077)
-            ClaudeUsage.recordStatus()
+            ExtensionHook.run("builtin.claude")
+            return
+        }
+        if CommandLine.arguments.count == 3 && CommandLine.arguments[1] == "--extension-hook" {
+            umask(0o077)
+            ExtensionHook.run(CommandLine.arguments[2])
             return
         }
         let application = NSApplication.shared
@@ -65,7 +70,6 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         AudioMixer.shared.start()
         catalog.startBadgeUpdates(for: store)
         panels.update()
-        panels.usage.start()
         panels.extensions.start()
         panels.updates.startIfNeeded()
         screenSubscription = NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)
@@ -123,7 +127,6 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         AudioMixer.shared.stop()
         catalog.stopBadgeUpdates()
         panels.extensions.stop()
-        panels.usage.stop()
         panels.close()
     }
 
@@ -145,8 +148,8 @@ final class ScreenPanels: NSObject, NSWindowDelegate {
     private let previews: WindowPreviews
     private let agenda: CalendarAgenda
     private let navigation = SettingsNavigation()
-    let usage = UsageIndicators()
-    lazy var extensions = ExtensionStore(usage: usage)
+    let extensions: ExtensionStore
+    private var extensionWindows: AnyCancellable?
     let updates = AppUpdates()
     lazy var shortcuts = TaskbarShortcuts(store: store, open: { [weak self] in
         self?.toggleLauncher()
@@ -167,12 +170,16 @@ final class ScreenPanels: NSObject, NSWindowDelegate {
     private var layoutSubscription: AnyCancellable?
     private var modeSubscription: AnyCancellable?
     fileprivate let dock = DockController()
+    let files: FileShelf
     private var setupWindow: NSWindow?
     private var settingsWindow: NSWindow?
     private var meetingPanel: MeetingPanel?
     private var openPopup: (id: UUID, kind: ShelfPopup, display: CGDirectDisplayID, panel: NSPanel)?
 
-    init(store: WindowStore, catalog: AppCatalog, agenda: CalendarAgenda = CalendarAgenda()) {
+    init(store: WindowStore, catalog: AppCatalog, agenda: CalendarAgenda = CalendarAgenda(),
+         files: FileShelf = FileShelf(), extensions: ExtensionStore = ExtensionStore()) {
+        self.extensions = extensions
+        self.files = files
         self.agenda = agenda
         self.store = store
         self.catalog = catalog
@@ -197,6 +204,19 @@ final class ScreenPanels: NSObject, NSWindowDelegate {
             .removeDuplicates()
             .dropFirst()
             .sink { [weak self] _ in self?.update() }
+        extensions.windowSnapshot = { [weak store] in
+            let windows = (store?.windows ?? []).map { window -> [String: Any] in
+                ["id": String(window.id), "title": window.title, "app": window.appName,
+                 "minimized": window.isMinimized, "focused": window.isFocused, "pid": window.pid]
+            }
+            guard let data = try? JSONSerialization.data(withJSONObject: windows) else { return "[]" }
+            return String(decoding: data, as: UTF8.self)
+        }
+        extensions.activateWindow = { [weak store] id in
+            if let window = store?.windows.first(where: { String($0.id) == id }) { store?.raise(window) }
+        }
+        extensionWindows = store.$windows.removeDuplicates().debounce(for: .milliseconds(150), scheduler: RunLoop.main)
+            .sink { [weak self] _ in self?.extensions.emit("windows") }
         modeSubscription = catalog.$visibility.removeDuplicates().sink { [weak self] visibility in
             guard let self else { return }
             // Published emits before the catalog changes. Apply the incoming rules immediately.
@@ -258,7 +278,7 @@ final class ScreenPanels: NSObject, NSWindowDelegate {
                 let panel = ShelfPanel(contentRect: frame, layout: layout, shared: space == nil, overlay: overlay)
                 panel.controls.currentPopup = { [weak self] in self?.openPopup?.panel }
                 let view = ShelfView(
-                    edge: panel.edge, agenda: agenda, store: store,
+                    edge: panel.edge, agenda: agenda, files: files, store: store,
                     catalog: catalog,
                     extensions: extensions,
                     shortcuts: shortcuts,
@@ -432,24 +452,57 @@ final class ScreenPanels: NSObject, NSWindowDelegate {
             }, open: { NSWorkspace.shared.open($0) }, close: dismiss)
             preferredSize = NSHostingView(rootView: prompt.padding(14).frame(width: preferredSize.width)).fittingSize
             content = AnyView(prompt)
+        case .plugin(let key):
+            guard let plugin = extensions.plugins[key], plugin.enabled,
+                  !catalog.isPresenting || plugin.present else { return }
+            let panel = plugin.item?.panel
+            preferredSize.width = max(180, panel?.width ?? (panel == nil ? 280 : 330))
+            let usable = screen.visibleFrame
+            let limit = min(usable.height - shelf.frame.height, max(80, panel?.height ?? 480))
+            content = AnyView(ExtensionPanel(id: key, store: extensions, dismiss: dismiss) { [weak self, weak shelf] height in
+                guard let self, let shelf, let current = self.openPopup, current.id == popupID else { return }
+                var frame = current.panel.frame
+                frame.size.height = min(limit, max(48, height + 28))
+                frame.origin.y = BarLayout.popupY(for: shelf.frame, in: usable, height: frame.height)
+                if frame != current.panel.frame {
+                    current.panel.setFrame(frame, display: true)
+                    self.updateMeetingPanel()
+                }
+            })
+            extensions.setVisible(true, id: key)
+        case .files:
+            guard !catalog.isPresenting else { return }
+            content = AnyView(FileShelfPopup(files: files, dismiss: dismiss))
         case .sound:
             content = AnyView(SoundPopup(catalog: catalog, dismiss: dismiss))
         }
 
         let usable = screen.visibleFrame
         let size = CGSize(width: min(preferredSize.width, usable.width), height: min(preferredSize.height, usable.height))
-        let control = kind == .drawer ? "launcher" : (kind == .sound ? "sound" : "clock")
+        let control = switch kind {
+        case .drawer: "launcher"
+        case .plugin(let key): key
+        case .files: "files"
+        case .sound: "sound"
+        case .calendar, .meeting: "clock"
+        }
         let x = extensions.leading.contains(control) ? shelf.frame.minX : shelf.frame.maxX - size.width
         let y = BarLayout.popupY(for: shelf.frame, in: usable, height: size.height)
         let frame = CGRect(x: max(usable.minX, x), y: max(usable.minY, y), width: size.width, height: size.height)
         let panel = ShelfPopupPanel(contentRect: frame, dismiss: dismiss)
         if shelf.overlay { panel.collectionBehavior = .taskbarOverlay }
-        let view = PopupContentView(content: content, focus: panel.focus).padding(14)
-            .frame(width: size.width, height: size.height, alignment: .topLeading)
-            .modifier(ShelfSurface(cornerRadius: 16))
-        panel.contentView = NSHostingView(rootView: view)
         panel.delegate = self
         openPopup = (popupID, kind, id, panel)
+        let contentView = PopupContentView(content: content, focus: panel.focus).padding(14)
+        if case .plugin = kind {
+            let host = NSHostingView(rootView: contentView.modifier(ShelfSurface(cornerRadius: 16)))
+            host.sizingOptions = []
+            panel.contentView = host
+        } else {
+            panel.contentView = NSHostingView(rootView: contentView
+                .frame(width: size.width, height: size.height, alignment: .topLeading)
+                .modifier(ShelfSurface(cornerRadius: 16)))
+        }
         panel.makeKeyAndOrderFront(nil)
         updateMeetingPanel()
     }
@@ -547,7 +600,9 @@ final class ScreenPanels: NSObject, NSWindowDelegate {
 
     private func closePopup() {
         let panel = openPopup?.panel
+        let kind = openPopup?.kind
         openPopup = nil
+        if case .plugin(let key) = kind { extensions.setVisible(false, id: key) }
         panel?.delegate = nil
         panel?.orderOut(nil)
         if panel != nil { updateMeetingPanel() }

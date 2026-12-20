@@ -1,5 +1,7 @@
 import SwiftUI
 import Combine
+import EventKit
+import UserNotifications
 
 struct InstalledExtension: Identifiable {
     let id: String
@@ -13,6 +15,12 @@ struct InstalledExtension: Identifiable {
     var observed: Set<String> = []
     var log: [String] = []
     var error: String?
+    var state: [String: String] = [:]
+    var events: Set<String> = []
+    var visible = false
+    var requiredAccess: Set<String> {
+        Set((manifest?.permissions ?? []).filter(ExtensionAccess.privileged))
+    }
     var nextRun = Date.distantPast
     var name: String { manifest?.name ?? file.deletingPathExtension().lastPathComponent }
     var builtIn: Bool { id.hasPrefix("builtin.") }
@@ -22,9 +30,11 @@ struct InstalledExtension: Identifiable {
 
 @MainActor
 final class ExtensionStore: ObservableObject {
-    static let defaultOrder = ["launcher", "windows", "pins", "builtin.codex", "builtin.claude", "sound", "clock"]
+    // Keep old preference keys and placement when upgrading from native indicators.
+    private static let legacyIndicators = [("builtin.codex", "showCodex"), ("builtin.claude", "showClaude")]
+    static let defaultOrder = ["launcher", "windows", "pins"] + legacyIndicators.map(\.0) + ["files", "sound", "clock"]
     static let nativeNames = ["launcher": "Applications", "windows": "Windows", "pins": "Pinned shortcuts",
-                              "sound": "Audio mixer", "clock": "Clock and calendar"]
+                              "files": "File Shelf", "sound": "Audio mixer", "clock": "Clock and calendar"]
     static let directory = FileManager.default.homeDirectoryForCurrentUser.appending(path: ".config/taskbar/extensions")
 
     @Published private(set) var plugins: [String: InstalledExtension] = [:]
@@ -32,21 +42,33 @@ final class ExtensionStore: ObservableObject {
     @Published var message: String?
     let directory: URL
     private let defaults: UserDefaults
-    private let usage: UsageIndicators
-    private var readings: AnyCancellable?
+    let closePanel = PassthroughSubject<String, Never>()
+    var windowSnapshot: () -> String = { "[]" }
+    var activateWindow: (String) -> Void = { _ in }
+    private var shortcutMonitor: Any?
+    private var calendarObserver: EKEventStore?
+    private var started = false
+    private var subscriptions = Set<AnyCancellable>()
+    private var watches: [String: FileChanges] = [:]
     private let files = FileChanges()
     private var discovery: Task<Void, Never>?
     private var wakeup: AnyCancellable?
     private var rediscover = false
     private var removalRevision = 0
     private var jobs: [String: Task<Void, Never>] = [:]
-    private var pending: [String: ArraySlice<String>] = [:]
+    private struct Invocation: Equatable {
+        let action: String
+        let payload: String
+    }
+    private var pending: [String: ArraySlice<Invocation>] = [:]
 
-    init(usage: UsageIndicators, directory: URL = ExtensionStore.directory, defaults: UserDefaults = .standard) {
-        self.usage = usage
+    init(directory: URL = ExtensionStore.directory, defaults: UserDefaults = .standard) {
         self.directory = directory
         self.defaults = defaults
         order = defaults.stringArray(forKey: "barOrder") ?? Self.defaultOrder
+        if !order.contains("files") {
+            order.insert("files", at: order.firstIndex(of: "sound") ?? order.endIndex)
+        }
     }
 
     var installed: [InstalledExtension] { order.compactMap { plugins[$0] } }
@@ -54,21 +76,66 @@ final class ExtensionStore: ObservableObject {
     var trailing: [String] { Array(order.drop(while: { $0 != "windows" }).dropFirst()) }
 
     func start() {
-        guard readings == nil else { return }
-        let changes = usage.$codex.map { _ in "codex" }.merge(with: usage.$claude.map { _ in "claude" })
-        readings = changes.receive(on: RunLoop.main).sink { [weak self] name in
-            guard let self else { return }
-            for plugin in installed where plugin.enabled && plugin.manifest != nil && plugin.error == nil &&
-                (plugin.id == "builtin." + name || plugin.observed.contains("usage:" + name)) {
-                requestRender(plugin.id)
-            }
-            schedule()
+        guard !started else { return }
+        started = true
+        let workspace = NSWorkspace.shared.notificationCenter
+        for (center, notification, event) in [
+            (workspace, NSWorkspace.didActivateApplicationNotification, "apps"),
+            (workspace, NSWorkspace.didLaunchApplicationNotification, "apps"),
+            (workspace, NSWorkspace.didTerminateApplicationNotification, "apps"),
+            (workspace, NSWorkspace.didWakeNotification, "wake"),
+            (workspace, NSWorkspace.activeSpaceDidChangeNotification, "space"),
+            (NotificationCenter.default, Notification.Name.EKEventStoreChanged, "calendar"),
+            (NotificationCenter.default, Notification.Name.NSCalendarDayChanged, "day")
+        ] {
+            center.publisher(for: notification).receive(on: RunLoop.main)
+                .sink { [weak self] _ in self?.emit(event) }.store(in: &subscriptions)
         }
         discoverChanges()
     }
 
+    func emit(_ event: String) {
+        for plugin in installed where plugin.enabled && plugin.events.contains(event) {
+            run(plugin.id, action: "event:" + event)
+        }
+    }
+
+    private func updateObservers() {
+        let events = Set(plugins.values.filter(\.enabled).flatMap(\.events))
+        if events.contains("calendar") && EKEventStore.authorizationStatus(for: .event) == .fullAccess {
+            if calendarObserver == nil { calendarObserver = EKEventStore() }
+        } else { calendarObserver = nil }
+        if events.contains(where: { $0.hasPrefix("shortcut:") }) {
+            if shortcutMonitor == nil {
+                shortcutMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] key in
+                    MainActor.assumeIsolated {
+                        guard !key.isARepeat, let chord = Self.shortcut(key) else { return }
+                        self?.emit("shortcut:" + chord)
+                    }
+                }
+            }
+        } else { removeShortcuts() }
+    }
+
+    private func removeShortcuts() {
+        if let shortcutMonitor { NSEvent.removeMonitor(shortcutMonitor) }
+        shortcutMonitor = nil
+    }
+
+    static func shortcut(_ event: NSEvent) -> String? {
+        let flags = event.modifierFlags
+        guard flags.contains(.control) || flags.contains(.command),
+              let key = event.charactersIgnoringModifiers?.lowercased(), key.count == 1 else { return nil }
+        var modifiers: [String] = []
+        if flags.contains(.control) { modifiers.append("ctrl") }
+        if flags.contains(.option) { modifiers.append("alt") }
+        if flags.contains(.shift) { modifiers.append("shift") }
+        if flags.contains(.command) { modifiers.append("cmd") }
+        return (modifiers + [key]).joined(separator: "+")
+    }
+
     private func discoverChanges() {
-        guard readings != nil else { return }
+        guard started else { return }
         guard discovery == nil else { rediscover = true; return }
         let revision = removalRevision
         discovery = Task { [weak self, directory] in
@@ -84,6 +151,7 @@ final class ExtensionStore: ObservableObject {
             for script in result.scripts where script.id.hasPrefix("local.") {
                 paths.insert(script.file)
                 paths.insert(script.file.deletingLastPathComponent())
+                paths.formUnion(script.dependencies)
             }
             // Close the gap between discovering a new path and subscribing to it.
             if files.watch(paths, changed: { [weak self] in self?.discoverChanges() }) {
@@ -100,7 +168,12 @@ final class ExtensionStore: ObservableObject {
         discovery = nil
         rediscover = false
         wakeup = nil
-        readings = nil
+        started = false
+        removeShortcuts()
+        calendarObserver = nil
+        subscriptions.removeAll()
+        watches.values.forEach { $0.stop() }
+        watches.removeAll()
         for job in jobs.values { job.cancel() }
         jobs.removeAll()
         pending.removeAll()
@@ -111,6 +184,7 @@ final class ExtensionStore: ObservableObject {
         let file: URL
         let source: String
         let error: String?
+        var dependencies: Set<URL> = []
     }
 
     private nonisolated static func discover(_ directory: URL) -> (scripts: [Script], localAvailable: Bool) {
@@ -123,7 +197,10 @@ final class ExtensionStore: ObservableObject {
         } catch {
             local = nil
         }
-        var files = ["codex", "claude"].map { ("builtin." + $0, ExtensionResources.directory.appending(path: $0 + ".js")) }
+        let bundled = (try? FileManager.default.contentsOfDirectory(at: ExtensionResources.directory,
+            includingPropertiesForKeys: nil)) ?? []
+        var files = bundled.filter { $0.pathExtension == "js" && !["starter.js", "runtime.js"].contains($0.lastPathComponent) }
+            .sorted { $0.path < $1.path }.map { ("builtin." + $0.deletingPathExtension().lastPathComponent, $0) }
         for url in (local ?? []).sorted(by: { $0.path < $1.path }) {
             if url.pathExtension == "js" {
                 files.append(("local." + url.lastPathComponent, url))
@@ -134,27 +211,28 @@ final class ExtensionStore: ObservableObject {
             }
         }
         let scripts = files.map { id, file in
+            var dependencies: Set<URL> = []
             do {
-                let info = try file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
-                guard info.isRegularFile == true, info.isSymbolicLink != true, let size = info.fileSize, size <= 131072 else {
-                    return Script(id: id, file: file, source: "", error: "Use a regular JavaScript file up to 128 KB.")
-                }
-                return Script(id: id, file: file, source: try String(contentsOf: file, encoding: .utf8), error: nil)
+                let source = try ExtensionResources.source(file, id: id) { dependencies.insert($0) }
+                return Script(id: id, file: file, source: source, error: nil, dependencies: dependencies)
             } catch {
-                return Script(id: id, file: file, source: "", error: error.localizedDescription)
+                return Script(id: id, file: file, source: "", error: error.localizedDescription, dependencies: dependencies)
             }
         }
         return (scripts, local != nil)
     }
 
     private func cancel(_ id: String) {
+        watches.removeValue(forKey: id)?.stop()
         jobs.removeValue(forKey: id)?.cancel()
         pending.removeValue(forKey: id)
     }
 
     private func uninstall(_ id: String) {
         cancel(id)
-        plugins.removeValue(forKey: id)
+        if plugins.removeValue(forKey: id)?.item?.published != nil { notifyConsumers(id) }
+        updateObservers()
+        defaults.removeObject(forKey: "extension.grants." + id)
         defaults.removeObject(forKey: enabledKey(id))
         defaults.removeObject(forKey: "extension.present." + id)
         defaults.removeObject(forKey: "extension.displays." + id)
@@ -200,11 +278,13 @@ final class ExtensionStore: ObservableObject {
             let id = file.id
             if let plugin = plugins[id], plugin.source == file.source, file.error == nil || file.error == plugin.error { continue }
             cancel(id)
+            if plugins[id]?.item?.published != nil { notifyConsumers(id) }
             plugins[id] = InstalledExtension(id: id, file: file.file, source: file.source,
                 enabled: defaults.bool(forKey: enabledKey(id)),
                 allDisplays: defaults.bool(forKey: "extension.displays." + id),
                 present: defaults.bool(forKey: "extension.present." + id), error: file.error)
         }
+        updateObservers()
         let available = Set(Self.nativeNames.keys).union(ids)
         var seen = Set<String>()
         var next = (order + Self.defaultOrder).filter { available.contains($0) && seen.insert($0).inserted }
@@ -233,22 +313,28 @@ final class ExtensionStore: ObservableObject {
     }
 
     private func enabledKey(_ id: String) -> String {
-        switch id {
-        case "builtin.codex": UsageOptions.codexKey
-        case "builtin.claude": UsageOptions.claudeKey
-        default: "extension.enabled." + id
-        }
+        Self.legacyIndicators.first { $0.0 == id }?.1 ?? "extension.enabled." + id
     }
 
-    func setEnabled(_ enabled: Bool, id: String) {
+    func setEnabled(_ enabled: Bool, id: String, approving: Set<String> = []) {
         guard var plugin = plugins[id] else { return }
+        if enabled {
+            guard plugin.manifest != nil, plugin.builtIn || plugin.requiredAccess == approving else { return }
+            defaults.set(Array(plugin.requiredAccess), forKey: "extension.grants." + id)
+        } else {
+            defaults.removeObject(forKey: "extension.grants." + id)
+        }
         defaults.set(enabled, forKey: enabledKey(id))
         cancel(id)
         plugin.enabled = enabled
         plugin.item = nil
+        plugin.state = [:]
+        plugin.events = []
+        plugin.visible = false
         plugin.nextRun = .distantPast
         if enabled { plugin.error = nil }
         plugins[id] = plugin
+        if !enabled { updateObservers(); notifyConsumers(id) }
         schedule()
     }
 
@@ -279,9 +365,23 @@ final class ExtensionStore: ObservableObject {
         defaults.dictionary(forKey: "extension.settings." + id) as? [String: String] ?? [:]
     }
 
-    func saveSettings(_ settings: [String: String], id: String) {
-        defaults.set(settings, forKey: "extension.settings." + id)
+    func saveSettings(_ settings: [String: String], id: String) async -> Bool {
+        guard let fields = plugins[id]?.manifest?.fields else { return false }
+        var values: [String: String] = [:]
+        do {
+            for (key, value) in settings {
+                guard let field = fields[key] else { continue }
+                if field.type == "secret" {
+                    try await ExtensionSecrets.write(value, id: id, key: key)
+                } else { values[key] = value }
+            }
+        } catch { message = error.localizedDescription; return false }
+        guard fields == plugins[id]?.manifest?.fields else { return false }
+        defaults.set(values, forKey: "extension.settings." + id)
+        cancel(id)
+        plugins[id]?.state = [:]
         refresh(id)
+        return true
     }
 
     func refresh(_ id: String) {
@@ -299,23 +399,55 @@ final class ExtensionStore: ObservableObject {
         }
     }
 
-    func run(_ id: String, action: String) {
-        guard let plugin = plugins[id], plugin.enabled || action == "inspect" else { return }
+    func setVisible(_ visible: Bool, id: String) {
+        guard !visible || plugins[id]?.item?.panel != nil,
+              plugins[id]?.visible != visible, plugins[id]?.enabled == true else { return }
+        plugins[id]?.visible = visible
+        run(id, action: visible ? "event:show" : "event:hide")
+    }
+
+    private var publications: [String: String] {
+        var values: [String: String] = [:]
+        for producer in installed where producer.enabled {
+            let key = producer.builtIn ? String(producer.id.dropFirst(8)) : producer.id
+            values[key] = producer.item?.published
+        }
+        return values
+    }
+
+    private func notifyConsumers(_ id: String) {
+        let name = id.hasPrefix("builtin.") ? String(id.dropFirst(8)) : id
+        for consumer in installed where consumer.enabled && consumer.id != id && (consumer.observed.contains("usage:" + name) || consumer.observed.contains("published:" + name)) {
+            let earliest = Date().addingTimeInterval(1)
+            if let due = plugins[consumer.id]?.nextRun, due > earliest {
+                plugins[consumer.id]?.nextRun = earliest
+            }
+        }
+    }
+
+    func run(_ id: String, action: String, payload: String = "") {
+        guard let plugin = plugins[id], (plugin.enabled && plugin.manifest != nil) || action == "inspect" else { return }
         if jobs[id] != nil {
-            if action == "render" && pending[id]?.contains(action) == true { return }
-            pending[id, default: []].append(action)
+            let invocation = Invocation(action: action, payload: payload)
+            if (action == "render" || action.hasPrefix("event:")) && pending[id]?.contains(invocation) == true { return }
+            pending[id, default: []].append(invocation)
             return
         }
         let storageKey = "extension.storage." + id
         var request = ExtensionRequest(source: plugin.source, action: action)
         if action != "inspect" {
-            request.settings = settings(id)
+            request.id = id
+            request.payload = payload
+            request.visible = plugin.visible
+            request.state = plugin.state
+            request.grants = plugin.requiredAccess
+            request.settings = settings(id).filter { plugin.manifest?.fields[$0.key]?.type != "secret" }
+            if request.grants.contains("windows:read") { request.windows = windowSnapshot() }
+            request.published = publications
             request.storage = defaults.dictionary(forKey: storageKey) as? [String: String] ?? [:]
-            if plugins["builtin.codex"]?.enabled == true { request.codex = usage.codex }
-            if plugins["builtin.claude"]?.enabled == true { request.claude = usage.claude }
         }
         jobs[id] = Task { [weak self, request] in
-            let reply = await ExtensionWorker.run(request)
+            let reply = await Self.invoke(request)
             guard !Task.isCancelled, let self, var current = plugins[id] else { return }
             jobs[id] = nil
             current.error = reply.error
@@ -323,23 +455,95 @@ final class ExtensionStore: ObservableObject {
             current.observed.formUnion(reply.observed)
             if action == "inspect" {
                 current.manifest = reply.manifest
+                let approved = Set(defaults.stringArray(forKey: "extension.grants." + id) ?? [])
+                if !current.builtIn && current.enabled && current.requiredAccess != approved {
+                    current.enabled = false
+                    defaults.set(false, forKey: enabledKey(id))
+                    current.error = "Access changed. Review permissions and enable again."
+                }
             } else {
                 current.item = reply.item
                 let seconds = current.manifest?.seconds ?? 60
-                // Native usage readers already publish changes on their own timers.
-                current.nextRun = current.builtIn && reply.error == nil ? .distantFuture :
-                    Date().addingTimeInterval(TimeInterval(reply.error == nil ? seconds : max(60, seconds)))
+                current.nextRun = Date().addingTimeInterval(TimeInterval(reply.error == nil ? seconds : max(60, seconds)))
+                if let time = reply.item?.refreshAt, time.isFinite {
+                    current.nextRun = min(current.nextRun, max(Date().addingTimeInterval(1), Date(timeIntervalSince1970: time / 1000)))
+                }
                 if reply.error == nil {
+                    // A provider can publish between taking a snapshot and learning about this dependency.
+                    let latest = publications
+                    for access in reply.observed where access.hasPrefix("usage:") || access.hasPrefix("published:") {
+                        let key = String(access.drop(while: { $0 != ":" }).dropFirst())
+                        if latest[key] != request.published[key] {
+                            current.nextRun = min(current.nextRun, Date().addingTimeInterval(1))
+                        }
+                    }
+                    current.events = reply.events
+                    current.state = reply.state
+                    if reply.watches.isEmpty {
+                        watches.removeValue(forKey: id)?.stop()
+                    } else {
+                        let watcher = watches[id] ?? FileChanges(background: true)
+                        watches[id] = watcher
+                        watcher.watch(reply.watches) { [weak self] in self?.run(id, action: "event:files") }
+                    }
                     if request.storage != reply.storage { defaults.set(reply.storage, forKey: storageKey) }
-                    if let url = reply.openURL { NSWorkspace.shared.open(url) }
                 }
             }
             plugins[id] = current
+            // Closing a panel can synchronously queue its hide event. It must see the latest action state.
+            if reply.error == nil && action != "inspect" {
+                for command in reply.commands { perform(command, plugin: current) }
+                if let url = reply.openURL { NSWorkspace.shared.open(url) }
+            }
+            if plugin.events != current.events || current.events.contains("calendar") { updateObservers() }
+            if current.item?.published != plugin.item?.published { notifyConsumers(id) }
             if let action = pending[id]?.popFirst() {
                 if pending[id]?.isEmpty == true { pending[id] = nil }
-                run(id, action: action)
+                run(id, action: action.action, payload: action.payload)
             }
             schedule()
+        }
+    }
+
+    @concurrent private static func invoke(_ input: ExtensionRequest) async -> ExtensionReply {
+        var request = input
+        do {
+            for capability in request.grants where capability.hasPrefix("secret:") {
+                let key = String(capability.dropFirst("secret:".count))
+                request.secrets[key] = try ExtensionSecrets.read(request.id, key)
+            }
+        } catch { return ExtensionReply(error: error.localizedDescription) }
+        guard !Task.isCancelled else { return ExtensionReply() }
+        return await ExtensionWorker.run(request)
+    }
+
+    private func perform(_ command: [String], plugin: InstalledExtension) {
+        guard command.count >= 2 else { return }
+        let value = command[1]
+        switch command[0] {
+        case "closePanel": closePanel.send(plugin.id)
+        case "copy":
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(value, forType: .string)
+        case "activate": activateWindow(value)
+        case "launch":
+            if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: value) { NSWorkspace.shared.open(url) }
+        case "openFile", "reveal":
+            guard let (url, _) = try? ExtensionAccess(grants: plugin.requiredAccess).file(value) else { return }
+            if command[0] == "reveal" { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+            else { NSWorkspace.shared.open(url) }
+        case "notify":
+            guard Bundle.main.bundleURL.pathExtension == "app" else { return }
+            let content = UNMutableNotificationContent()
+            content.title = plugin.name + " · " + value
+            content.body = command.last ?? ""
+            let center = UNUserNotificationCenter.current()
+            Task {
+                if try await center.requestAuthorization(options: [.alert]) {
+                    try await center.add(UNNotificationRequest(identifier: plugin.id, content: content, trigger: nil))
+                }
+            }
+        default: break
         }
     }
 

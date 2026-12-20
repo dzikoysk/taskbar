@@ -3,10 +3,6 @@ import CoreGraphics
 @main
 enum DisplayLayoutChecks {
     static func main() async {
-        if CommandLine.arguments.dropFirst() == ["app-server", "--listen", "stdio://"] {
-            UsageChecks.respondToClient()
-            return
-        }
         let primary = ShelfDisplay(id: 1, bounds: CGRect(x: 0, y: 0, width: 1440, height: 900), isPrimary: true)
         let external = ShelfDisplay(id: 2, bounds: CGRect(x: -1920, y: -240, width: 1920, height: 1080), isPrimary: false)
         let displays = [primary, external]
@@ -32,7 +28,6 @@ enum DisplayLayoutChecks {
         WindowInventoryChecks.run()
         await PreviewCacheChecks.run()
         WindowSlotChecks.run()
-        UsageChecks.run()
     }
 
     private static func checkTaskStrip() {

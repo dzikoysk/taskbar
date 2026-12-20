@@ -20,7 +20,7 @@ Switch directly between windows of the same app. Hover for a preview, drag to re
 - **Audio mixer** lets you turn down one app, mute another and choose a preferred microphone independently of your headphones. [Try the demo](https://taskbar.dzikoysk.net/#audio).
 - **Presentation Mode** shows only selected apps on the bar while you share your screen.
 - **Multiple displays** each show their own windows. Choose which displays show pins, the clock and other controls.
-- **JavaScript extensions** add controls and indicators, including Codex and Claude usage.
+- **JavaScript extensions** add controls and interactive panels. Try the [calendar, file browser and usage examples](Examples/Extensions).
 
 ## Installation
 

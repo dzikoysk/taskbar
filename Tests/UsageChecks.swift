@@ -14,71 +14,75 @@ enum UsageChecks {
         FileHandle.standardOutput.write(Data((response + "\n").utf8))
     }
 
-    static func run() {
-        let fixture = URL(fileURLWithPath: CommandLine.arguments[0])
-        precondition(CodexUsage.request(from: fixture) { true }?.formatted == "26%")
-        var permissionChecks = 0
-        let cancelled = CodexUsage.request(from: fixture) {
-            permissionChecks += 1
-            return permissionChecks == 1
-        }
-        precondition(permissionChecks == 2 && cancelled == nil)
-        precondition(CodexUsage.request(from: fixture) { false } == nil)
-        print("Codex: verified command exchange and opt-out before launch and during initialization.")
+    static func run() async throws {
+        let fixture = URL(fileURLWithPath: CommandLine.arguments[0]).path
+        let code = try ExtensionResources.read("codex.js")
+            .replacingOccurrences(of: "\"codex\", [\"app-server\"", with: "\"\(fixture)\", [\"app-server\"")
+        let denied = await ExtensionWorker.run(.init(source: code, action: "render"))
+        precondition(denied.item?.text == "–" && denied.observed.isEmpty, "\(denied)")
+        let codex = await ExtensionWorker.run(.init(source: code, action: "render", grants: ["process:" + fixture]))
+        precondition(codex.item?.text == "26%" && codex.item?.published != nil, "\(codex)")
+        let legacy = await ExtensionWorker.run(.init(source: """
+            taskbar.extension({name:"Legacy", render(){return {text:taskbar.usage.codex().detail}}})
+            """, action: "render", published: ["codex": codex.item!.published!]))
+        precondition(legacy.item?.text == "5h usage: 26%")
         let now = Date().timeIntervalSince1970
         let valid = #"{"used_percentage":13.6,"resets_at":\#(now + 600)}"#
         let week = #"{"used_percentage":7,"resets_at":\#(now + 86400)}"#
-        func readings(_ short: String, _ long: String) -> [UsageReading] {
+        let folder = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let history = folder.appending(path: "Claude/plan-usage-history.json")
+        let cache = folder.appending(path: "Taskbar/ClaudeUsage.json")
+        for file in [history, cache] {
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: false)
+        }
+        let source = try ExtensionResources.read("claude.js")
+            .replacingOccurrences(of: "~/Library/Application Support", with: folder.path)
+        func hook(_ short: String, _ long: String) -> ExtensionReply {
             let input = #"{"rate_limits":{"five_hour":\#(short),"seven_day":\#(long)},"other":"ignored"}"#
-            return ClaudeUsage.statusReadings(Data(input.utf8))
+            return ScriptBridge(.init(source: source, action: "hook", payload: input)).evaluate()
         }
-        let both = readings(valid, week)
-        precondition(both.map(\.formatted) == ["14%", "7%"])
-        precondition(readings("{}", week).first?.minutes == 10080)
-        precondition(readings(valid, "false").first?.minutes == 300)
-        precondition(readings("null", "null").isEmpty)
-        precondition(readings(#"{"used_percentage":101,"resets_at":\#(now + 30)}"#, "null").isEmpty)
-        precondition(ClaudeUsage.statusReadings(Data("oops".utf8)).isEmpty)
-
-        func sample(_ age: Double, version: Int = 2) -> Data {
-            let json = #"{"version":\#(version),"samples":[{"t":\#((now - age) * 1000),"u":{"fh":21,"sd":2}}]}"#
-            return Data(json.utf8)
+        let both = hook(valid, week)
+        precondition(both.hookOutput == "Claude 5h usage: 14%" && both.hookData?.contains("ignored") == false, "\(both)")
+        precondition(hook("{}", week).hookOutput == "Claude 7d usage: 7%")
+        precondition(hook(valid, "false").hookOutput == "Claude 5h usage: 14%")
+        precondition(hook("null", "null").hookData == nil)
+        precondition(hook(#"{"used_percentage":101,"resets_at":\#(now + 30)}"#, "null").hookData == nil)
+        precondition(hook("oops", "null").hookData == nil)
+        func sample(_ age: Double, version: Int = 2) -> String {
+            #"{"version":\#(version),"samples":[{"t":\#((now - age) * 1000),"u":{"fh":21,"sd":2}}]}"#
         }
-        func read(_ cache: Data?, _ history: Data?) -> UsageReading? {
-            ClaudeUsage.snapshot(cache: cache, history: history)?.current.first
+        func read(_ data: String?, _ desktop: String?) -> ExtensionItem? {
+            try! (data ?? "").write(to: cache, atomically: true, encoding: .utf8)
+            try! (desktop ?? "").write(to: history, atomically: true, encoding: .utf8)
+            let request = ExtensionRequest(source: source, action: "render", grants: ["files:read:" + folder.path + "/**"])
+            let result = ScriptBridge(request).evaluate()
+            precondition(result.error == nil && result.watches.count == 2, "\(result)")
+            return result.item
         }
-        let history = FileManager.default.temporaryDirectory.appending(component: UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: history) }
         let older = String(repeating: #",{"t":1,"u":{"fh":9}}"#, count: 220_000)
         let json = #"{"version":2,"samples":[{"t":\#((now - 60) * 1000),"u":{"fh":21}}\#(older)]}"#
-        try! Data(json.utf8).write(to: history)
-        precondition(ClaudeUsage.read(cache: history.deletingLastPathComponent(), history: history)?.current.first?.percent == 21)
-        let encoder = JSONEncoder()
-        let cached = try! encoder.encode(both)
-        precondition(read(cached, sample(60))?.percent == 13.6)
-        precondition(read(cached, nil)?.formatted == "14%")
-        precondition(read(nil, sample(60))?.percent == 21)
-        precondition(read(nil, sample(3600)) == nil)
-        precondition(!ClaudeUsage.Snapshot.stale(read(nil, sample(890))!))
-        precondition(ClaudeUsage.Snapshot.stale(read(nil, sample(901))!))
-        let desktop = ClaudeUsage.snapshot(cache: nil, history: sample(120))!.current
-        precondition(desktop.map(\.percent) == [21, 2])
-        precondition(!ClaudeUsage.Snapshot.detail(desktop).contains("Resets"))
-        let code = ClaudeUsage.snapshot(cache: cached, history: sample(20))!.current
-        precondition(code.map(\.percent) == [13.6, 7])
-        precondition(ClaudeUsage.Snapshot.detail(code).components(separatedBy: "Resets").count == 3)
-        let old = UsageReading(percent: 8, minutes: 300, resetsAt: now + 300, observedAt: now - 4000)
-        precondition(read(try! encoder.encode([old]), nil) == nil)
-        precondition(read(try! encoder.encode([old]), sample(50))?.percent == 21)
-        precondition(read(nil, sample(605_000)) == nil)
-        precondition(read(nil, sample(-3600)) == nil)
-        precondition(read(nil, sample(60, version: 3)) == nil)
-        precondition(read(Data(), Data()) == nil)
-        let expired = UsageReading(percent: 90, minutes: 300, resetsAt: now - 60, observedAt: now - 120)
-        let mixed = try! encoder.encode([expired, both[1]])
-        precondition(read(mixed, sample(180))?.percent == 7)
-        precondition(read(mixed, sample(30))?.percent == 21)
-        precondition(read(try! encoder.encode([expired]), nil) == nil)
-        print("Usage: verified short and weekly limits, resets, history fallback and malformed input.")
+        precondition(read(nil, json)?.text == "21%")
+        precondition(read(both.hookData, sample(60))?.text == "14%")
+        precondition(read(both.hookData, nil)?.text == "14%")
+        precondition(read(nil, sample(60))?.text == "21%")
+        precondition(read(nil, sample(3600))?.text == "–")
+        precondition(read(nil, sample(890))?.text == "21%")
+        precondition(read(nil, sample(901))?.text == "~21%")
+        let desktop = read(nil, sample(120))!
+        precondition(desktop.tooltip.contains("7d usage: 2%") && !desktop.tooltip.contains("Resets"))
+        let cli = read(both.hookData, sample(20))!
+        precondition(cli.tooltip.contains("7d usage: 7%") && cli.tooltip.components(separatedBy: "Resets").count == 3)
+        let old = #"[{"percent":8,"minutes":300,"resetsAt":\#(now + 300),"observedAt":\#(now - 4000)}]"#
+        precondition(read(old, nil)?.text == "–")
+        precondition(read(old, sample(50))?.text == "21%")
+        for bad in [sample(605000), sample(-3600), sample(60, version: 3), ""] {
+            precondition(read(nil, bad)?.text == "–")
+        }
+        let mixed = #"[{"percent":90,"minutes":300,"resetsAt":\#(now - 60),"observedAt":\#(now - 120)},{"percent":7,"minutes":10080,"resetsAt":\#(now + 86400),"observedAt":\#(now)}]"#
+        precondition(read(mixed, sample(180))?.text == "7%")
+        precondition(read(mixed, sample(30))?.text == "21%")
+        print("Usage plugins: verified CLI exchange, hooks, stale and expired samples, history fallback and legacy consumer.")
     }
 }
