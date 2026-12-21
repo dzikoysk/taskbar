@@ -137,6 +137,9 @@ final class WindowStore: ObservableObject {
     // Capture previews immediately, even when a window minimizes before its button appears.
     @Published private(set) var windows: [ShelfWindow] = []
     var taskWindows: [ShelfWindow] { windows.filter(\.isConfirmed) }
+    @Published private var showsAllDisplays = false
+    private var sharedOrder = SharedWindowOrder()
+    private var sharedButtons: [ShelfWindow] = []
     @Published private(set) var slots = WindowSlots(windows: [], displays: [])
     @Published private(set) var primaryDisplayID = CGMainDisplayID()
     @Published private(set) var isTrusted = AXIsProcessTrusted()
@@ -203,6 +206,17 @@ final class WindowStore: ObservableObject {
 
     func start() {
         _ = AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), 0.35)
+        let defaults = UserDefaults.standard
+        NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification, object: defaults)
+            .receive(on: RunLoop.main)
+            .map { _ in defaults.bool(forKey: SharedWindowOrder.key) }
+            .prepend(defaults.bool(forKey: SharedWindowOrder.key))
+            .sink { [weak self] enabled in
+                guard let self, self.showsAllDisplays != enabled else { return }
+                self.showsAllDisplays = enabled
+                self.publishWindows()
+            }
+            .store(in: &workspaceSubscriptions)
         NotificationCenter.default.publisher(for: windowTitleChanged)
             .compactMap { $0.object as? WindowIdentity }
             .receive(on: RunLoop.main)
@@ -679,11 +693,15 @@ final class WindowStore: ObservableObject {
     }
 
     func moveWindow(_ id: UInt64, by offset: Int, on display: CGDirectDisplayID) {
-        let windowIDs = taskWindows.filter { $0.displayID == display }.map(\.id)
-        guard let from = windowIDs.firstIndex(of: id) else { return }
-        let to = min(max(from + offset, 0), windowIDs.count - 1)
+        let buttons = panelContent(display: display, space: nil).windows
+        guard let from = buttons.firstIndex(where: { $0.id == id }) else { return }
+        let to = min(max(from + offset, 0), buttons.count - 1)
         guard to != from else { return }
-        inventory.move(id, relativeTo: windowIDs[to], after: to > from)
+        if showsAllDisplays {
+            sharedOrder.move(buttons[from], relativeTo: buttons[to], after: to > from)
+        } else {
+            inventory.move(id, relativeTo: buttons[to].id, after: to > from)
+        }
         publishWindows()
     }
 
@@ -888,6 +906,7 @@ final class WindowStore: ObservableObject {
         guard trusted else {
             observeWindowActivity(in: [])
             inventory.clear()
+            sharedOrder = SharedWindowOrder()
             desktopWindows.removeAll()
             pendingDesktopToggle = nil
             isDesktopShown = false
@@ -1043,13 +1062,19 @@ final class WindowStore: ObservableObject {
 
     func panelContent(display: CGDirectDisplayID, space: WindowSpaces.ID?) -> (windows: [ShelfWindow], slots: WindowSlots) {
         guard let space, spaces.desktop(on: display).map(spaces.barID) != spaces.barID(space) else {
+            if showsAllDisplays { return (sharedButtons, slots) }
             return (taskWindows.filter { $0.displayID == display }, slots)
         }
         let saved = inventory.savedWindows(on: spaces.barID(space), names: appNames, displays: displays).filter {
-            $0.isConfirmed && $0.displayID == display && appNames[$0.pid] != nil && isVisibleApp($0.pid)
+            $0.isConfirmed && appNames[$0.pid] != nil && isVisibleApp($0.pid)
         }
-        let combined = taskWindows.filter { $0.displayID != display } + saved
-        return (saved, WindowSlots(windows: combined, displays: displays))
+        let combined = spaces.incomingWindows(on: display, activeWindows: taskWindows, saved: saved)
+        if showsAllDisplays {
+            var incoming = sharedOrder
+            let buttons = incoming.arrange(combined, displays: displays)
+            return (buttons, WindowSlots(ordered: buttons))
+        }
+        return (saved.filter { $0.displayID == display }, WindowSlots(windows: combined, displays: displays))
     }
 
     private func publishWindows() {
@@ -1060,7 +1085,15 @@ final class WindowStore: ObservableObject {
                let active = spaces.desktop(on: display), spaces.fullScreen.contains(active) { return false }
             return isVisibleApp(window.pid)
         }
-        let nextSlots = WindowSlots(windows: next, displays: displays)
+        let nextSlots: WindowSlots
+        if showsAllDisplays {
+            inventory.pruneSharedOrder(&sharedOrder)
+            sharedButtons = sharedOrder.arrange(next, displays: displays)
+            nextSlots = WindowSlots(ordered: sharedButtons)
+        } else {
+            sharedButtons = []
+            nextSlots = WindowSlots(windows: next, displays: displays)
+        }
         if slots != nextSlots { slots = nextSlots }
         guard windows != next else { return }
         // A changing song title or terminal clock should not keep the fast timer running.

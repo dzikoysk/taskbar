@@ -52,6 +52,7 @@ struct ShelfWindow: Equatable, Identifiable {
     let isFocused: Bool
     var isConfirmed = true
     var onActiveSpace = true
+    var nativeWindow: NativeWindow?
     var captureID: CGWindowID?
     var isFullScreen = false
 }
@@ -223,6 +224,7 @@ struct WindowInventory<Identifier: WindowIdentifier>: Sendable {
                 isFocused: window.isFocused,
                 isConfirmed: window.confirmAfter == nil,
                 onActiveSpace: onActiveSpace(window.identity),
+                nativeWindow: window.identity.nativeWindow,
                 isFullScreen: window.isFullScreen
             )
         }

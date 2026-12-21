@@ -295,7 +295,7 @@ final class ScreenPanels: NSObject, NSWindowDelegate {
                         if hovered && self.openPopup == nil {
                             self.previews.show(window, icon: self.store.icon(for: window.pid), above: panel)
                         } else {
-                            self.previews.leave(window.id)
+                            self.previews.leave(window.id, from: panel)
                         }
                     },
                     toggleWindow: { [weak self] window in

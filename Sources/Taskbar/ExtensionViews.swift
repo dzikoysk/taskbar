@@ -196,7 +196,7 @@ struct LayoutSettings: View {
             case "pins": options.pins.picker("Pinned shortcuts")
             case "sound": options.sound.picker("Audio mixer")
             case "clock": options.clock.picker("Clock and calendar")
-            case "windows": Text("Flexible").font(.caption).foregroundStyle(.secondary)
+            case "windows": options.windowDisplayPicker
             default:
                 if let plugin = store.plugins[id] {
                     if plugin.enabled {

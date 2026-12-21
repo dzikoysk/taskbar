@@ -24,6 +24,7 @@ swiftc \
     -module-cache-path "$root/.build/window-checks-cache" \
     Sources/Taskbar/DisplayLayout.swift \
     Sources/Taskbar/WindowInventory.swift \
+    Sources/Taskbar/WindowSpaces.swift \
     Sources/Taskbar/WindowSlots.swift \
     Sources/Taskbar/PreviewWindowMatch.swift \
     Sources/Taskbar/PreviewCache.swift \

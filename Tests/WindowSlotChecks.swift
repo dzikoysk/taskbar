@@ -20,6 +20,39 @@ enum WindowSlotChecks {
         var pending = window(66, 1)
         pending.isConfirmed = false
         precondition(WindowSlots(windows: [pending] + windows, displays: displays) == slots)
+        var shared = SharedWindowOrder()
+        let initial = shared.arrange([pending] + windows, displays: displays)
+        precondition(WindowSlots(ordered: initial) == slots)
+        shared.move(initial[2], relativeTo: initial[0], after: false)
+        let mirrored = shared.arrange(windows, displays: displays)
+        precondition(mirrored.map(\.id) == [33, 11, 22, 44])
+        precondition(mirrored.first?.displayID == 2 && mirrored[2].isMinimized)
+        precondition(WindowSlots(ordered: mirrored).target(1) == 33)
+        precondition(WindowSlots(windows: windows, displays: displays) == slots)
+        shared.move(mirrored[0], relativeTo: mirrored[2], after: true)
+        precondition(shared.arrange(windows, displays: [primary]).map(\.id) == [11, 22])
+        precondition(shared.arrange(windows, displays: displays).map(\.id) == [11, 22, 33, 44])
+
+        let separate = WindowSpaces(active: [1, 2], known: [1, 2, 3])
+        let saved = [window(77, 1), window(88, 2)]
+        let incoming = separate.incomingWindows(on: 1, activeWindows: initial, saved: saved)
+        precondition(shared.arrange(incoming, displays: displays).map(\.id) == [33, 44, 77])
+        let linked = WindowSpaces(active: [1], known: [1, 2])
+        for display in [primary, left] {
+            precondition(linked.incomingWindows(on: display.id, activeWindows: initial, saved: saved) == saved)
+        }
+        var original = window(90, 2)
+        original.nativeWindow = NativeWindow(pid: original.pid, number: 42)
+        var replacement = window(91, 1)
+        replacement.nativeWindow = original.nativeWindow
+        _ = shared.arrange([original] + windows, displays: displays)
+        shared.move(original, relativeTo: initial[0], after: false)
+        shared.retain(native: [original.nativeWindow!], ids: [11, 22, 33, 44])
+        precondition(shared.arrange([replacement] + windows, displays: displays).first?.id == 91)
+        shared.retain(native: [], ids: [11, 22, 33, 44])
+        precondition(shared.arrange([replacement] + windows, displays: displays).last?.id == 91)
+        print("Shared buttons: verified ordering, slots, display removal, Spaces and wake recovery.")
+
         let moved = WindowSlots(windows: windows.reversed(), displays: displays)
         precondition(moved.number(for: 11) == 2 && moved.number(for: 22) == 1)
         let switched = WindowSlots(windows: windows, displays: [

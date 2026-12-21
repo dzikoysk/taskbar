@@ -105,6 +105,16 @@ struct BarOptions: DynamicProperty {
     var desktop = ControlPlacement("showDesktopButton")
     @AppStorage(LauncherShortcut.key) var launcherShortcut = LauncherShortcut.read(from: .standard)
     @AppStorage(ShortcutPreferences.delayKey) var numberDelay = ShortcutPreferences.defaultDelay
+    @AppStorage(SharedWindowOrder.key) var showsAllDisplays = false
+
+    var windowDisplayPicker: some View {
+        Picker("Show window buttons from", selection: $showsAllDisplays) {
+            Text("Current display").tag(false)
+            Text("All displays").tag(true)
+        }
+        .labelsHidden().pickerStyle(.menu).controlSize(.small).frame(width: 144)
+    }
+
     @AppStorage(SlotMode.key) var slotMode = SlotMode.off
     @AppStorage("windowThumbnails") var thumbnails = true
     @AppStorage("fitWindows") var fit = true
@@ -514,6 +524,12 @@ struct AppearanceSettings: View {
             if !setup {
                 Divider()
                 Text("Taskbar controls").font(.headline)
+                HStack(spacing: 10) {
+                    Image(systemName: "display.2").frame(width: 18).foregroundStyle(.secondary)
+                    Text("Show window buttons from")
+                    Spacer()
+                    options.windowDisplayPicker
+                }
                 shortcut("Applications button", symbol: colors.launcherIcon.rawValue, placement: options.launcher)
                 shortcut("Pinned shortcuts", symbol: "pin", placement: options.pins) {
                     Toggle("Transparent logos", isOn: options.$monochromePins)
@@ -524,10 +540,6 @@ struct AppearanceSettings: View {
                 shortcut("Audio mixer", symbol: "speaker.wave.2", placement: options.sound)
                 shortcut("Clock and calendar", symbol: "clock", placement: options.clock)
                 shortcut("Show Desktop", symbol: "macwindow", placement: options.desktop)
-                Label("Other displays share these settings. Window buttons stay on their own display.", systemImage: "display.2")
-                    .foregroundStyle(.secondary)
-                    .font(.callout)
-                    .fixedSize(horizontal: false, vertical: true)
             }
             Divider()
             barStyle

@@ -135,6 +135,13 @@ struct WindowSpaces: Sendable, Equatable {
         return byDisplay[display] ?? onlyActive
     }
 
+    func incomingWindows(on display: CGDirectDisplayID, activeWindows: [ShelfWindow],
+                         saved: [ShelfWindow]) -> [ShelfWindow] {
+        // With separate Spaces disabled, all screens switch together.
+        if active.count == 1 { return saved }
+        return activeWindows.filter { $0.displayID != display } + saved.filter { $0.displayID == display }
+    }
+
     func keepsPanel(space: ID?, on display: CGDirectDisplayID) -> Bool {
         guard desktop(on: display) != nil else { return space == nil }
         guard let space, !fullScreen.contains(space) else { return false }
@@ -195,6 +202,12 @@ struct SpaceInventory<Key: WindowIdentifier>: Sendable {
             inventories[id]?.retainCached(validated[id] ?? [])
         }
         active = bars
+    }
+
+    func pruneSharedOrder(_ order: inout SharedWindowOrder) {
+        let native = Set(inventories.values.flatMap(\.orderedWindows))
+        let ids = Set(inventories.values.flatMap { $0.windowIDs + $0.pendingPreviewIDs })
+        order.retain(native: native, ids: ids)
     }
 
     func orderedWindows(in spaces: WindowSpaces) -> Set<NativeWindow> {

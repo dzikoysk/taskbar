@@ -6,6 +6,7 @@ import SwiftUI
 @MainActor
 final class WindowPreviews {
     private var windowID: UInt64?
+    private weak var sourcePanel: NSPanel?
     private var pending: Task<Void, Never>?
     private var dismissal: Task<Void, Never>?
     private var panel: NSPanel?
@@ -75,13 +76,14 @@ final class WindowPreviews {
 
     func show(_ window: ShelfWindow, icon: NSImage, above shelf: NSPanel) {
         _ = checkCaptureAccess()
-        if windowID == window.id, panel != nil {
+        if windowID == window.id, sourcePanel === shelf, panel != nil {
             dismissal?.cancel()
             return
         }
         dismiss()
         guard NSEvent.pressedMouseButtons == 0 else { return }
         windowID = window.id
+        sourcePanel = shelf
         let anchor = NSEvent.mouseLocation.x
         pending = Task { [weak self, weak shelf] in
             try? await Task.sleep(for: .milliseconds(350))
@@ -149,8 +151,8 @@ final class WindowPreviews {
         return allowed
     }
 
-    func leave(_ id: UInt64) {
-        guard windowID == id else { return }
+    func leave(_ id: UInt64, from shelf: NSPanel) {
+        guard sourcePanel === shelf, windowID == id else { return }
         guard panel != nil else { dismiss(); return }
         scheduleDismissal(for: id)
     }
@@ -158,6 +160,7 @@ final class WindowPreviews {
     func dismiss() {
         cache.onFrame = nil
         self.windowID = nil
+        sourcePanel = nil
         pending?.cancel()
         pending = nil
         dismissal?.cancel()
@@ -212,8 +215,8 @@ final class WindowPreviews {
         .padding(9)
         .frame(width: size.width, height: size.height, alignment: .topLeading)
         .contentShape(.rect)
-        .onHover { [weak self] over in
-            guard self?.windowID == window.id else { return }
+        .onHover { [weak self, weak panel] over in
+            guard self?.panel === panel, self?.windowID == window.id else { return }
             if over { self?.dismissal?.cancel() }
             else { self?.scheduleDismissal(for: window.id) }
         }
