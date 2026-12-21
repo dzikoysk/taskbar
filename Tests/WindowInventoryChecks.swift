@@ -2,6 +2,7 @@ import CoreGraphics
 
 enum WindowInventoryChecks {
     private struct Identity: WindowIdentifier {
+        var number: CGWindowID? = nil
         let pid: pid_t
         let window: Int
     }
@@ -63,6 +64,37 @@ enum WindowInventoryChecks {
         timing.clear()
         precondition(sample(4, [main]).first?.isConfirmed == false)
         print("Window timing: verified one-second confirmation, short popups, early minimize and scan gaps.")
+
+        let browser = Identity(number: 123, pid: 51, window: 2)
+        let replacement = Identity(number: 123, pid: 51, window: 3)
+        let native = browser.nativeWindow!
+        var wake = WindowInventory<Identity>()
+        wake.reconcile([main, observe(browser)], unreachable: [], at: 0, confirmImmediately: true)
+        let oldID = wake.id(for: browser)!
+        wake.move(oldID, relativeTo: wake.id(for: first)!, after: false)
+        let reordered = wake
+        func visibleIDs() -> [UInt64] { wake.windows(names: names, displays: displays).map(\.id) }
+        let mainID = wake.id(for: first)!
+        precondition(visibleIDs() == [oldID, mainID])
+        wake.reconcile([main], unreachable: [], at: 300, running: [50, 51], surviving: [native])
+        precondition(visibleIDs() == [mainID] && wake.identity(for: oldID) == nil)
+        wake.reconcile([main], unreachable: [], at: 305.5, running: [50, 51], surviving: [native])
+        precondition(wake.pendingPreviewIDs.isEmpty && visibleIDs() == [mainID])
+        wake.reconcile([main, observe(browser)], unreachable: [], at: 306)
+        precondition(visibleIDs() == [wake.id(for: browser)!, mainID] && wake.id(for: browser) != oldID)
+
+        wake = reordered
+        wake.reconcile([main, observe(replacement)], unreachable: [], at: 301, running: [50, 51])
+        precondition(visibleIDs() == [wake.id(for: replacement)!, mainID] && wake.identity(for: oldID) == nil)
+        wake = reordered
+        wake.reconcile([main], unreachable: [], at: 300, running: [50], surviving: [native])
+        wake.reconcile([main, observe(replacement)], unreachable: [], at: 310)
+        precondition(visibleIDs() == [wake.id(for: replacement)!, mainID])
+        wake = reordered
+        wake.reconcile([main], unreachable: [], at: 300, running: [50])
+        wake.reconcile([main, observe(replacement)], unreachable: [], at: 310)
+        precondition(visibleIDs() == [mainID, wake.id(for: replacement)!])
+        print("Window order: verified delayed wake, AX replacement, process omission and closure.")
 
         let initial = inventory.windows(names: names, displays: displays)
         precondition(initial.map(\.appName) == ["Editor", "Editor", "Terminal"])

@@ -44,6 +44,7 @@ private struct ScanResult {
     let spaces: WindowSpaces
     var confirmedOpen: [WindowSpaces.ID: Set<WindowIdentity>] = [:]
     var unreachable: Set<pid_t> = []
+    var surviving: Set<NativeWindow> = []
 }
 
 private struct WindowFit: Equatable {
@@ -959,7 +960,7 @@ final class WindowStore: ObservableObject {
         let visibleApps = Set(names.keys.filter { isVisibleApp($0) })
         if refreshTimer != nil { observeWindowActivity(in: visibleApps) }
         inventory.reconcile(result.windows, spaces: spaces, unreachable: result.unreachable, at: ProcessInfo.processInfo.systemUptime,
-                            running: visibleApps)
+                            running: visibleApps, surviving: result.surviving)
         appNames = names
         icons = icons.filter { names[$0.key] != nil }
         publishWindows()
@@ -1125,12 +1126,12 @@ final class WindowStore: ObservableObject {
             let linked = inventory.linkedWindows(in: result.spaces, excluding: result.unreachable)
             for (bar, cached, minimized) in linked where !found.contains(cached) {
                 guard apps.contains(where: { $0.pid == cached.pid }), let number = cached.number,
-                      observed[cached.pid]?.contains(number) != true else { continue }
+                      observed[cached.pid]?.contains(number) != true,
+                      WindowSpaces.windowID(cached.element) == number else { continue }
                 let memberships = WindowSpaces.spaces(for: number)
                 var owner = result.spaces.linkedSpace(for: number, memberships: memberships, previous: bar)
                 // On exit fs_wid disappears before the desktop membership returns.
-                if owner == nil, memberships.isEmpty, inventory.lastScan.fullScreen.contains(cached.space),
-                   WindowSpaces.windowID(cached.element) == number {
+                if owner == nil, memberships.isEmpty, inventory.lastScan.fullScreen.contains(cached.space) {
                     owner = current.fullScreen.contains(cached.space) ? cached.space : bar
                 }
                 guard let space = owner, eligible.contains(space) else { continue }
@@ -1141,7 +1142,31 @@ final class WindowStore: ObservableObject {
                                                      space: space, isFullScreen: current.fullScreen.contains(space)))
             }
         }
+        if let taskbar {
+            let ordered = taskbar.inventory.orderedWindows(in: result.spaces)
+            let absent = ordered.subtracting(result.windows.compactMap { $0.identity.nativeWindow })
+            if !absent.isEmpty {
+                result.surviving = survivingWindows(absent)
+            }
+        }
         return result
+    }
+
+    nonisolated private static func survivingWindows(_ absent: Set<NativeWindow>) -> Set<NativeWindow> {
+        // Core Graphics expects raw window IDs in a CFArray without object callbacks.
+        var ids = absent.map { UnsafeRawPointer(bitPattern: UInt($0.number)) }
+        guard let query = CFArrayCreate(nil, &ids, ids.count, nil),
+              let list = CGWindowListCreateDescriptionFromArray(query) as? [[String: Any]] else {
+            return absent
+        }
+        var surviving = Set<NativeWindow>()
+        for item in list {
+            guard let pid = item[kCGWindowOwnerPID as String] as? pid_t,
+                  let number = item[kCGWindowNumber as String] as? CGWindowID else { continue }
+            let window = NativeWindow(pid: pid, number: number)
+            if absent.contains(window) { surviving.insert(window) }
+        }
+        return surviving
     }
 
     nonisolated private static func attribute<Value>(_ element: AXUIElement, _ name: String) -> Value? {

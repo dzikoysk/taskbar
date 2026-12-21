@@ -14,8 +14,21 @@ struct WindowPolling {
     }
 }
 
+struct NativeWindow: Hashable, Sendable {
+    let pid: pid_t
+    let number: CGWindowID
+}
+
 protocol WindowIdentifier: Hashable, Sendable {
     var pid: pid_t { get }
+    var number: CGWindowID? { get }
+}
+
+extension WindowIdentifier {
+    var nativeWindow: NativeWindow? {
+        guard let number, number != kCGNullWindowID else { return nil }
+        return NativeWindow(pid: pid, number: number)
+    }
 }
 
 struct WindowSnapshot<Identifier: WindowIdentifier> {
@@ -63,18 +76,36 @@ struct WindowInventory<Identifier: WindowIdentifier>: Sendable {
     // Keep only the identity for brief gaps in AX lists. Missing windows must not
     // be actionable or occupy a slot while waiting for the next scan.
     private var missing: [Identifier: (id: UInt64, until: TimeInterval, confirmed: Bool)] = [:]
-    private var order: [Identifier] = []
+    // Only the position survives a replaced AX handle. Actions and previews
+    // must still resolve through the current entry and its own ID.
+    private enum Position: Hashable {
+        case native(NativeWindow)
+        case accessibility(Identifier)
+
+        init(_ key: Identifier) {
+            self = key.nativeWindow.map(Self.native) ?? .accessibility(key)
+        }
+    }
+    private var order: [Position] = []
+    var orderedWindows: [NativeWindow] {
+        order.compactMap { if case let .native(window) = $0 { window } else { nil } }
+    }
 
     var pendingPreviewIDs: Set<UInt64> { Set(missing.values.map(\.id)) }
 
     mutating func reconcile(
         _ windows: [WindowSnapshot<Identifier>], unreachable: Set<pid_t>, at time: TimeInterval,
-        running: Set<pid_t> = [], confirmImmediately: Bool = false
+        running: Set<pid_t> = [], confirmImmediately: Bool = false, surviving: Set<NativeWindow> = []
     ) {
         missing = missing.filter { running.contains($0.key.pid) && $0.value.until > time }
-        order.removeAll { entries[$0] == nil && missing[$0] == nil }
+
         var next: [Identifier: Entry] = [:]
-        for window in windows where next[window.identity] == nil {
+        var ordered = Set(order)
+        var seen = Set<Position>()
+        for window in windows {
+            let position = Position(window.identity)
+            guard next[window.identity] == nil, seen.insert(position).inserted else { continue }
+            if ordered.insert(position).inserted { order.append(position) }
             var entry: Entry
             if let existing = entries[window.identity] {
                 entry = existing
@@ -87,7 +118,6 @@ struct WindowInventory<Identifier: WindowIdentifier>: Sendable {
             } else {
                 nextID += 1
                 entry = Entry(id: nextID, identity: window.identity, confirmAfter: time + 1)
-                order.append(window.identity)
             }
             if confirmImmediately { entry.confirmAfter = nil }
             entry.identity = window.identity
@@ -103,7 +133,7 @@ struct WindowInventory<Identifier: WindowIdentifier>: Sendable {
         }
         for (identity, var entry) in entries where next[identity] == nil && unreachable.contains(identity.pid) {
             let since = entry.unavailableSince ?? time
-            guard time - since < 3 else { continue }
+            guard time - since < 3, seen.insert(Position(identity)).inserted else { continue }
             entry.unavailableSince = since
             entry.isFocused = false
             next[identity] = entry
@@ -113,14 +143,19 @@ struct WindowInventory<Identifier: WindowIdentifier>: Sendable {
             if expiry > time { missing[identity] = (entry.id, expiry, entry.confirmAfter == nil) }
         }
         entries = next
-        order.removeAll { entries[$0] == nil && missing[$0] == nil }
+        seen.formUnion(missing.keys.map(Position.init))
+        seen.formUnion(surviving.map(Position.native))
+        order.removeAll { !seen.contains($0) }
     }
 
     var identities: [Identifier] { entries.values.map(\.identity) }
 
     mutating func retainCached(_ valid: Set<Identifier>) {
         entries = entries.filter { valid.contains($0.key) }
-        order.removeAll { entries[$0] == nil && missing[$0] == nil }
+        order.removeAll {
+            guard case let .accessibility(key) = $0 else { return false }
+            return entries[key] == nil && missing[key] == nil
+        }
     }
 
     mutating func clear() {
@@ -130,8 +165,9 @@ struct WindowInventory<Identifier: WindowIdentifier>: Sendable {
     }
 
     mutating func move(_ source: UInt64, relativeTo target: UInt64, after: Bool) {
-        guard source != target, let from = order.firstIndex(where: { entries[$0]?.id == source }),
-              let to = order.firstIndex(where: { entries[$0]?.id == target }) else { return }
+        guard source != target, let sourceKey = identity(for: source), let targetKey = identity(for: target),
+              let from = order.firstIndex(of: Position(sourceKey)),
+              let to = order.firstIndex(of: Position(targetKey)) else { return }
         let identity = order.remove(at: from)
         let targetIndex = from < to ? to - 1 : to
         order.insert(identity, at: after ? targetIndex + 1 : targetIndex)
@@ -162,8 +198,9 @@ struct WindowInventory<Identifier: WindowIdentifier>: Sendable {
     mutating func windows(names: [pid_t: String], displays: [ShelfDisplay],
                           onActiveSpace: (Identifier) -> Bool = { _ in true }) -> [ShelfWindow] {
         let connected = Set(displays.map(\.id))
-        return order.compactMap { identity in
-            guard let window = entries[identity] else { return nil }
+        let visible = Dictionary(uniqueKeysWithValues: entries.values.map { (Position($0.identity), $0.identity) })
+        return order.compactMap { position in
+            guard let identity = visible[position], let window = entries[identity] else { return nil }
             // Changing the main display moves the coordinate origin. A minimized
             // window can keep reporting its frame from the previous layout.
             let display: CGDirectDisplayID?

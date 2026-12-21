@@ -197,8 +197,13 @@ struct SpaceInventory<Key: WindowIdentifier>: Sendable {
         active = bars
     }
 
+    func orderedWindows(in spaces: WindowSpaces) -> Set<NativeWindow> {
+        Set(spaces.activeBars.flatMap { inventories[$0]?.orderedWindows ?? [] })
+    }
+
     mutating func reconcile(_ windows: [WindowSnapshot<Key>], spaces: WindowSpaces,
-                            unreachable: Set<pid_t>, at time: TimeInterval, running: Set<pid_t>) {
+                            unreachable: Set<pid_t>, at time: TimeInterval, running: Set<pid_t>,
+                            surviving: Set<NativeWindow> = []) {
         let bars = spaces.activeBars
         let arrivals = lastScan.active.isEmpty ? [] : bars.subtracting(lastScan.activeBars)
         lastScan = spaces
@@ -213,7 +218,8 @@ struct SpaceInventory<Key: WindowIdentifier>: Sendable {
             // IDs must stay unique across Spaces for preview and shortcut safety.
             inventory.nextID = nextID
             inventory.reconcile(groups[id] ?? [], unreachable: unvalidated.contains(id) ? [] : unreachable,
-                                at: time, running: running, confirmImmediately: arrivals.contains(id))
+                                at: time, running: running, confirmImmediately: arrivals.contains(id),
+                                surviving: surviving)
             nextID = inventory.nextID
             inventories[id] = inventory
         }

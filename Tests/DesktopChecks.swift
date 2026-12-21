@@ -1438,6 +1438,7 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
 
     private func checkSpaces() throws {
         struct Key: WindowIdentifier {
+            var number: CGWindowID? = nil
             let pid: pid_t = 101
             let name: String
         }
