@@ -94,6 +94,15 @@ extension ScriptBridge {
         case "copy":
             try require("clipboard:write")
             return try command(name, [key])
+        case "showTerminal":
+            try require("files:context")
+            guard request.filesAction == true, request.browser != nil else {
+                throw ScriptFailure("Show the terminal from a Files action.")
+            }
+            return try command(name, [""])
+        case "browser":
+            try require("files:context")
+            return String(decoding: try JSONEncoder().encode(request.browser), as: UTF8.self)
         case "windows":
             try require("windows:read")
             return request.windows

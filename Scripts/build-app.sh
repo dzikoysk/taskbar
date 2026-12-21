@@ -91,6 +91,7 @@ install -m 644 "$root/Resources/Info.plist" "$app/Contents/Info.plist"
 if [[ "$timestamp" == --timestamp=none ]] && ! $updates; then
     plutil -insert TaskbarDevelopment -bool true "$app/Contents/Info.plist"
 fi
+bash Scripts/build-files.sh "$app" "${identity:--}" "$timestamp" "$binary_dir"
 install -m 644 LICENSE "$app/Contents/Resources/Taskbar-LICENSE.txt"
 mkdir "$app/Contents/Resources/TrayIcons"
 install -m 644 Resources/TrayIcons/* "$app/Contents/Resources/TrayIcons/"

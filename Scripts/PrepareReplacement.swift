@@ -24,6 +24,13 @@ func localCopies() -> [NSRunningApplication] {
     return local
 }
 
+let files = target.appending(path: "Contents/Helpers/Files.app")
+if NSRunningApplication.runningApplications(withBundleIdentifier: "io.taskbar.files").contains(where: {
+    !$0.isTerminated && $0.bundleURL?.resolvingSymlinksInPath().path == files.path
+}) {
+    fail("Quit Files before replacing its Taskbar bundle.")
+}
+
 let local = localCopies()
 if !local.isEmpty {
     guard restart else { fail("Taskbar is running at \(target.path). Quit it first or use make dev.") }

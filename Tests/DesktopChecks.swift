@@ -55,7 +55,7 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
     private lazy var controller = ScreenPanels(store: store, catalog: catalog,
                                                agenda: CalendarAgenda(defaults: UserDefaults(suiteName: panelSuite)!,
                                                                       reader: FixtureCalendarReader()),
-                                               files: FileShelf(defaults: UserDefaults(suiteName: panelSuite)!,
+                                               files: FilesModel(defaults: UserDefaults(suiteName: panelSuite)!,
                                                                 downloads: URL(fileURLWithPath: "/tmp/" + panelSuite)))
 
     static func main() {
@@ -82,6 +82,62 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
                 exit(1)
             }
         }
+    }
+
+    private func checkQuickLookTeardown() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".txt")
+        try Data("Preview".utf8).write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        func preview(in view: NSView) -> QLPreviewView? {
+            if let preview = view as? QLPreviewView { return preview }
+            for child in view.subviews {
+                if let found = preview(in: child) { return found }
+            }
+            return nil
+        }
+        for closeWindowFirst in [true, false] {
+            let host = NSHostingController(rootView: AnyView(FileQuickLook(url: url).frame(width: 300, height: 200)))
+            let window = NSWindow(contentViewController: host)
+            window.isReleasedWhenClosed = false
+            window.orderFrontRegardless()
+            try await Task.sleep(for: .milliseconds(350))
+            guard let view = preview(in: host.view) else { throw Failure("No Quick Look view") }
+            try require(view.previewItem != nil && !view.shouldCloseWithWindow, "Unexpected Quick Look ownership")
+            if closeWindowFirst {
+                window.close()
+                try require(view.previewItem != nil, "Window closed the preview before SwiftUI teardown")
+            }
+            host.rootView = AnyView(EmptyView())
+            for _ in 0..<20 where view.previewItem != nil {
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            try require(view.previewItem == nil, "Preview still retained its file after teardown")
+            if !closeWindowFirst { window.close() }
+        }
+        print("Quick Look: window-first and view-first teardown passed.")
+    }
+
+    private func checkPreviewClicks() async throws {
+        let size = CGSize(width: 268, height: 184)
+        let panel = NSPanel(contentRect: CGRect(origin: .zero, size: size),
+                            styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        let image = CGContext(data: nil, width: 40, height: 80, bitsPerComponent: 8, bytesPerRow: 0,
+                              space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        var raised = 0, closed = 0
+        let card = WindowPreviewCard(title: "Example", icon: NSImage(size: .init(width: 16, height: 16)),
+            image: image.makeImage(), showingSavedPreview: true, detail: "", canRestore: false,
+            mediaPID: nil, raiseWindow: { raised += 1 }, closeWindow: { closed += 1 })
+        panel.contentView = NSHostingView(rootView: card.padding(9).frame(width: size.width, height: size.height))
+        panel.center()
+        panel.orderFrontRegardless()
+        defer { panel.orderOut(nil) }
+        try await click(panel, fromRight: 134, y: 80)
+        try await click(panel, fromRight: 30, y: 80)
+        try await click(panel, fromRight: 200, y: 164)
+        try require(raised == 3 && closed == 0, "Thumbnail, margins or title did not activate window")
+        try await click(panel, fromRight: 20, y: 164)
+        try require(raised == 3 && closed == 1, "Preview close also activated window")
+        print("Window preview: title and thumbnail activate, close is independent.")
     }
 
     private func checkExtensionPanel() async throws {
@@ -506,14 +562,26 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
             func unregister() { status = .notRegistered }
         }
         let login = LoginItem(service: Service(), defaults: defaults)
+        let history = SetupHistory(defaults: defaults)
+        func pending() -> SetupFlow? { history.launch(installed: true, needsSetup: false, lostAccess: false) }
+        try require(history.launch(installed: true, needsSetup: true, lostAccess: true) == .full, "First run skipped setup")
+        try require(history.launch(installed: true, needsSetup: false, lostAccess: true) == .permissions, "Updates hid permission repair")
+        try require(history.launch(installed: false, needsSetup: false, lostAccess: false) == nil, "Prompt outside Applications")
+        try require(pending() == .updates([.files]), "Upgrade should show only Files")
+        for key in [FileRouting.enabledKey, FileRouting.buttonKey, FileRouting.expandKey, FileRouting.extensionsKey] {
+            defaults.set(false, forKey: key)
+            try require(pending() == nil, "Prompted despite saved Files choice")
+            defaults.removeObject(forKey: key)
+        }
         let previousReads = reads
         var finished = false
-        let view = TaskbarSetup(access: WindowAccessSettings(store: store), dock: reopened, login: login, installed: true) { finished = true }
+        let view = TaskbarSetup(catalog: AppCatalog(defaults: defaults), history: SetupHistory(defaults: defaults),
+                                access: WindowAccessSettings(store: store), dock: reopened, login: login, installed: true) { finished = true }
         let panel = NSWindow(contentViewController: NSHostingController(rootView: view.defaultAppStorage(defaults)))
         panel.isReleasedWhenClosed = false
         defer { panel.close() }
         panel.makeKeyAndOrderFront(nil)
-        for step in 1...4 {
+        for step in 1...SetupStep.allCases.count {
             try await Task.sleep(for: .milliseconds(200))
             try require(!finished && login.needsSetup, "Setup finished early at step \(step)")
             guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
@@ -525,9 +593,12 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
         try await Task.sleep(for: .milliseconds(200))
         try require(finished && login.status == .enabled && !login.needsSetup, "Setup did not finish")
         try require(reads == previousReads && live == initial, "Wizard touched Dock without consent")
+        try require(pending() == nil, "Full setup repeated the Files step")
+        defaults.removeObject(forKey: "reviewedSetupFeatures")
         finished = false
-        let repair = TaskbarSetup(access: WindowAccessSettings(store: store), dock: reopened, login: login,
-                                  installed: true, permissionsOnly: true) { finished = true }
+        let repair = TaskbarSetup(catalog: AppCatalog(defaults: defaults), history: SetupHistory(defaults: defaults),
+                                access: WindowAccessSettings(store: store), dock: reopened, login: login,
+                                  installed: true, flow: .permissions) { finished = true }
         panel.contentViewController = NSHostingController(rootView: repair.defaultAppStorage(defaults))
         try await Task.sleep(for: .milliseconds(200))
         panel.sendEvent(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
@@ -535,6 +606,37 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
             context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36)!)
         try await Task.sleep(for: .milliseconds(200))
         try require(finished && login.status == .enabled && reads == previousReads, "Permission repair changed setup")
+        guard let flow = pending() else { throw Failure("Permission repair consumed new features") }
+        finished = false
+        let catalog = AppCatalog(defaults: defaults)
+        let upgrade = TaskbarSetup(catalog: catalog, history: history, access: EmptyView(), dock: reopened,
+                                   login: login, installed: true, flow: flow) { finished = true }
+        panel.contentViewController = NSHostingController(rootView: upgrade.defaultAppStorage(defaults))
+        try await Task.sleep(for: .milliseconds(200))
+        try require(pending() == nil && defaults.object(forKey: FileRouting.enabledKey) == nil, "Review must preserve defaults")
+        panel.sendEvent(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber,
+            context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36)!)
+        try await Task.sleep(for: .milliseconds(200))
+        try require(finished && login.status == .enabled && reads == previousReads, "Update changed login or Dock")
+        let fixture = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString + ".app")
+        try FileManager.default.createDirectory(at: fixture.appending(path: "Contents"), withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: fixture) }
+        let info = try PropertyListSerialization.data(fromPropertyList: ["CFBundleIdentifier": FilesLauncher.identifier],
+                                                      format: .xml, options: 0)
+        try info.write(to: fixture.appending(path: "Contents/Info.plist"))
+        let shortcut = ShelfApp(url: fixture)
+        try require(shortcut.id == FilesLauncher.identifier, "Invalid Files fixture")
+        catalog.togglePin(shortcut)
+        catalog.toggleQuickAccess(shortcut)
+        catalog.filesEnabled = false
+        try require(!catalog.apps.contains(shortcut) && !catalog.pinnedApps.contains(shortcut)
+                    && !catalog.quickAccessApps.contains(shortcut), "Disabled shortcut still visible")
+        try require(!AppCatalog(defaults: defaults).filesEnabled, "Disabled Files did not survive relaunch")
+        catalog.filesEnabled = true
+        try require(catalog.pinnedApps.contains(shortcut) && catalog.quickAccessApps.contains(shortcut),
+                    "Files shortcuts not restored")
+        try require(AppCatalog(defaults: defaults).filesEnabled, "Files did not re-enable")
         await reopened.perform(.visibility(.hidden))
         try require(live.visibility == .hidden && live.autoHide && live.noBouncing == true, "Always Hidden did not enable auto-hide")
         await reopened.perform(.edge(.right))
@@ -600,7 +702,7 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
             controller().migrateAlwaysHidden(read: { (active, suppressed) }, enable: { migrations += 1 })
             try require(migrations == 1, "Migrated an unrelated or already configured Dock")
         }
-        print("Setup: verified four steps, login, Dock consent, partial failure, persistence and restore.")
+        print("Setup: verified first run, feature onboarding, permission repair, Files shortcuts, login and Dock restore.")
     }
 
     // Exercise the filter without installing a tap or posting system events.
@@ -652,6 +754,8 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
         defer { UserDefaults.standard.removePersistentDomain(forName: panelSuite) }
         try checkLoginItem()
         try await checkTrayLogos()
+        try await checkQuickLookTeardown()
+        try await checkPreviewClicks()
         try await checkExtensionPanel()
         try await checkCalendar()
         try await checkMeetingPanel()
@@ -1092,7 +1196,11 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
                         else { throw Failure("No blank bar click") }
                         bar.sendEvent(event)
                     }
-                    try require(!popup.isVisible, "Blank bar click left \(kind) open")
+                    if kind == .files {
+                        try require(popup.isVisible, "Blank bar click closed Files")
+                        controller.showPopup(.files, on: id)
+                    }
+                    try require(!popup.isVisible, "Failed to dismiss \(kind)")
                 }
                 if id == CGMainDisplayID(), layout.height == BarLayout().height {
                     func clickControl(_ x: CGFloat) async throws {
@@ -1610,7 +1718,7 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
         controller.files.select(.downloads)
         controller.showPopup(.files, on: CGMainDisplayID())
         guard let panel = NSApp.windows.first(where: { $0.isVisible && $0.level == .popUpMenu }),
-              let host = panel.contentView else { throw Failure("No File Shelf panel") }
+              let host = panel.contentView else { throw Failure("No Files panel") }
         defer { if panel.isVisible { controller.showPopup(.files, on: CGMainDisplayID()) } }
         func hasPreview(_ view: NSView) -> Bool {
             view is QLPreviewView || view.subviews.contains(where: hasPreview)
@@ -1624,46 +1732,41 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
             try await Task.sleep(for: .milliseconds(150))
         }
         try await Task.sleep(for: .milliseconds(350))
-        let toolbarY = panel.frame.height - 29
-        try await click(panel, fromRight: panel.frame.width - 60, y: panel.frame.height - 80)
+        let toolbarY = panel.frame.height - 27
+        try await click(panel, fromRight: panel.frame.width - 60, y: panel.frame.height - 24)
         try require(controller.files.page == .recent, "Recent sidebar shortcut did not navigate")
-        let backX: CGFloat = 161
+        let backX: CGFloat = 178
         try await click(panel, fromRight: panel.frame.width - backX, y: toolbarY)
         try require(controller.files.page == .downloads, "Back did not restore Downloads")
-        try await click(panel, fromRight: panel.frame.width - (backX + 29), y: toolbarY)
+        try await click(panel, fromRight: panel.frame.width - (backX + 25), y: toolbarY)
         try require(controller.files.page == .recent, "Forward did not restore Recent")
         try await press("[", kVK_ANSI_LeftBracket, .command)
         try require(controller.files.page == .downloads, "Command-[ did not go back")
         let nested = try await FileBrowser.create("Nested", in: folder, folder: true)
         controller.files.select(.folder(nested))
         try await Task.sleep(for: .milliseconds(150))
-        try await click(panel, fromRight: panel.frame.width - (backX + 58), y: toolbarY)
+        try await click(panel, fromRight: panel.frame.width - (backX + 50), y: toolbarY)
         try require(controller.files.page == .downloads, "Parent folder did not return to Downloads")
         try FileManager.default.removeItem(at: nested)
         try await Task.sleep(for: .milliseconds(450))
-        let rowY = panel.frame.height - 75
-        let pinInset: CGFloat = 40
-        try await click(panel, fromRight: pinInset, y: rowY)
-        try require(panel.isVisible && controller.files.pinned.first?.lastPathComponent == "Sample.txt",
-                    "Pin click did not pin the file in place")
-        try await click(panel, fromRight: pinInset, y: rowY)
-        try require(panel.isVisible && controller.files.pinned.isEmpty, "Unpin click did not remove the pin")
-        try await click(panel, fromRight: pinInset + 48, y: rowY)
-        try require(hasPreview(host), "Preview button did not open Quick Look")
-        try await press(" ", kVK_Space)
-        try require(!hasPreview(host), "Space did not close the button preview")
+        try await click(panel, fromRight: 120, y: panel.frame.height - 66)
+        try require(controller.files.sort?.column == .modified, "Modified column did not sort Files")
+        controller.windowDidResignKey(Notification(name: NSWindow.didResignKeyNotification, object: panel))
+        try require(panel.isVisible, "Files dismissed on focus loss")
         try await press(" ", kVK_Space)
         try require(hasPreview(host), "Space did not open Quick Look")
         try await press(" ", kVK_Space)
         try require(!hasPreview(host), "Space did not close Quick Look")
         try await press("f", kVK_ANSI_F, .command)
-        try require(panel.firstResponder is NSTextView, "File Shelf did not focus the filter")
+        try require(panel.firstResponder is NSTextView, "Files did not focus the filter")
         try await press("l", kVK_ANSI_L, .command)
         try require((panel.firstResponder as? NSTextView)?.string.hasPrefix("/") == true, "Missing folder path")
         try await press(" ", kVK_Space)
         try require((panel.firstResponder as? NSTextView)?.string.contains(" ") == true && !hasPreview(host),
-                    "File Shelf did not accept spaces in the path field")
-        print("File Shelf: verified sidebar, history, parent navigation, pin clicks, Quick Look and path editing.")
+                    "Files did not accept spaces in the path field")
+        try await click(panel, fromRight: 22, y: toolbarY)
+        try require(!panel.isVisible, "Close Files arrow did not close the panel")
+        print("Files: verified sidebar, history, sorting, Quick Look, search, path editing and explicit close.")
     }
 
     private func checkDrawerKeys(defaults: UserDefaults) async throws {

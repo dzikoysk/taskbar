@@ -40,7 +40,8 @@ final class SetupPreview: NSObject, NSApplicationDelegate {
             return state
         }
         let login = LoginItem(service: PreviewLogin(), defaults: defaults)
-        let setup = TaskbarSetup(access: PreviewAccess(), dock: dock, login: login, installed: true) {
+        let setup = TaskbarSetup(catalog: AppCatalog(defaults: defaults), history: SetupHistory(defaults: defaults),
+                                access: PreviewAccess(), dock: dock, login: login, installed: true) {
             NSApp.terminate(nil)
         }
         let host = NSHostingController(rootView: setup.defaultAppStorage(defaults))

@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>How to install and customize Taskbar for macOS</title>
-  <meta name="description" content="Install Taskbar on macOS, grant window access and set up previews, shortcuts, audio devices and extensions.">
+  <meta name="description" content="Install Taskbar on macOS, grant window access and set up Files, Finder, custom right-click menus, shortcuts, audio devices and extensions.">
   <link rel="canonical" href="guide.html">
   <meta property="og:type" content="article">
   <meta property="og:title" content="Taskbar for macOS installation and setup guide">
@@ -12,11 +12,11 @@
   <meta property="og:image" content="preview.png">
   <meta name="twitter:card" content="summary_large_image">
   <link rel="icon" href="taskbar.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="style.css">
-  <link rel="stylesheet" href="guide.css">
-  <link rel="stylesheet" href="extensions.css">
+  <link rel="stylesheet" href="style.css?v=11">
+  <link rel="stylesheet" href="guide.css?v=10">
+  <link rel="stylesheet" href="extensions.css?v=9">
   <script defer src="guide.js"></script>
-  <script defer src="extensions.js"></script>
+  <script defer src="extensions.js?v=9"></script>
 </head>
 <body>
   <a class="skip" href="#main">Skip to content</a>
@@ -38,7 +38,7 @@
       <a href="#windows">Window controls</a>
       <a href="#slots">Window numbers</a>
       <a href="#launcher">Launcher and pins</a>
-      <a href="#files">File Shelf</a>
+      <a href="#files">Files</a>
       <a href="#mixer">Audio mixer</a>
       <a href="#customize">Appearance and app rules</a>
       <a href="#presentation">Presentation Mode</a>
@@ -57,8 +57,9 @@
         <h2>Installation</h2>
         <p>Download the <a href="https://github.com/dzikoysk/taskbar/releases">DMG from GitHub Releases</a>. Open it, drag Taskbar to Applications and eject the disk image. If you downloaded the ZIP, unzip it and move Taskbar to Applications.</p>
         <p>These builds have no Apple Developer ID or notarization. If macOS blocks the first launch, review <a href="https://support.apple.com/en-us/102445">Apple’s guidance</a> and proceed only if you trust the source. Stop if macOS reports malware or damage.</p>
-        <p>Open Taskbar from Applications. Setup walks you through window permissions, the <a href="#dock">macOS Dock</a>, appearance and automatic startup. Launch at login is selected by default and takes effect when you click <strong>Finish</strong>. If macOS asks for approval, click <strong>Open Login Items</strong> and enable Taskbar.</p>
-        <p>Right-click the bar and open <strong>Taskbar Settings → Behavior → Open Setup</strong> to run setup again. Skipping setup leaves login unchanged. Changes already made to appearance and the Dock stay in effect.</p>
+        <p>Open Taskbar from Applications. Setup walks you through window permissions, the <a href="#dock">macOS Dock</a>, appearance, <a href="#files">Files and Finder</a>, and automatic startup. Launch at login is selected by default and takes effect when you click <strong>Finish</strong>. If macOS asks for approval, click <strong>Open Login Items</strong> and enable Taskbar.</p>
+        <p>Right-click the bar and open <strong>Taskbar Settings → Behavior → Open Setup</strong> to run setup again. Skipping setup leaves login unchanged. Changes to appearance, Files and the Dock take effect immediately.</p>
+        <p>After an update, <strong>New in Taskbar</strong> can show a new setup step once if you haven’t configured that feature yet. Close the window to keep the defaults. If a permission needs attention, Taskbar shows that first and saves new features for the next launch.</p>
         <h3>Build from source</h3>
         <p>Check that you have Swift 6.2 or later with <code>swift --version</code>. To install the Command Line Tools, run <code>xcode-select --install</code>.</p>
         <p>Run these commands in Terminal. If you already cloned the <a href="https://github.com/dzikoysk/taskbar">repository</a>, skip the first two lines and start in the project folder.</p>
@@ -94,7 +95,7 @@ open dist/Taskbar.app</code></pre></div>
         <dl>
           <dt>Switch or minimize</dt><dd>Click a button to bring its window forward. Click the active button to minimize it. Click a dimmed button to restore it.</dd>
           <dt>Reorder</dt><dd>Drag a button left or right, or right-click and choose Move Left or Move Right. The order lasts for the current session.</dd>
-          <dt>Preview</dt><dd>Hover over a button and move onto its preview to keep it open. The X closes the actual window. Spotify has previous, play/pause and next controls.</dd>
+          <dt>Preview</dt><dd>Hover over a button and move onto its preview to keep it open. Click the title or thumbnail to bring the window forward. The X closes the actual window. Spotify has previous, play/pause and next controls.</dd>
           <dt>Quit an app</dt><dd>Right-click a window button and choose Quit. Choose Close Window to close just that window.</dd>
           <dt>Show Desktop</dt><dd>Click the narrow strip at the far right to minimize eligible windows on the active Spaces across all displays. Click again to undo. If you open or restore a window yourself, the next click shows the desktop again. In <a href="#presentation">Presentation Mode</a>, undo restores only windows from selected apps.</dd>
         </dl>
@@ -128,12 +129,62 @@ open dist/Taskbar.app</code></pre></div>
         <p>A red dot appears on the tray icon and each window button when the app has a badge in the macOS Dock. Presentation Mode hides these dots. An unread message inside an app only appears here if the app publishes a Dock badge.</p>
       </section>
       <section id="files">
-        <h2>File Shelf</h2>
-        <p>Click the folder on the bar and drag a file straight into another app. <strong>Recent</strong> starts with Downloads. Use the gear menu to include other folders, such as the folder where you save screenshots. Recent groups files added or changed directly in those folders under Today, Yesterday and Earlier.</p>
-        <p>Hover over a file or folder and click its pin, or drop it onto the taskbar folder button or <strong>Pinned</strong> in the sidebar. Pins save paths across launches. Unpinning leaves the original in place. A moved or deleted item appears as unavailable.</p>
-        <p>Use the sidebar to jump to a folder. Back and Forward retrace your visits, including Recent and Pinned. Click the up arrow to open the parent folder. Click the address bar to edit a path or the copy icon to copy it.</p>
-        <p>Press <kbd>⌘F</kbd> to filter the list or <kbd>⌘L</kbd> to enter a folder path. Right-click to create a file or folder, copy a path or open Terminal. Click <strong>Preview</strong> on the highlighted row or press Space with the list focused for Quick Look. The gear menu lets you show hidden files and choose which app opens folders externally.</p>
-        <p>Choose where File Shelf appears in <strong>Settings → Appearance</strong>. Presentation Mode hides it.</p>
+        <h2>Files</h2>
+        <p>Click the folder on the bar to open recent files. Drag a file into another app or expand the popup to work in a full window. You can also <a href="#finder">use Finder</a> for either action.</p>
+        <p><a href="#file-menus">Right-click menus</a> · <a href="#files-window">Tabs and split panes</a> · <a href="#files-terminal">Terminal</a> · <a href="#files-git">Git</a></p>
+
+        <h3 id="finder">Choose Files or Finder</h3>
+        <p>Choose how folders open during setup or in <strong>Taskbar Settings → Behavior → Files</strong>. These choices apply only to Taskbar. They leave the macOS default alone.</p>
+        <dl>
+          <dt>Taskbar folder button</dt>
+          <dd><strong>Popup</strong> opens the compact browser. Choose <strong>Files</strong> or <strong>Finder</strong> to open your home folder directly.</dd>
+          <dt>Expand popup in</dt>
+          <dd>Keep the popup and choose where its expand button opens the current folder. Files also preserves the Recent and Pinned views. In Finder, Recent opens Downloads and Pinned opens Home.</dd>
+          <dt>Open extension folders in</dt>
+          <dd>Choose where Taskbar opens the extensions directory and new extension projects. Finder is the default.</dd>
+        </dl>
+        <p>Turn off <strong>Enable standalone Files</strong> to open folders in Finder and hide Files from the launcher and pinned shortcuts. Existing windows and terminals stay open. Turn Files back on to restore your choices.</p>
+
+        <h3 id="files-popup">Browse from the bar</h3>
+        <p><strong>Recent</strong> starts with Downloads. Use the gear menu to add folders or show hidden files. Recent groups items from those folders under Today, Yesterday and Earlier. Click Name, Modified or Size to sort. The reset arrow restores the original order in Recent and Pinned.</p>
+        <p>Click once to open a file. For Quick Look, right-click it or press Space with the list focused. The popup stays open while you switch apps or drag items out. Click the down arrow to close it. Expanding it also closes the popup.</p>
+        <p>Right-click an item and choose <strong>More → Pin</strong>, or drop it onto the folder button or <strong>Pinned</strong> in the sidebar. Both views share these shortcuts. Choose <strong>More → Unpin</strong> to remove a shortcut and keep the original. If you move an item, its old shortcut becomes unavailable.</p>
+        <p>Choose which displays show the folder button under <strong>Settings → Appearance</strong>. Presentation Mode hides the popup. Any separate Files window stays visible.</p>
+
+        <h3 id="files-window">Tabs and split panes</h3>
+        <p>Expand the popup into Files or search for Files in Taskbar’s Applications menu. To launch Files independently, choose <strong>Add Files Shortcut to ~/Applications</strong> in the popup’s gear menu. If you move Taskbar.app, remove the old shortcut and create it again. With standalone Files disabled, the shortcut opens Finder.</p>
+        <dl>
+          <dt>Navigate</dt><dd>Click a folder in the path or use <kbd>⌘L</kbd> to edit it. Use Back and Forward to retrace your visits. Double-click an item to open it.</dd>
+          <dt>Search</dt><dd>Press <kbd>⌘F</kbd> to search the current folder by name. Turn on <strong>Subfolders</strong> to search deeper. Press Escape to return to the path.</dd>
+          <dt>Tabs</dt><dd>Use <kbd>⌘T</kbd> for a new tab and <kbd>⌘W</kbd> to close it. Each tab remembers its own split view.</dd>
+          <dt>Split view</dt><dd>Press <kbd>⌘D</kbd> to split the tab. Click a pane to direct sidebar navigation there. Each pane has its own history and search. Toggle split view again to keep the active pane.</dd>
+          <dt>Preview</dt><dd>Use <kbd>⌥⌘P</kbd> to toggle the preview on the right, then select a file. Text previews are read-only and show the first 256 KB.</dd>
+          <dt>Appearance</dt><dd>Open the sliders menu for <strong>Match Taskbar</strong> (default), <strong>Light</strong> or <strong>Dark</strong>. You can also toggle Compact Rows, Show Hidden Files and the sidebar.</dd>
+        </dl>
+        <p>Drag files into a folder view or choose <strong>More → Copy to Other Pane</strong>. Files keeps the originals, clears the destination search and selects the first copy. Copying stops if a name already exists. macOS may ask Files for folder access separately.</p>
+
+        <h3 id="file-menus">Right-click menus</h3>
+        <p>Inside a folder, right-click a row or empty space and choose <strong>New File</strong> or <strong>New Folder</strong>. Enter a name and press Return. Files creates the item in the folder you’re viewing. To delete an item, choose <strong>Move to Trash</strong> or press <kbd>⌘⌫</kbd> and confirm the path.</p>
+        <p><strong>Open With</strong> lists a file’s default app first, then your favorites and other compatible apps. Choose <strong>Other…</strong> for a one-time choice. Right-click a folder or a path segment to open it in an editor or terminal.</p>
+        <p>In the full window, click the sliders and choose <strong>Context Menu…</strong>. Select <strong>Files</strong> or <strong>Folders</strong> to edit that menu independently. Click <strong>Done</strong> to apply your changes to both the window and the popup.</p>
+        <figure class="menu-example">
+          <img src="files-context-menu.png" width="560" height="550" loading="lazy"
+               alt="Files context menu editor showing the Main section and More submenu with controls for moving actions">
+        </figure>
+        <p>For example, to group creation actions, click <strong>Add Submenu</strong> and name it <strong>New</strong>. Beside New File and New Folder, choose <strong>Move to → New</strong>. Use the arrows to position the submenu.</p>
+        <dl>
+          <dt>Sections</dt><dd><strong>Add Section</strong> groups actions under a divider. Its name appears only in the editor. A submenu shows its name in the right-click menu.</dd>
+          <dt>Hidden actions</dt><dd>Choose <strong>Move to → Hide</strong>. To restore an action, find it under Hidden and choose <strong>Show in</strong>. Removing a group hides the actions inside it.</dd>
+          <dt>Open With</dt><dd>On the Files tab, add and reorder favorites for all file types. On the Folders tab, add, hide or reorder folder apps. These lists leave your default app unchanged.</dd>
+          <dt>Reset</dt><dd>Restore defaults for the selected tab and view. Choose Cancel to discard unsaved edits.</dd>
+        </dl>
+
+        <h3 id="files-terminal">A terminal in each pane</h3>
+        <p>Press <kbd>⌥⌘T</kbd> or click the terminal icon to show or hide a pane’s interactive zsh shell. It starts in that folder. In Recent or Pinned it uses the selection’s folder, the sole Recent source or your home folder. Switching tabs or hiding the terminal keeps programs running. Browsing elsewhere leaves the shell alone. Use <code>cd</code> to change directories or <code>exit</code> and then <strong>New Terminal</strong> to start in the current folder.</p>
+        <p>Closing a pane, tab or the Files window ends its terminal sessions without a prompt. Installed command-line tools such as Claude Code and Codex use your usual shell configuration.</p>
+        <h3 id="files-git">Git in Files</h3>
+        <p>Enable the <a href="#files-api">Git extension</a> and keep Taskbar running. The branch appears beside the path in the full Files window. Choose <strong>Trust Repository</strong> only for checkouts you trust. Git status can run filters configured by the repository.</p>
+        <p>Files remembers trusted paths across restarts. Hover over a badge for staging details or folder counts. Click the branch to refresh. To revoke trust, right-click a row and choose <strong>Git → Forget Repository Trust</strong>. If Git is missing, check that <strong>Extension menus</strong> is visible for that item type in <a href="#file-menus">Context Menu</a>.</p>
       </section>
 
       <section id="mixer">
@@ -213,9 +264,9 @@ open dist/Taskbar.app</code></pre></div>
         <p>For GitHub releases, choose <strong>Check for Updates</strong> in the menu bar. Daily checks and automatic installation are both off by default. Enable either in <strong>Settings → Updates</strong>. Choose Beta there to receive prereleases.</p>
         <p><strong>Upgrading from 0.4.0 or earlier?</strong> Taskbar now uses the same signing identity across releases. If window controls or previews stop working after this update, quit Taskbar, remove only the affected Taskbar entry in <strong>System Settings → Privacy &amp; Security</strong>, add the copy in Applications and reopen it.</p>
         <p>Sparkle verifies the feed and download signatures. A pending update can still install when you quit after changing your settings. To cancel it, choose <strong>Check for Updates</strong> and skip that version.</p>
-        <p>For a regular source build, quit Taskbar from the menu bar. Pull the latest changes in your checkout, repeat the build and replace your installed copy before opening it.</p>
+        <p>Before replacing Taskbar, save your terminal work and quit Files. For a regular source build, quit Taskbar from the menu bar. Pull the latest changes in your checkout, repeat the build and replace your installed copy before opening it.</p>
         <p>To reuse a signing identity, put its 40-character certificate fingerprint in <code>~/Library/Application Support/Taskbar/signing-identity.sha1</code>. Keep the private key in Keychain. See the <a href="https://github.com/dzikoysk/taskbar/blob/main/RELEASING.md#rebuilding-and-checks">build notes</a> for signing options.</p>
-        <p>To uninstall, restore the original Dock if you want it back, turn off Launch at login in Behavior, quit Taskbar, revoke its permissions, remove any Claude Code status line command for Taskbar and delete the app. You can then remove its Application Support folder and preferences if you no longer need them.</p>
+        <p>To uninstall, quit Files and remove its optional shortcut from <code>~/Applications</code>. Revoke any folder permissions you granted Files. Then restore the original Dock if you want it back, turn off Launch at login in Behavior, quit Taskbar, revoke its permissions, remove any Claude Code status line command for Taskbar and delete the app. You can then remove its Application Support folder and preferences if you no longer need them.</p>
       </section>
       <section id="usage">
         <h2>Built-in extensions</h2>
@@ -266,14 +317,15 @@ open dist/Taskbar.app</code></pre></div>
               </div>
               <div id="chart" hidden>
                 <div class="pair"><strong>Pages read</strong><output>7 days</output></div>
-                <svg viewBox="0 0 280 48" role="img" aria-label="Sample reading history"><polyline fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"></polyline></svg>
+                <svg viewBox="0 0 280 48" role="img" aria-label="Sample reading history"><polyline fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"></polyline></svg>
                 <div class="pair"><small>Sample history</small><button type="button" id="range">Show 14 days</button></div>
               </div>
             </div>
             <div class="mini-bar">
-              <img src="taskbar.svg" width="18" height="18" alt="">
+              <i class="grid-icon" aria-hidden="true"></i>
               <span>index.js</span>
               <button type="button" id="indicator" aria-expanded="true" aria-controls="demo-panel">65%</button>
+              <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9h4l5-4v14l-5-4H3zM16 9q3 3 0 6M19 5q6 7 0 14"/></svg>
               <time>09:41</time>
             </div>
           </div>
@@ -283,52 +335,70 @@ open dist/Taskbar.app</code></pre></div>
 
 taskbar.extension({
   name: "Reading progress",
+
   onAction(id, value) {
     state.set("fraction", id === "reset" ? 0 : value)
   },
+
   render() {
     const fraction = state.get("fraction", 0.65)
     const text = Math.round(fraction * 100) + "%"
-    return { text, popover: { children: [
+    const children = [
       ui.row([ui.heading("Reading progress"), ui.spacer(), ui.text(text)]),
       ui.slider("Reading progress", "adjust", { value: fraction }),
       ui.row([ui.caption("This session"), ui.spacer(), ui.button("Reset", "reset")])
-    ] } }
+    ]
+
+    return { text, popover: { children } }
   }
 })</code></pre></div>
             <div class="code" data-source="counter" hidden><pre><code>const { ui, state } = taskbar
+
 const count = () => state.get("done", 3)
 
 taskbar.extension({
   name: "Tasks",
+
   onAction(id) {
     state.set("done", Math.max(0, count() + (id === "plus" ? 1 : -1)))
   },
+
   render() {
-    return { text: count() + " done", popover: { children: [
+    const children = [
       ui.row([ui.heading("Completed tasks"), ui.spacer(), ui.text(String(count()))]),
-      ui.row([ui.button("Undo", "minus"), ui.spacer(), ui.button("Complete task", "plus")])
-    ] } }
+      ui.row([
+        ui.button("Undo", "minus"),
+        ui.spacer(),
+        ui.button("Complete task", "plus")
+      ])
+    ]
+
+    return { text: count() + " done", popover: { children } }
   }
 })</code></pre></div>
             <div class="code" data-source="chart" hidden><pre><code>const { ui, state } = taskbar
+
 const pages = [7, 11, 6, 14, 8, 18, 12, 9, 15, 8, 13, 12, 22, 18]
 
 taskbar.extension({
   name: "Reading history",
+
   onAction() {
     state.set("days", state.get("days", 7) === 7 ? 14 : 7)
   },
+
   render() {
     const days = state.get("days", 7)
     const values = pages.slice(-days)
     const total = values.reduce((a, b) => a + b, 0)
     const label = days === 7 ? "Show 14 days" : "Show 7 days"
-    return { text: total + " pages", popover: { children: [
+    const children = [
       ui.row([ui.heading("Pages read"), ui.spacer(), ui.text(days + " days")]),
       ui.chart(values),
       ui.row([ui.caption("Sample history"), ui.spacer(), ui.button(label, "range")])
-    ] } }
+    ]
+
+    return { text: total + " pages", popover: { children } }
   }
 })</code></pre></div>
           </details>
@@ -348,6 +418,7 @@ taskbar.extension({
   name: "UTC clock",
   icon: "globe",
   refresh: "10s",
+
   render() {
     return { text: new Date().toISOString().slice(11, 16) + " UTC" }
   }
@@ -380,6 +451,8 @@ Edit index.js and declare the access you use. Explain how to test the result. Le
             <dd>Build a seven-column grid, browse months and open meeting links. Calendar access covers every calendar Taskbar can read.</dd>
             <dt><a href="https://github.com/dzikoysk/taskbar/blob/main/Examples/Extensions/Files.taskbar/index.js">Download browser ↗</a></dt>
             <dd>Watch Downloads, browse folders, preview files with Quick Look and pin files by dropping them onto the panel.</dd>
+            <dt><a href="https://github.com/dzikoysk/taskbar/blob/main/Examples/Extensions/Git.taskbar/index.js">Git in Files ↗</a></dt>
+            <dd>Files shows the branch automatically. Click Trust Repository below the path to remember that path across restarts and show file badges and change counts. To revoke trust, right-click a file and choose Git → Forget Repository Trust. In Files, click the branch to refresh status or right-click a file to copy its relative path. Enable the tray option to see the branch on Taskbar too.</dd>
             <dt><a href="https://github.com/dzikoysk/taskbar/blob/main/Examples/Extensions/Credits.taskbar/index.js">AI usage ↗</a></dt>
             <dd>Combine Codex usage with an OpenRouter balance. Enter the API key in <strong>Options and console</strong> and apply settings.</dd>
           </dl>
@@ -395,6 +468,31 @@ Edit index.js and declare the access you use. Explain how to test the result. Le
             <dt>Refresh</dt><dd>Set <code>refresh</code> between <code>1s</code> and <code>24h</code>. The default is one minute. Subscribe to changes in <code>setup()</code> and handle them with <code>onEvent(name)</code>.</dd>
             <dt>Style</dt><dd>Use SF Symbols or a project asset like <code>./icon.svg</code>. Set <code>style.template</code> to <code>false</code> for original colors. Use <code>ui.row</code>, <code>ui.column</code> and <code>ui.grid</code> to arrange controls.</dd>
           </dl>
+          <h4 id="files-api">Extend the Files window</h4>
+          <p>Keep Taskbar running and open the full <a href="#files">Files window</a>. This example adds a terminal button and a right-click action to copy a filename. It leaves the taskbar and compact popup unchanged.</p>
+          <div class="code javascript"><pre><code>taskbar.extension({
+  name: "Pane tools",
+  permissions: ["files:context", "clipboard:write"],
+
+  render() {
+    const pane = taskbar.files.context()
+    if (!pane?.directory) return { files: {} }
+    return {
+      files: {
+        toolbar: { id: "shell", title: "Terminal", icon: "terminal" },
+        menu: [{ id: "name", title: "Copy filename" }]
+      }
+    }
+  },
+
+  onAction(id, path) {
+    if (id === "shell") taskbar.files.showTerminal()
+    if (id === "name") taskbar.clipboard.write(path.split("/").pop())
+  }
+})</code></pre></div>
+          <p><code>taskbar.files.context()</code> returns the active folder, selection, tab and pane, or <code>null</code> when disconnected. Navigation and selection changes trigger <code>onEvent("browser")</code> and a fresh render. Use a file watch or refresh interval for changes on disk.</p>
+          <p>Give every action a unique ID. Row menus pass the clicked path, which can differ from the selection. Toolbar and notice buttons pass <code>null</code>. A Files action can show the terminal but cannot type into it.</p>
+          <p>Use <code>toolbar.placement: "path"</code> for a branch label beside the folder, <code>decorations</code> for file badges and <code>notice</code> for a prompt. The <a href="https://github.com/dzikoysk/taskbar/tree/main/Examples/Extensions/Git.taskbar">Git example</a> also adds a preview and sidebar shortcut.</p>
           <h4>Send an authenticated request</h4>
           <p>This example reads your OpenRouter balance every five minutes. Set the key in <strong>Options and console</strong>. The script sends it in the Authorization header and displays the balance on the bar.</p>
           <div class="code javascript"><pre><code>taskbar.extension({
@@ -405,10 +503,9 @@ Edit index.js and declare the access you use. Explain how to test the result. Le
   async render() {
     const key = taskbar.secrets.key
     if (!key) return { text: "Add API key" }
-    const { data } = await taskbar.fetchJSON(
-      "https://openrouter.ai/api/v1/credits",
-      { headers: { Authorization: "Bearer " + key } }
-    )
+    const { data } = await taskbar.fetchJSON("https://openrouter.ai/api/v1/credits", {
+      headers: { Authorization: "Bearer " + key }
+    })
     const remaining = data.total_credits - data.total_usage
     return { text: "$" + remaining.toFixed(2) }
   }
@@ -421,7 +518,8 @@ Edit index.js and declare the access you use. Explain how to test the result. Le
           <p>Declare access in <code>permissions</code>. Taskbar asks for approval when you enable a local extension with privileged access. If that set changes, Taskbar disables the extension until you approve it again.</p>
           <h4>Requires approval</h4>
           <dl>
-            <dt>Files</dt><dd><code>files:read:~/Downloads/**</code> covers the folder and its descendants. Use an exact path for one file. Creation needs a separate <code>files:write:</code> grant for the directory.</dd>
+            <dt>Files window</dt><dd><code>files:context</code> exposes active folder and selected paths even in the background. Reading contents or running programs requires separate access.</dd>
+            <dt>File access</dt><dd><code>files:read:~/Downloads/**</code> covers the folder and its descendants. Use an exact path for one file. Creation needs a separate <code>files:write:</code> grant for the directory.</dd>
             <dt>Calendar</dt><dd><code>calendar:read</code> also requires macOS Calendar Full Access. The built-in agenda filters do not apply to extensions.</dd>
             <dt>Secrets</dt><dd>A setting with <code>type: "secret"</code> adds <code>secret:&lt;key&gt;</code> automatically. Taskbar stores it in Keychain. The extension can read the value.</dd>
             <dt>System</dt><dd><code>system:stats</code>, <code>audio:read</code> and <code>notifications</code> cover system metrics, audio devices and notifications.</dd>

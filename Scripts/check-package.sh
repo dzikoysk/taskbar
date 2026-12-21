@@ -9,7 +9,7 @@ fi
 work="$(mktemp -d "${TMPDIR:-/tmp}/Taskbar package.XXXXXXXX")"
 trap 'rm -rf -- "$work"' EXIT
 cd "$work"
-cp -R "$root"/{LICENSE,Package.swift,Resources,Scripts,Sources} .
+cp -R "$root"/{LICENSE,Package.swift,Package.resolved,Resources,Scripts,Sources} .
 export TASKBAR_SIGN_IDENTITY=-
 unset TASKBAR_DISTRIBUTION_IDENTITY
 app=dist/Taskbar.app
@@ -38,8 +38,14 @@ unlink "$app"
 bash Scripts/build-app.sh
 [[ "$(plutil -extract TaskbarDevelopment raw -o - "$app/Contents/Info.plist")" == true ]]
 cmp LICENSE "$app/Contents/Resources/Taskbar-LICENSE.txt"
+files="$app/Contents/Helpers/Files.app"
+cmp .build/checkouts/SwiftTerm/LICENSE "$files/Contents/Resources/SwiftTerm-LICENSE.txt"
+codesign --verify --strict "$files"
+[[ "$(plutil -extract CFBundleIdentifier raw -o - "$files/Contents/Info.plist")" == io.taskbar.files ]]
+[[ -x "$files/Contents/MacOS/Files" && -s "$files/Contents/Resources/Files.icns" ]]
+[[ "$(plutil -extract CFBundleVersion raw -o - "$files/Contents/Info.plist")" == "$(plutil -extract CFBundleVersion raw -o - "$app/Contents/Info.plist")" ]]
 diff -qr -x .DS_Store Resources/TrayIcons "$app/Contents/Resources/TrayIcons"
-if LC_ALL=C grep -aFq -e "$work/" -e "$(pwd -P)/" -e "/Users/" "$app/Contents/MacOS/Taskbar"; then
+if LC_ALL=C grep -aFq -e "$work/" -e "$(pwd -P)/" -e "/Users/" "$app/Contents/MacOS/Taskbar" "$files/Contents/MacOS/Files"; then
     echo "Found the build directory in the executable." >&2
     exit 1
 fi

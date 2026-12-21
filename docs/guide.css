@@ -3,28 +3,30 @@
 .toc { font-size:12px; font-weight:700; letter-spacing:.09em; text-transform:uppercase; color:var(--ink); margin:22px 10px 6px }
 .toc:first-child { margin-top:4px }
 aside a:not(.toc) { padding:7px 10px; border-radius:7px }
-aside a[aria-current] { color:#086551; background:#e2f3ed; font-weight:600 }
+aside a[aria-current] { color:var(--link); background:var(--wash-brand); font-weight:600 }
 aside a:hover { color:var(--link) }
 .guide h1 { font-size:clamp(36px,5vw,58px) }
 .lead { font-size:19px; margin-top:14px }
 .guide section { margin-top:44px; padding-top:40px; border-top:1px solid var(--line) }
 .guide h2 { font-size:32px }
 .guide h3 { font-size:20px; margin:30px 0 8px; letter-spacing:-.02em }
-.guide p { margin-top:14px; line-height:1.75; overflow-wrap:anywhere; color:#405159 }
+.guide p { margin-top:14px; line-height:1.75; overflow-wrap:anywhere; color:var(--muted) }
 .guide strong,dt { color:var(--ink); font-weight:600 }
 .guide article a { color:var(--link); text-decoration:underline; text-underline-offset:.2em }
 .guide a:hover { text-decoration-thickness:2px }
 code,kbd { font: .88em/1.6 "SFMono-Regular",Menlo,monospace }
-p code,kbd { border:1px solid var(--line); background:#f0f3f1; padding:2px 5px; border-radius:4px; color:var(--ink); display:inline-block; max-width:100% }
-kbd { box-shadow:0 1px 0 #b0bdbc }
-.code { position:relative; margin:20px 0; border-radius:12px; background:#16242c; color:#e4f8ef }
+p code,kbd { border:1px solid var(--line); background:#f5f2f4; padding:2px 5px; border-radius:4px; color:var(--ink); display:inline-block; max-width:100% }
+kbd { box-shadow:0 1px 0 var(--brand) }
+.code { position:relative; margin:20px 0; border-radius:12px; background:#221f23; color:#efeeff }
 .code pre { overflow:auto; margin:0; padding:44px 20px 20px; line-height:1.7; font-size:15px }
-.code button { position:absolute; top:9px; right:12px; color:#b3f1e5; border:1px solid #ffffff36; padding:3px 10px; font-size:13px; border-radius:6px }
+.code button { position:absolute; top:9px; right:12px; color:var(--brand); border:1px solid #ffffff36; padding:3px 10px; font-size:13px; border-radius:6px }
 .code button:hover { background:#ffffff19 }
-.tip { margin-top:24px; padding:16px 21px; border-radius:0 10px 10px 0; border-left:3px solid var(--link); background:#e7f5f0; line-height:1.6 }
+.menu-example { margin:22px 0; padding:clamp(8px, 3vw, 28px); background:var(--wash-brand); border-radius:14px }
+.menu-example img { display:block; width:min(100%,560px); height:auto; margin:auto; border-radius:10px; box-shadow:0 6px 20px #34223526 }
+.tip { margin-top:24px; padding:16px 21px; border-radius:0 10px 10px 0; border-left:3px solid var(--link); background:var(--wash-brand); line-height:1.6 }
 dl { margin:22px 0 0; display:grid; grid-template-columns: minmax(160px,28%) auto; gap:0 20px }
 dd,dt { margin:0; padding:14px 0; border-top:1px solid var(--line) }
-dd { color:#405159; line-height:1.6 }
+dd { color:var(--muted); line-height:1.6 }
 details { border-bottom:1px solid var(--line); padding:18px 0 }
 details:first-of-type { margin-top:16px }
 summary { font-weight:600; cursor:pointer }

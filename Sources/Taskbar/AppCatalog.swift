@@ -50,7 +50,13 @@ struct ShelfApp: Identifiable, Sendable, Equatable {
 
 @MainActor
 final class AppCatalog: ObservableObject {
-    @Published private(set) var apps: [ShelfApp] = []
+    @Published private var installed: [ShelfApp] = []
+    @Published var filesEnabled: Bool {
+        didSet { defaults.set(filesEnabled, forKey: FileRouting.enabledKey) }
+    }
+    var apps: [ShelfApp] {
+        filesEnabled ? installed : installed.filter { $0.id != FilesLauncher.identifier }
+    }
     @Published private(set) var pinnedIDs: [String]
     @Published private(set) var quickAccessIDs: [String]
     @Published private(set) var visibility: AppVisibility
@@ -74,6 +80,7 @@ final class AppCatalog: ObservableObject {
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
+        filesEnabled = FileRouting(defaults).enabled
         transparentPins = defaults.dictionary(forKey: "transparentPins") as? [String: Bool] ?? [:]
         trayOrder = defaults.stringArray(forKey: "trayOrder") ?? []
         trayLogos = defaults.dictionary(forKey: "customTrayLogos") as? [String: Data] ?? [:]
@@ -86,7 +93,7 @@ final class AppCatalog: ObservableObject {
             presentationIDs: Set(defaults.stringArray(forKey: presentationAppsKey) ?? []),
             isPresenting: defaults.bool(forKey: presentationKey)
         )
-        apps = customizedIDs.compactMap(Self.resolve)
+        installed = customizedIDs.compactMap(Self.resolve)
         launches = NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didLaunchApplicationNotification)
             .receive(on: RunLoop.main)
             .sink { [weak self] notification in
@@ -122,7 +129,7 @@ final class AppCatalog: ObservableObject {
 
     func setPresented(_ presented: Bool, for app: ShelfApp) {
         if presented {
-            if !apps.contains(where: { $0.id == app.id }) { apps.append(app) }
+            if !installed.contains(where: { $0.id == app.id }) { installed.append(app) }
             visibility.presentationIDs.insert(app.id)
         } else {
             visibility.presentationIDs.remove(app.id)
@@ -137,14 +144,15 @@ final class AppCatalog: ObservableObject {
 
     private func updateShortcut(for app: ShelfApp) {
         guard customizedIDs.contains(app.id) else { return }
-        if let index = apps.firstIndex(where: { $0.id == app.id }) {
-            if apps[index] != app { apps[index] = app }
+        if let index = installed.firstIndex(where: { $0.id == app.id }) {
+            if installed[index] != app { installed[index] = app }
         } else {
-            apps.append(app)
+            installed.append(app)
         }
     }
 
     var pinnedApps: [ShelfApp] {
+        let apps = self.apps
         let pins = pinnedIDs.filter(visibility.includes).compactMap { id in apps.first { $0.id == id } }
         let available = pins + apps.filter { modes[$0.id] == .icon && visibility.includes($0.id) && !pinnedIDs.contains($0.id) }
             .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
@@ -172,11 +180,12 @@ final class AppCatalog: ObservableObject {
     }
 
     var quickAccessApps: [ShelfApp] {
-        quickAccessIDs.filter(visibility.includes).compactMap { id in apps.first { $0.id == id } }
+        let apps = self.apps
+        return quickAccessIDs.filter(visibility.includes).compactMap { id in apps.first { $0.id == id } }
     }
 
     func setMode(_ mode: AppDisplayMode, for app: ShelfApp) {
-        if !apps.contains(where: { $0.id == app.id }) { apps.append(app) }
+        if !installed.contains(where: { $0.id == app.id }) { installed.append(app) }
         visibility.modes[app.id] = mode == .windows ? nil : mode
         defaults.set(modes.mapValues(\.rawValue), forKey: modesKey)
         refreshBadges()
@@ -258,7 +267,7 @@ final class AppCatalog: ObservableObject {
             let scanned = await Task.detached(priority: .utility) { Self.scan(running: running) }.value
             var unique: [String: ShelfApp] = [:]
             let customized = customizedIDs
-            let saved = apps.filter { customized.contains($0.id) }
+            let saved = installed.filter { customized.contains($0.id) }
             for app in scanned + saved where unique[app.id] == nil {
                 unique[app.id] = app
             }
@@ -266,7 +275,7 @@ final class AppCatalog: ObservableObject {
                 let comparison = $0.name.localizedStandardCompare($1.name)
                 return comparison == .orderedSame ? $0.id < $1.id : comparison == .orderedAscending
             }
-            if apps != next { apps = next }
+            if installed != next { installed = next }
             isLoading = false
         }
     }
@@ -275,7 +284,7 @@ final class AppCatalog: ObservableObject {
         if let index = pinnedIDs.firstIndex(of: app.id) {
             pinnedIDs.remove(at: index)
         } else {
-            if !apps.contains(where: { $0.id == app.id }) { apps.append(app) }
+            if !installed.contains(where: { $0.id == app.id }) { installed.append(app) }
             pinnedIDs.append(app.id)
         }
         defaults.set(pinnedIDs, forKey: pinKey)
@@ -285,16 +294,27 @@ final class AppCatalog: ObservableObject {
         if let index = quickAccessIDs.firstIndex(of: app.id) {
             quickAccessIDs.remove(at: index)
         } else {
-            if !apps.contains(where: { $0.id == app.id }) { apps.append(app) }
+            if !installed.contains(where: { $0.id == app.id }) { installed.append(app) }
             quickAccessIDs.append(app.id)
         }
         defaults.set(quickAccessIDs, forKey: quickAccessKey)
     }
 
+    func openFileBrowser(useFiles: Bool) {
+        launchError = nil
+        Task {
+            do {
+                try await FilesLauncher.openDirectory(.homeDirectory, useFiles: filesEnabled && useFiles)
+            } catch {
+                launchError = "Couldn’t open the Home folder."
+            }
+        }
+    }
+
     func dismissLaunchError() { launchError = nil }
 
     func launch(_ app: ShelfApp, onSuccess: @escaping () -> Void) {
-        guard visibility.includes(app.id) else { return }
+        guard visibility.includes(app.id), filesEnabled || app.id != FilesLauncher.identifier else { return }
         launchError = nil
         Task {
             do {
@@ -324,7 +344,8 @@ final class AppCatalog: ObservableObject {
             }
             return applications
         }
-        return (running + catalog)
+        let bundled = FilesLauncher.application.map { [$0] } ?? []
+        return (bundled + running + catalog)
             .filter { $0.standardizedFileURL != Bundle.main.bundleURL.standardizedFileURL }
             .map(ShelfApp.init)
     }

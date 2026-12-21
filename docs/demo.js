@@ -1,3 +1,68 @@
+// The desktop, hover thumbnail and interactive Files example share the same chrome.
+const glyphs = {
+  expand: 'M8 3H3v5m0-5 5 5m4 4 5 5m-5 0h5v-5',
+  down: 'M3 7l7 7 7-7',
+  home: 'M2 9l8-7 8 7M4 8v9h5v-6h2v6h5V8',
+  recent: 'M18 10a8 8 0 1 1-16 0 8 8 0 1 1 16 0M10 5v5H6',
+  download: 'M18 10a8 8 0 1 1-16 0 8 8 0 1 1 16 0M10 5v9m-4-4 4 4 4-4',
+  apps: 'M3 3h5v5H3zM12 3h5v5h-5zM3 12h5v5H3zM12 12h5v5h-5z',
+  panes: 'M2 3h16v14H2zM8 3v14',
+  preview: 'M2 3h16v14H2zM13 3v14',
+  folder: 'M2 5h6l2 2h8v10H2zM2 9h16',
+  plus: 'M3 10h14M10 3v14',
+  terminal: 'M2 4h16v12H2zM5 8l2 2-2 2m4 0h4',
+  search: 'M11 11l6 6M13 8a5 5 0 1 1-10 0 5 5 0 0 1 10 0',
+  back: 'M12 4l-6 6 6 6',
+  forward: 'M8 4l6 6-6 6',
+  up: 'M4 10l6-6 6 6M10 4v13',
+  refresh: 'M14 6a6 6 0 1 0 2 5M14 2v4h-4',
+  settings: 'M2 5h8m4 0h4M2 10h3m4 0h9M2 15h8m4 0h4M10 3h4v4h-4zM5 8h4v4H5zM10 13h4v4h-4z',
+  branch:
+    'M6 4v10m0-4q8 0 8-4M8 15a2 2 0 1 1-4 0 2 2 0 1 1 4 0M16 4a2 2 0 1 1-4 0 2 2 0 1 1 4 0',
+  copy: 'M5 6V3h8v10h-2M3 7h7v10H3z',
+  pin: 'M6 3h8l-1 6 3 3H4l3-3zM10 12v6',
+  star: 'M10 2l2.4 5 5.6.7-4.1 4 .9 5.8-4.8-2.8-4.8 2.8.9-5.8-4.1-4L7.6 7z'
+}
+function symbol(name) {
+  return `<svg aria-hidden="true" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"><path d="${glyphs[name]}"/></svg>`
+}
+function makeSidebar(name) {
+  const sidebar = document.createElement('div')
+  sidebar.className = 'files-sidebar'
+  sidebar.innerHTML = `
+    <span class="${name === 'Recent' ? 'current' : ''}">${symbol('recent')}Recent</span><span>${symbol('pin')}Pinned</span>
+    <small>Locations</small>
+    <span>${symbol('home')}Home</span><span>${symbol('panes')}Desktop</span>
+    <span>${symbol('folder')}Documents</span><span class="${name === 'Downloads' ? 'current' : ''}">${symbol('download')}Downloads</span>
+    ${name === 'Recent' ? '' : '<span>' + symbol('apps') + 'Applications</span>'}
+    <span>${symbol('pin')}Projects</span>`
+  return sidebar
+}
+for (const win of document.querySelectorAll('.files-window[data-folder]')) {
+  const name = win.dataset.folder
+  const project = name === 'Coast'
+  win.insertAdjacentHTML(
+    'afterbegin',
+    `
+    <div class="titlebar">${name} — Files</div>
+    <div class="files-tabs">${symbol('panes')}<span>${symbol('folder')} ${name}</span>
+      ${symbol('plus')}${symbol('panes')}${symbol('preview')}${symbol('settings')}</div>
+    <div class="files-path">${symbol('back')}${symbol('forward')}${symbol('up')}
+      <div>~ › ${project ? 'Projects › ' : ''}<b>${name}</b>
+      ${project ? '<span>' + symbol('branch') + ' main · 2</span>' : ''}${symbol('copy')}</div>
+      ${symbol('plus')}${symbol('refresh')}${symbol('search')}${symbol('terminal')}</div>`
+  )
+  const sidebar = makeSidebar(name)
+  win.querySelector('.files-tabs').after(sidebar)
+  const list = win.querySelector('.file-list')
+  if (list) {
+    list.insertAdjacentHTML(
+      'afterbegin',
+      `<div>Name (${list.childElementCount}) ˄<span>Modified</span><span>Size</span></div>`
+    )
+  }
+}
+
 const desktop = document.querySelector('#desktop')
 const drawer = document.querySelector('#drawer')
 const launcher = document.querySelector('#launcher')
@@ -12,6 +77,136 @@ const windows = [...document.querySelectorAll('.windows .window')]
 const byId = id => document.getElementById(id)
 let order = ['terminal', 'projects']
 let saved = []
+const quickFiles = byId('quick-files')
+quickFiles.prepend(makeSidebar('Recent'))
+quickFiles
+  .querySelector('.files-path')
+  .insertAdjacentHTML('afterbegin', symbol('back') + symbol('forward') + symbol('up'))
+quickFiles
+  .querySelector('strong')
+  .insertAdjacentHTML('afterend', symbol('refresh') + symbol('search') + symbol('settings'))
+const meeting = byId('demo-meeting')
+const badge = desktop.querySelector('.meeting-badge')
+const filesButton = byId('open-files')
+const calendar = byId('demo-calendar')
+const clock = byId('clock')
+const panels = new Map([
+  [quickFiles, filesButton],
+  [meeting, badge],
+  [calendar, clock],
+  [drawer, launcher],
+  [mixer, sound]
+])
+
+function showPanel(target) {
+  hidePreview()
+  for (const [panel, trigger] of panels) {
+    panel.hidden = panel !== target
+    trigger.setAttribute('aria-expanded', String(panel === target))
+  }
+  if (target === drawer) {
+    search.value = ''
+    filterApps()
+    search.focus({ preventScroll: true })
+  }
+}
+
+for (const [panel, trigger] of panels) {
+  trigger.addEventListener('click', event => {
+    showPanel(panel.hidden ? panel : null)
+    if (!panel.hidden && event.detail === 0 && panel !== drawer) {
+      const first = panel.querySelector('[aria-pressed=true]') ?? panel.querySelector('button')
+      first?.focus({ preventScroll: true })
+    }
+  })
+}
+
+document.addEventListener('click', event => {
+  if (![...panels.keys()].some(panel => !panel.hidden)) return
+  const path = event.composedPath()
+  for (const [panel, trigger] of panels) {
+    if (path.includes(panel) || path.includes(trigger)) return
+  }
+  if (quickFiles.hidden) showPanel(null)
+})
+document.addEventListener('keydown', event => {
+  if (event.key !== 'Escape') return
+  for (const [panel, trigger] of panels) {
+    if (!panel.hidden) trigger.focus({ preventScroll: true })
+  }
+  showPanel(null)
+})
+
+const expand = quickFiles.querySelector('[aria-label="Expand Files"]')
+const collapse = quickFiles.querySelector('[aria-label="Close Files"]')
+expand.innerHTML = symbol('expand')
+collapse.innerHTML = symbol('down')
+collapse.onclick = () => showPanel(null)
+expand.onclick = () => {
+  buttons.find(button => button.dataset.window === 'downloads').hidden = false
+  activate('downloads')
+}
+meeting.addEventListener('click', event => {
+  if (!event.target.matches('button')) return
+  showPanel(null)
+  if (event.target.dataset.action !== 'close') badge.hidden = true
+  if (event.detail === 0) clock.focus({ preventScroll: true })
+})
+
+// All dates are local sample data. The demo never reads a visitor's calendars.
+function setupCalendar() {
+  const today = new Date()
+  const dateLabel = new Intl.DateTimeFormat('en-GB', { dateStyle: 'full' })
+  const monthLabel = new Intl.DateTimeFormat('en-GB', { month: 'long', year: 'numeric' })
+  const grid = calendar.querySelector('.month-days')
+  const agenda = calendar.querySelector('.demo-agenda')
+  const join = agenda.querySelector('button')
+  const previous = calendar.querySelector('[aria-label="Previous month"]')
+  const next = calendar.querySelector('[aria-label="Next month"]')
+  previous.innerHTML = symbol('back')
+  next.innerHTML = symbol('forward')
+  let selected = today
+
+  function select(date) {
+    selected = date
+    const year = date.getFullYear()
+    const month = date.getMonth()
+    const offset = (new Date(year, month, 1).getDay() + 6) % 7
+    calendar.querySelector('strong').textContent = monthLabel.format(date)
+    const days = []
+    for (let i = 0; i < 42; i++) {
+      const day = new Date(year, month, i + 1 - offset)
+      const button = document.createElement('button')
+      button.textContent = day.getDate()
+      button.setAttribute('aria-label', dateLabel.format(day))
+      button.setAttribute('aria-pressed', String(day.toDateString() === date.toDateString()))
+      if (day.toDateString() === today.toDateString())
+        button.setAttribute('aria-current', 'date')
+      if (day.getMonth() !== month) button.classList.add('adjacent')
+      button.onclick = () => {
+        select(day)
+        grid.querySelector('[aria-pressed=true]').focus({ preventScroll: true })
+      }
+      days.push(button)
+    }
+    grid.replaceChildren(...days)
+    const isToday = date.toDateString() === today.toDateString()
+    agenda.querySelector('b').textContent = isToday ? 'Today' : dateLabel.format(date)
+    agenda.querySelector('div').hidden = !isToday
+    agenda.querySelector(':scope > small').hidden = isToday
+  }
+
+  previous.onclick = () => select(new Date(selected.getFullYear(), selected.getMonth() - 1, 1))
+  next.onclick = () => select(new Date(selected.getFullYear(), selected.getMonth() + 1, 1))
+  calendar.querySelector('.today').onclick = () => select(today)
+  join.onclick = event => {
+    showPanel(meeting)
+    if (event.detail === 0)
+      meeting.querySelector('[data-action=close]').focus({ preventScroll: true })
+  }
+  select(today)
+}
+setupCalendar()
 let previewId
 let timeout
 
@@ -20,28 +215,34 @@ function hidePreview() {
   preview.hidden = true
 }
 
-function showDrawer(open) {
-  drawer.hidden = !open
-  launcher.setAttribute('aria-expanded', String(open))
-  if (open) {
-    hidePreview()
-    showMixer(false)
-  }
+const search = drawer.querySelector('input')
+const apps = byId('app-list')
+function filterApps() {
+  const match = search.value.trim().toLowerCase()
+  for (const row of apps.children) row.hidden = !row.textContent.toLowerCase().includes(match)
+  const first = apps.querySelector('div:not([hidden])')
+  drawer.querySelector('small').hidden = !!first
+  highlight(first)
 }
-
-function showMixer(open) {
-  mixer.hidden = !open
-  sound.setAttribute('aria-expanded', String(open))
-  if (open) {
-    hidePreview()
-    showDrawer(false)
-  }
+function highlight(row) {
+  for (const app of apps.children) app.classList.toggle('highlighted', row === app)
 }
-
+search.addEventListener('input', filterApps)
+search.addEventListener('keydown', event => {
+  const rows = [...apps.children].filter(row => !row.hidden)
+  const index = rows.findIndex(row => row.classList.contains('highlighted'))
+  if (event.key === 'Enter') {
+    event.preventDefault()
+    rows[index]?.querySelector('button').click()
+  }
+  if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+    event.preventDefault()
+    const step = event.key === 'ArrowDown' ? 1 : -1
+    highlight(rows[index + step] ?? rows[index])
+  }
+})
 function update() {
-  showMixer(false)
-  hidePreview()
-  showDrawer(false)
+  showPanel(null)
   for (const win of windows) {
     const index = order.indexOf(win.id)
     win.hidden = index === -1
@@ -75,7 +276,7 @@ function activate(id, toggle = false) {
 }
 
 function showPreview(button) {
-  if (!drawer.hidden || !mixer.hidden || button.hidden) return
+  if (button.hidden || [...panels.keys()].some(panel => !panel.hidden)) return
   previewId = button.dataset.window
   const label = button.textContent.trim()
   const copy = byId(previewId).cloneNode(true)
@@ -84,10 +285,19 @@ function showPreview(button) {
   copy.setAttribute('aria-hidden', 'true')
   thumbnail.replaceChildren(copy)
   thumbnail.setAttribute('aria-label', 'Switch to ' + label)
-  preview.querySelector('strong').textContent = label
+  preview
+    .querySelector('strong')
+    .replaceChildren(button.querySelector('i').cloneNode(true), label)
   preview.hidden = false
-  const center = button.getBoundingClientRect().left - desktop.getBoundingClientRect().left + button.offsetWidth / 2
-  preview.style.left = Math.max(6, Math.min(center - preview.offsetWidth / 2, desktop.clientWidth - preview.offsetWidth - 6)) + 'px'
+  const center =
+    button.getBoundingClientRect().left -
+    desktop.getBoundingClientRect().left +
+    button.offsetWidth / 2
+  preview.style.left =
+    Math.max(
+      6,
+      Math.min(center - preview.offsetWidth / 2, desktop.clientWidth - preview.offsetWidth - 6)
+    ) + 'px'
 }
 
 function scheduleDismissal() {
@@ -119,10 +329,40 @@ for (const button of buttons) {
   entry.addEventListener('click', () => {
     button.hidden = false
     activate(id)
-    button.focus({preventScroll:true})
+    button.focus({ preventScroll: true })
   })
-  drawer.append(entry)
+  const row = document.createElement('div')
+  row.append(entry)
+  for (const [name, action] of [
+    ['pin', 'Pin'],
+    ['star', 'Favorite']
+  ]) {
+    const control = document.createElement('button')
+    control.innerHTML = symbol(name)
+    control.setAttribute('aria-label', action + ' ' + entry.textContent)
+    control.setAttribute('aria-pressed', 'false')
+    control.onclick = () => {
+      const active = control.getAttribute('aria-pressed') !== 'true'
+      control.setAttribute('aria-pressed', String(active))
+      if (name === 'pin') {
+        row.classList.toggle('pinned', active)
+        sortApps()
+      }
+    }
+    row.append(control)
+  }
+  apps.append(row)
 }
+function sortApps() {
+  const rows = [...apps.children].sort(
+    (a, b) =>
+      Number(b.classList.contains('pinned')) - Number(a.classList.contains('pinned')) ||
+      a.textContent.localeCompare(b.textContent)
+  )
+  apps.append(...rows)
+  filterApps()
+}
+sortApps()
 preview.addEventListener('pointerenter', () => clearTimeout(timeout))
 preview.addEventListener('pointerleave', scheduleDismissal)
 thumbnail.addEventListener('click', () => activate(previewId))
@@ -132,7 +372,6 @@ preview.querySelector('.preview-head button').addEventListener('click', () => {
   saved = saved.filter(id => id !== previewId)
   update()
 })
-launcher.addEventListener('click', () => showDrawer(drawer.hidden))
 reveal.addEventListener('click', toggleDesktop)
 function toggleDesktop() {
   const previous = order
@@ -140,18 +379,6 @@ function toggleDesktop() {
   saved = previous
   update()
 }
-document.addEventListener('click', event => {
-  if (!event.target.closest('#sound, #demo-mixer')) showMixer(false)
-  if (!event.target.closest('#launcher, #drawer')) showDrawer(false)
-})
-document.addEventListener('keydown', event => {
-  if (event.key !== 'Escape') return
-  if (!mixer.hidden) sound.focus({preventScroll:true})
-  showMixer(false)
-  if (!drawer.hidden) launcher.focus({preventScroll:true})
-  showDrawer(false)
-  hidePreview()
-})
 const themes = document.querySelectorAll('#themes [data-theme]')
 const custom = document.querySelector('#themes [data-theme=custom]')
 const picker = byId('color-picker')
@@ -171,7 +398,7 @@ function placePicker() {
 }
 picker.addEventListener('toggle', placePicker)
 window.addEventListener('resize', placePicker)
-window.addEventListener('scroll', placePicker, {passive:true})
+window.addEventListener('scroll', placePicker, { passive: true })
 
 function paintColor() {
   // The square fades from white to the chosen hue, then down to black.
@@ -184,11 +411,11 @@ function paintColor() {
   const color = '#' + rgb.map(c => c.toString(16).padStart(2, '0')).join('')
   const [r, g, b] = rgb.map(byte => {
     const c = byte / 255
-    return c <= .04045 ? c / 12.92 : ((c + .055) / 1.055) ** 2.4
+    return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4
   })
-  const luminance = .2126 * r + .7152 * g + .0722 * b
+  const luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b
   desktop.style.setProperty('--custom-bar', color)
-  desktop.style.setProperty('--custom-ink', luminance > .179 ? 'black' : 'white')
+  desktop.style.setProperty('--custom-ink', luminance > 0.179 ? 'black' : 'white')
   picker.style.setProperty('--chosen', color)
   spectrum.style.setProperty('--x', saturation * 100 + '%')
   spectrum.style.setProperty('--y', (1 - brightness) * 100 + '%')
@@ -202,7 +429,8 @@ function readHex() {
   const max = Math.max(r, g, b)
   const delta = max - Math.min(r, g, b)
   if (delta) {
-    const sector = max === r ? (g - b) / delta : max === g ? 2 + (b - r) / delta : 4 + (r - g) / delta
+    const sector =
+      max === r ? (g - b) / delta : max === g ? 2 + (b - r) / delta : 4 + (r - g) / delta
     hue.value = (sector * 60 + 360) % 360
   }
   saturation = max ? delta / max : 0
@@ -267,6 +495,7 @@ function pointAt(element) {
   pointer.style.transform = 'translate(' + x + 'px, ' + (y - 5) + 'px)'
 }
 
+const playbackRate = 2
 const scenes = [
   [1100, 'Each folder has its own button', () => pointAt(buttons[1])],
   [1700, 'Switch directly to Downloads', () => activate('downloads')],
@@ -274,26 +503,39 @@ const scenes = [
   [1900, 'Peek at Notes without switching', () => showPreview(buttons[3])],
   [1600, 'Click to bring Notes forward', () => activate('notes')],
   [1500, 'Click again to minimize it', () => activate('notes', true)],
-  [1800, 'Press ⌘3 to focus the third window', () => {
-    pointer.setAttribute('hidden', '')
-    activate('terminal')
-  }],
-  [800, 'Open the volume mixer', () => {
-    pointer.removeAttribute('hidden')
-    pointAt(sound)
-  }],
-  [2200, 'Set a different volume for each app', () => showMixer(true)],
-  [850, 'Use the far right edge to show the desktop', () => {
-    pointer.removeAttribute('hidden')
-    showMixer(false)
-    pointAt(reveal)
-  }],
+  [
+    1800,
+    'Press ⌘3 to focus the third window',
+    () => {
+      pointer.setAttribute('hidden', '')
+      activate('terminal')
+    }
+  ],
+  [
+    800,
+    'Open the volume mixer',
+    () => {
+      pointer.removeAttribute('hidden')
+      pointAt(sound)
+    }
+  ],
+  [2200, 'Set a different volume for each app', () => showPanel(mixer)],
+  [
+    850,
+    'Use the far right edge to show the desktop',
+    () => {
+      pointer.removeAttribute('hidden')
+      showPanel(null)
+      pointAt(reveal)
+    }
+  ],
   [1700, 'Show desktop', toggleDesktop],
   [1200, 'Restore your windows', toggleDesktop],
   [850, 'Return to Projects', () => pointAt(buttons[0])],
   [950, 'Return to Projects', () => activate('projects')]
 ]
 function stop() {
+  desktop.style.removeProperty('--playback-rate')
   clearTimeout(timer)
   step = 0
   pointer.setAttribute('hidden', '')
@@ -307,7 +549,7 @@ function advance() {
   const [duration, caption, action] = scenes[step++]
   instruction.textContent = caption
   action()
-  timer = setTimeout(advance, duration)
+  timer = setTimeout(advance, duration / playbackRate)
 }
 play.hidden = false
 play.addEventListener('click', () => {
@@ -319,6 +561,7 @@ play.addEventListener('click', () => {
   }
   if (!step) {
     for (const button of buttons) button.hidden = false
+    badge.hidden = false
     order = ['terminal', 'projects']
     saved = []
     update()
@@ -326,6 +569,7 @@ play.addEventListener('click', () => {
     pointAt(buttons[0])
     pointer.getBoundingClientRect()
   }
+  desktop.style.setProperty('--playback-rate', playbackRate)
   play.textContent = 'Pause'
   play.classList.add('playing')
   advance()
@@ -336,8 +580,12 @@ function takeOver() {
 desktop.addEventListener('pointerdown', takeOver, true)
 desktop.addEventListener('focusin', takeOver)
 desktop.addEventListener('pointermove', takeOver)
-document.addEventListener('keydown', event => { if (event.key === 'Escape') takeOver() })
-document.addEventListener('visibilitychange', () => { if (document.hidden) takeOver() })
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape') takeOver()
+})
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) takeOver()
+})
 
 // Both examples are local simulations. No audio or hardware access is requested.
 function buildMixer(panel) {
@@ -346,17 +594,27 @@ function buildMixer(panel) {
       <button aria-pressed="true">Applications</button><button aria-pressed="false">Devices</button>
     </div>
     <div class="levels"></div>
-    <div class="devices" hidden></div>`
+    <div class="devices" hidden><small>Select a device to use it now. Star a default for startup and reconnects.</small></div>
+    <div class="mix-footer"><a href="guide.html#mixer">Sound Settings…</a><button>Reset app volumes</button></div>`
+  const reset = panel.querySelector('.mix-footer button')
   const levels = panel.querySelector('.levels')
   const devices = panel.querySelector('.devices')
   const tabs = panel.querySelectorAll('.mix-tabs button')
-  tabs.forEach((tab, index) => tab.addEventListener('click', () => {
-    levels.hidden = index === 1
-    devices.hidden = index === 0
-    tabs.forEach(button => button.setAttribute('aria-pressed', String(button === tab)))
-  }))
+  tabs.forEach((tab, index) =>
+    tab.addEventListener('click', () => {
+      levels.hidden = index === 1
+      devices.hidden = index === 0
+      reset.textContent = index ? 'Reset device rules' : 'Reset app volumes'
+      tabs.forEach(button => button.setAttribute('aria-pressed', String(button === tab)))
+    })
+  )
   const outputName = document.createElement('small')
-  for (const [name, value, mark] of [['General', 72], ['Spotify', 32, '♫'], ['FaceTime', 95, '●'], ['Safari', 56, '↗']]) {
+  for (const [name, value, mark] of [
+    ['General', 72],
+    ['Spotify', 32, '♫'],
+    ['FaceTime', 95, '●'],
+    ['Safari', 56, '↗']
+  ]) {
     const row = document.createElement('div')
     row.className = 'mix-level'
     row.innerHTML = `<strong>${name}</strong>
@@ -381,19 +639,36 @@ function buildMixer(panel) {
     mute.addEventListener('click', () => paint(mute.getAttribute('aria-pressed') !== 'true'))
     slider.addEventListener('input', () => paint(false))
     paint(false)
+    reset.addEventListener('click', () => {
+      if (!levels.hidden && mark) {
+        slider.value = 100
+        paint(false)
+      }
+    })
     levels.append(row)
   }
-  for (const [side, names] of [['Output', ['Bluetooth headphones', 'MacBook speakers']], ['Input', ['MacBook microphone', 'Headset microphone']]]) {
+  for (const [side, names] of [
+    ['Output', ['Bluetooth headphones', 'MacBook speakers']],
+    ['Input', ['MacBook microphone', 'Headset microphone']]
+  ]) {
     const group = document.createElement('div')
     group.innerHTML = `<strong>${side}</strong>`
-    let current = 0, favorite = 0, disabled = -1
+    let current = 0,
+      favorite = 0,
+      disabled = -1
     const rows = names.map((name, index) => {
       const row = document.createElement('div')
       row.className = 'mix-device'
       row.innerHTML = `<button>${name}</button><button></button><button></button>`
       const [select, star, toggle] = row.children
-      select.onclick = () => { current = index; refresh() }
-      star.onclick = () => { favorite = favorite === index ? -1 : index; refresh() }
+      select.onclick = () => {
+        current = index
+        refresh()
+      }
+      star.onclick = () => {
+        favorite = favorite === index ? -1 : index
+        refresh()
+      }
       toggle.onclick = () => {
         disabled = disabled === index ? -1 : index
         if (current === disabled) current = 1 - index
@@ -414,11 +689,24 @@ function buildMixer(panel) {
         star.setAttribute('aria-label', star.title)
         select.disabled = star.disabled = disabled === index
         toggle.disabled = disabled !== -1 && disabled !== index
-        toggle.textContent = disabled === index ? 'Enable' : 'Disable'
+        const exclusive = side === 'Output'
+        toggle.textContent = disabled === index ? 'Enable' : exclusive ? 'Disable' : 'Avoid'
+        select.textContent = names[index]
+        if (select.disabled) {
+          const note = document.createElement('small')
+          note.textContent = exclusive ? 'Disabled while Taskbar runs' : 'Avoided · not locked'
+          select.append(note)
+        }
         toggle.setAttribute('aria-label', toggle.textContent + ' ' + names[index])
       })
     }
     refresh()
+    reset.addEventListener('click', () => {
+      if (!devices.hidden) {
+        favorite = disabled = -1
+        refresh()
+      }
+    })
     devices.append(group)
   }
 }
@@ -428,9 +716,13 @@ buildMixer(sampleMixer)
 sampleMixer.hidden = false
 sound.hidden = false
 document.querySelector('.mix-tray').prepend(sound.querySelector('svg').cloneNode(true))
-sound.addEventListener('click', event => {
-  showMixer(mixer.hidden)
-  if (event.detail === 0 && !mixer.hidden) {
-    mixer.querySelector('.mix-tabs [aria-pressed=true]').focus({preventScroll:true})
-  }
-})
+const samples = document.querySelectorAll('.files-grid button')
+for (const sample of samples) {
+  sample.addEventListener('click', () => {
+    byId('preview-file').textContent = sample.firstChild.textContent.trim()
+    for (const button of samples) {
+      button.setAttribute('aria-pressed', String(sample === button))
+      document.getElementById(button.getAttribute('aria-controls')).hidden = button !== sample
+    }
+  })
+}

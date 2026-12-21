@@ -39,10 +39,59 @@ struct ControlPlacement: DynamicProperty {
     }
 }
 
+struct FileHandlingSettings: View {
+    @ObservedObject var catalog: AppCatalog
+    @AppStorage(FileRouting.buttonKey) var filesButton = FileRouting.Button.popup
+    @AppStorage(FileRouting.expandKey) var expandInFiles = true
+    @AppStorage(FileRouting.extensionsKey) var extensionFoldersInFiles = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("Files").font(.headline)
+                Spacer()
+                Toggle("Enable standalone Files", isOn: $catalog.filesEnabled)
+                    .toggleStyle(.switch).controlSize(.small)
+            }
+            if catalog.filesEnabled {
+                destination("Taskbar folder button", selection: $filesButton) {
+                    ForEach(FileRouting.Button.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }
+                if filesButton == .popup {
+                    destination("Expand popup in", selection: $expandInFiles) {
+                        Text("Files").tag(true)
+                        Text("Finder").tag(false)
+                    }
+                }
+                destination("Open extension folders in", selection: $extensionFoldersInFiles) {
+                    Text("Files").tag(true)
+                    Text("Finder").tag(false)
+                }
+                Text("These choices apply only to Taskbar. Direct launches open Home. Finder remains available.")
+                    .font(.callout).foregroundStyle(.secondary)
+            } else {
+                Text("The folder button and extension folders open in Finder. Existing Files windows stay open.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func destination<Value: Hashable>(_ title: String, selection: Binding<Value>,
+                                               @ViewBuilder choices: () -> some View) -> some View {
+        HStack {
+            Text(title)
+            Spacer()
+            Picker(title, selection: selection, content: choices)
+                .labelsHidden().pickerStyle(.segmented).frame(width: 238).controlSize(.small)
+        }
+    }
+}
+
 struct BarOptions: DynamicProperty {
     static var previewsEnabled: Bool { UserDefaults.standard.object(forKey: "windowThumbnails") as? Bool ?? true }
     static var fitEnabled: Bool { UserDefaults.standard.object(forKey: "fitWindows") as? Bool ?? true }
 
+    @AppStorage(FileRouting.buttonKey) var filesButton = FileRouting.Button.popup
     var launcher = ControlPlacement("showLauncher")
     var pins = ControlPlacement("showPins")
     @AppStorage("monochromePins") var monochromePins = false
@@ -162,6 +211,8 @@ struct TaskbarSettings: View {
             LoginItemSettings()
             Divider()
             DockSettings(dock: dock)
+            Divider()
+            FileHandlingSettings(catalog: catalog)
             Divider()
             HStack {
                 Text("Full-screen apps").font(.headline)
@@ -469,7 +520,7 @@ struct AppearanceSettings: View {
                         .controlSize(.small)
                         .help("Use single-color logos. Right-click a tray icon to choose a custom PNG or SVG.")
                 }
-                shortcut("File Shelf", symbol: "folder", placement: options.files)
+                shortcut("Files", symbol: "folder", placement: options.files)
                 shortcut("Audio mixer", symbol: "speaker.wave.2", placement: options.sound)
                 shortcut("Clock and calendar", symbol: "clock", placement: options.clock)
                 shortcut("Show Desktop", symbol: "macwindow", placement: options.desktop)

@@ -26,6 +26,10 @@ Review permissions in **System Settings > Privacy & Security**. The build script
 
 Taskbar stores preferences, app identifiers and sometimes application paths in the `io.taskbar.app` defaults domain. The launcher scans running apps, `/Applications`, `~/Applications` and `/System/Applications`. App rules use bundle identifiers where possible. Different copies of an app may share an identifier.
 
+Files is bundled inside Taskbar and runs as a separate app. The window and popup share pinned paths, Recent folders and hidden file preferences through Taskbar’s local preferences. macOS can request folder access separately for Files. Presentation Mode does not hide an open Files window. Quit Files before removing Taskbar and remove the optional shortcut in ~/Applications if you created it.
+
+Files uses [SwiftTerm](https://github.com/migueldeicaza/SwiftTerm) for local interactive terminals. Opening a terminal runs your zsh login scripts and commands with your account’s permissions. Browsing does not change an existing shell’s working directory. Hiding a terminal keeps its processes alive. Files asks before closing live sessions. Scrollback stays in memory. Your shell and programs can save their own history and logs.
+
 The usage integrations are optional and off by default.
 
 - Codex runs the first executable found at `~/.local/bin/codex`, `/opt/homebrew/bin/codex`, `/usr/local/bin/codex`, `/usr/bin/codex` or `/bin/codex`. Enable this only if you trust that installation. Taskbar launches it directly with `app-server --listen stdio://` and requests account rate limits about every two minutes. The CLI uses its own configuration and credentials and may contact OpenAI. Taskbar has no need to read a credential file. Disabling the indicator stops polling.

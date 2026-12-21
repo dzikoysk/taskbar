@@ -141,27 +141,6 @@ struct AppPinButtons: View {
     }
 }
 
-struct ShelfPinButton: View {
-    let symbol: String
-    let selected: Bool
-    let label: String
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            Image(systemName: selected ? "\(symbol).fill" : symbol)
-                .foregroundStyle(selected ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
-                .frame(width: 26, height: 26)
-                .background(.tint.opacity(selected ? 0.20 : 0), in: .rect(cornerRadius: 7))
-                .contentShape(.rect)
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(label)
-        .accessibilityAddTraits(selected ? .isSelected : [])
-        .help(label)
-    }
-}
-
 struct CalendarPopup: View {
     @ObservedObject var catalog: AppCatalog
     @Environment(\.shelfPalette) private var palette

@@ -197,46 +197,18 @@ final class WindowPreviews {
         panel.level = overlay ? .popUpMenu : .floating
         panel.collectionBehavior = overlay ? .taskbarOverlay : [.moveToActiveSpace, .ignoresCycle, .fullScreenNone]
         panel.setAccessibilityLabel("Window preview")
-        let content = VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 7) {
-                Image(nsImage: icon).resizable().frame(width: 17, height: 17)
-                Text(window.title).font(.system(size: 12, weight: .semibold)).lineLimit(1)
-                Spacer(minLength: 0)
-                if showingSavedPreview {
-                    Text("Last preview").font(.caption2).foregroundStyle(.secondary)
-                }
-                Button { [weak self] in
-                    self?.store.close(window)
-                    self?.dismiss()
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 10, weight: .semibold))
-                        .frame(width: 24, height: 22)
-                }
-                .buttonStyle(ShelfButtonStyle())
-                .accessibilityLabel("Close Window")
-                .help("Close \(window.title)")
-            }
-            if let image {
-                Image(decorative: image, scale: 1)
-                    .resizable().scaledToFit()
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(.black.opacity(0.25), in: RoundedRectangle(cornerRadius: 6))
-                    .clipShape(RoundedRectangle(cornerRadius: 6))
-            } else {
-                if canRestore {
-                    Button(detail) { [weak self] in
-                        self?.dismiss()
-                        self?.store.raise(window)
-                    }
-                    .buttonStyle(.link)
-                    .font(.caption)
-                } else {
-                    Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                }
-            }
-            if hasMedia { SpotifyControls(pid: window.pid) }
+        let raiseWindow = { [weak self] in
+            guard let self, self.windowID == window.id,
+                  let latest = self.store.windows.first(where: { $0.id == window.id }) else { return }
+            self.dismiss()
+            self.store.raise(latest)
         }
+        let content = WindowPreviewCard(title: window.title, icon: icon, image: image,
+            showingSavedPreview: showingSavedPreview, detail: detail, canRestore: canRestore,
+            mediaPID: hasMedia ? window.pid : nil, raiseWindow: raiseWindow, closeWindow: { [weak self] in
+                self?.store.close(window)
+                self?.dismiss()
+            })
         .padding(9)
         .frame(width: size.width, height: size.height, alignment: .topLeading)
         .contentShape(.rect)
@@ -297,4 +269,58 @@ final class WindowPreviews {
 
 private final class PreviewContentView<Content: View>: NSHostingView<Content> {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
+
+struct WindowPreviewCard: View {
+    let title: String
+    let icon: NSImage
+    let image: CGImage?
+    let showingSavedPreview: Bool
+    let detail: String
+    let canRestore: Bool
+    let mediaPID: pid_t?
+    let raiseWindow: () -> Void
+    let closeWindow: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 7) {
+                Button(action: raiseWindow) {
+                    HStack(spacing: 7) {
+                        Image(nsImage: icon).resizable().frame(width: 17, height: 17)
+                        Text(title).font(.system(size: 12, weight: .semibold)).lineLimit(1)
+                        Spacer(minLength: 0)
+                        if showingSavedPreview {
+                            Text("Last preview").font(.caption2).foregroundStyle(.secondary)
+                        }
+                    }.frame(height: 22).contentShape(.rect)
+                }.buttonStyle(.plain)
+                Button(action: closeWindow) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 10, weight: .semibold))
+                        .frame(width: 24, height: 22)
+                }
+                .buttonStyle(ShelfButtonStyle())
+                .accessibilityLabel("Close Window")
+                .help("Close \(title)")
+            }
+            Button(action: raiseWindow) {
+                Group {
+                    if let image {
+                        Image(decorative: image, scale: 1)
+                            .resizable().scaledToFit()
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .background(.black.opacity(0.25), in: RoundedRectangle(cornerRadius: 6))
+                            .clipShape(RoundedRectangle(cornerRadius: 6))
+                    } else {
+                        Text(detail).font(.caption).foregroundStyle(canRestore ? Color.accentColor : .secondary)
+                            .lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }.contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Show \(title)")
+            if let mediaPID { SpotifyControls(pid: mediaPID) }
+        }
+    }
 }

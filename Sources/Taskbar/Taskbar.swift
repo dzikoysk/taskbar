@@ -111,10 +111,11 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         statusItem.menu = menu
         self.statusItem = statusItem
         let lost = panels.recordPermissions(atLaunch: true)
-        if LoginItem.installed(at: Bundle.main.bundleURL), LoginItem.shared.needsSetup {
-            panels.showSetup()
-        } else if lost {
-            panels.showSetup(permissionsOnly: true)
+        if let flow = SetupHistory(defaults: .standard).launch(
+            installed: LoginItem.installed(at: Bundle.main.bundleURL),
+            needsSetup: LoginItem.shared.needsSetup, lostAccess: lost
+        ) {
+            panels.showSetup(flow)
         }
     }
 
@@ -154,7 +155,7 @@ final class ScreenPanels: NSObject, NSWindowDelegate {
     lazy var shortcuts = TaskbarShortcuts(store: store, open: { [weak self] in
         self?.toggleLauncher()
     }, focus: { [weak self] window in
-        self?.closePopup()
+        self?.dismissTransientPopup()
         self?.previews.dismiss()
         self?.store.raise(window)
     })
@@ -170,14 +171,14 @@ final class ScreenPanels: NSObject, NSWindowDelegate {
     private var layoutSubscription: AnyCancellable?
     private var modeSubscription: AnyCancellable?
     fileprivate let dock = DockController()
-    let files: FileShelf
+    let files: FilesModel
     private var setupWindow: NSWindow?
     private var settingsWindow: NSWindow?
     private var meetingPanel: MeetingPanel?
     private var openPopup: (id: UUID, kind: ShelfPopup, display: CGDirectDisplayID, panel: NSPanel)?
 
     init(store: WindowStore, catalog: AppCatalog, agenda: CalendarAgenda = CalendarAgenda(),
-         files: FileShelf = FileShelf(), extensions: ExtensionStore = ExtensionStore()) {
+         files: FilesModel = FilesModel(), extensions: ExtensionStore = ExtensionStore()) {
         self.extensions = extensions
         self.files = files
         self.agenda = agenda
@@ -276,7 +277,7 @@ final class ScreenPanels: NSObject, NSWindowDelegate {
                 existing.layout(in: frame, using: layout)
             } else {
                 let panel = ShelfPanel(contentRect: frame, layout: layout, shared: space == nil, overlay: overlay)
-                panel.controls.currentPopup = { [weak self] in self?.openPopup?.panel }
+                panel.controls.currentPopup = { [weak self] in self?.transientPopup }
                 let view = ShelfView(
                     edge: panel.edge, agenda: agenda, files: files, store: store,
                     catalog: catalog,
@@ -286,7 +287,7 @@ final class ScreenPanels: NSObject, NSWindowDelegate {
                     openSettings: { [weak self] in self?.showSettings(on: id) },
                     show: { [weak self] kind in self?.showPopup(kind, on: id) },
                     dismissPopup: { [weak self] in
-                        self?.closePopup()
+                        self?.dismissTransientPopup()
                         self?.previews.dismiss()
                     },
                     hoverWindow: { [weak self, weak panel] window, hovered in
@@ -472,7 +473,10 @@ final class ScreenPanels: NSObject, NSWindowDelegate {
             extensions.setVisible(true, id: key)
         case .files:
             guard !catalog.isPresenting else { return }
-            content = AnyView(FileShelfPopup(files: files, dismiss: dismiss))
+            let top = BarLayout(defaults: .standard).position == .top
+            content = AnyView(FilesBrowserView(files: files, dismiss: dismiss)
+                .clipShape(UnevenRoundedRectangle(topLeadingRadius: top ? 0 : 16, bottomLeadingRadius: top ? 16 : 0,
+                                                  bottomTrailingRadius: top ? 16 : 0, topTrailingRadius: top ? 0 : 16)))
         case .sound:
             content = AnyView(SoundPopup(catalog: catalog, dismiss: dismiss))
         }
@@ -493,7 +497,7 @@ final class ScreenPanels: NSObject, NSWindowDelegate {
         if shelf.overlay { panel.collectionBehavior = .taskbarOverlay }
         panel.delegate = self
         openPopup = (popupID, kind, id, panel)
-        let contentView = PopupContentView(content: content, focus: panel.focus).padding(14)
+        let contentView = FocusContent(content: content, focus: panel.focus).padding(kind == .files ? 0 : 14)
         if case .plugin = kind {
             let host = NSHostingView(rootView: contentView.modifier(ShelfSurface(cornerRadius: 16)))
             host.sizingOptions = []
@@ -525,18 +529,18 @@ final class ScreenPanels: NSObject, NSWindowDelegate {
             events: agenda.enabled, atLaunch: atLaunch)
     }
 
-    func showSetup(permissionsOnly: Bool = false) {
+    func showSetup(_ flow: SetupFlow = .full) {
         closePopup()
         previews.dismiss()
         settingsWindow?.close()
         if setupWindow == nil {
-            let setup = TaskbarSetup(access: WindowAccessSettings(store: store, agenda: agenda), dock: dock,
-                                     permissionsOnly: permissionsOnly) { [weak self] in
+            let setup = TaskbarSetup(catalog: catalog, access: WindowAccessSettings(store: store, agenda: agenda), dock: dock,
+                                     flow: flow) { [weak self] in
                 self?.setupWindow?.close()
             }
-            let window = NSWindow(contentViewController: NSHostingController(rootView: setup))
+            let window = ShelfWindowHost(rootView: setup)
             window.styleMask = [.titled, .closable, .miniaturizable]
-            window.title = permissionsOnly ? "Taskbar Permissions" : "Set Up Taskbar"
+            window.title = flow.title
             window.isReleasedWhenClosed = false
             window.delegate = self
             window.center()
@@ -568,7 +572,7 @@ final class ScreenPanels: NSObject, NSWindowDelegate {
             let settings = TaskbarSettings(navigation: navigation, agenda: agenda, catalog: catalog, store: store, shortcuts: shortcuts, updates: updates,
                                            extensions: extensions, dock: dock,
                                            showSetup: { [weak self] in self?.showSetup() })
-            let window = NSWindow(contentViewController: NSHostingController(rootView: settings))
+            let window = ShelfWindowHost(rootView: settings)
             window.styleMask = [.titled, .closable, .miniaturizable]
             window.title = "Taskbar Settings"
             window.isReleasedWhenClosed = false
@@ -598,6 +602,15 @@ final class ScreenPanels: NSObject, NSWindowDelegate {
         NSApp.activate(ignoringOtherApps: true)
     }
 
+    // Files stays available between drags and across changes of focus.
+    private var transientPopup: NSPanel? {
+        openPopup?.kind == .files ? nil : openPopup?.panel
+    }
+
+    private func dismissTransientPopup() {
+        if transientPopup != nil { closePopup() }
+    }
+
     private func closePopup() {
         let panel = openPopup?.panel
         let kind = openPopup?.kind
@@ -609,7 +622,7 @@ final class ScreenPanels: NSObject, NSWindowDelegate {
     }
 
     func windowDidResignKey(_ notification: Notification) {
-        guard let window = notification.object as? NSWindow, window === openPopup?.panel else { return }
+        guard let window = notification.object as? NSWindow, window === transientPopup else { return }
         closePopup()
     }
 }
@@ -829,33 +842,12 @@ final class ShelfPanel: NSPanel, NSWindowDelegate {
     }
 }
 
-// AppKit can assign focus to the first button when a popup opens by mouse.
-// Keep navigation working, but draw the ring only for keyboard navigation.
-@MainActor @Observable private final class PopupFocus {
-    var keyboard = false
-}
-
-private struct PopupContentView: View {
-    let content: AnyView
-    let focus: PopupFocus
-
-    var body: some View {
-        content.focusEffectDisabled(!focus.keyboard)
-    }
-}
-
 @MainActor
 private final class ShelfPopupPanel: NSPanel {
-    let focus = PopupFocus()
+    let focus = FocusAppearance()
 
     override func sendEvent(_ event: NSEvent) {
-        switch event.type {
-        case .keyDown where event.charactersIgnoringModifiers == "\t" || event.charactersIgnoringModifiers == "\u{19}":
-            focus.keyboard = true
-        case .leftMouseDown, .rightMouseDown:
-            focus.keyboard = false
-        default: break
-        }
+        focus.track(event)
         super.sendEvent(event)
     }
 

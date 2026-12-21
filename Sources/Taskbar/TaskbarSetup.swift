@@ -26,36 +26,90 @@ struct PermissionHistory {
     }
 }
 
-struct TaskbarSetup<Access: View>: View {
-    private enum Step: Int, CaseIterable {
-        case access, dock, appearance, login
+enum SetupStep: String, CaseIterable {
+    case access, dock, appearance, files, login
 
-        var title: String {
-            switch self {
-            case .access: "Permissions"
-            case .dock: "Make room for Taskbar"
-            case .appearance: "Choose your look"
-            case .login: "Launch at login"
-            }
-        }
-
-        var symbol: String {
-            switch self {
-            case .access: "macwindow.on.rectangle"
-            case .dock: "dock.rectangle"
-            case .appearance: "paintpalette"
-            case .login: "power"
-            }
+    var title: String {
+        switch self {
+        case .access: "Permissions"
+        case .dock: "Make room for Taskbar"
+        case .appearance: "Choose your look"
+        case .files: "Choose how folders open"
+        case .login: "Launch at login"
         }
     }
 
+    var symbol: String {
+        switch self {
+        case .access: "macwindow.on.rectangle"
+        case .dock: "dock.rectangle"
+        case .appearance: "paintpalette"
+        case .files: "folder"
+        case .login: "power"
+        }
+    }
+}
+
+enum SetupFlow: Equatable {
+    case full, permissions, updates([SetupStep])
+
+    var steps: [SetupStep] {
+        switch self {
+        case .full: SetupStep.allCases
+        case .permissions: [.access]
+        case .updates(let pending): pending
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .full: "Set Up Taskbar"
+        case .permissions: "Taskbar Permissions"
+        case .updates: "New in Taskbar"
+        }
+    }
+}
+
+struct SetupHistory {
+    let defaults: UserDefaults
+    private let key = "reviewedSetupFeatures"
+
+    // Opt in by step, independent of release numbers. An explicit false is a choice too.
+    private let features: [SetupStep: [String]] = [
+        .files: [FileRouting.enabledKey, FileRouting.buttonKey, FileRouting.expandKey, FileRouting.extensionsKey]
+    ]
+
+    func launch(installed: Bool, needsSetup: Bool, lostAccess: Bool) -> SetupFlow? {
+        if installed && needsSetup { return .full }
+        if lostAccess { return .permissions }
+        guard installed else { return nil }
+        let reviewed = Set(defaults.stringArray(forKey: key) ?? [])
+        let pending = SetupStep.allCases.filter { step in
+            guard let keys = features[step], !reviewed.contains(step.rawValue) else { return false }
+            return keys.allSatisfy { defaults.object(forKey: $0) == nil }
+        }
+        return pending.isEmpty ? nil : .updates(pending)
+    }
+
+    func acknowledge(_ steps: [SetupStep]) {
+        let previous = Set(defaults.stringArray(forKey: key) ?? [])
+        let next = previous.union(steps.filter { features[$0] != nil }.map(\.rawValue))
+        if next != previous { defaults.set(next.sorted(), forKey: key) }
+    }
+}
+
+struct TaskbarSetup<Access: View>: View {
+    @ObservedObject var catalog: AppCatalog
+    var history = SetupHistory(defaults: .standard)
     let access: Access
     @ObservedObject var dock: DockController
     @ObservedObject var login = LoginItem.shared
     var installed = LoginItem.installed(at: Bundle.main.bundleURL)
-    var permissionsOnly = false
+    var flow: SetupFlow = .full
     let close: () -> Void
-    @State private var step = Step.access
+    @State private var index = 0
+    private var step: SetupStep { flow.steps[index] }
+    private var last: Bool { index == flow.steps.count - 1 }
     @State private var enableLogin = true
     @AppStorage(BarLayout.positionKey) private var position = BarLayout.Position.bottom
 
@@ -68,13 +122,13 @@ struct TaskbarSetup<Access: View>: View {
                     .frame(width: 50, height: 50)
                     .background(Color.accentColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 13))
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(permissionsOnly ? "Previously granted access changed" : "Step \(step.rawValue + 1) of \(Step.allCases.count)").foregroundStyle(.secondary)
+                    Text(flow == .permissions ? "Previously granted access changed" : flow.steps.count == 1 ? flow.title : "Step \(index + 1) of \(flow.steps.count)").foregroundStyle(.secondary)
                     Text(step.title).font(.title.bold())
                 }
                 Spacer()
                 HStack(spacing: 5) {
-                    ForEach(permissionsOnly ? [] : Step.allCases, id: \.self) { item in
-                        Capsule().fill(item.rawValue <= step.rawValue ? Color.accentColor : Color.secondary.opacity(0.2))
+                    ForEach(0..<(flow.steps.count == 1 ? 0 : flow.steps.count), id: \.self) { item in
+                        Capsule().fill(item <= index ? Color.accentColor : Color.secondary.opacity(0.2))
                             .frame(width: 24, height: 5)
                     }
                 }
@@ -92,6 +146,12 @@ struct TaskbarSetup<Access: View>: View {
                         dockStep
                     case .appearance:
                         AppearanceSettings(setup: true)
+                    case .files:
+                        Text("Use the popup for quick access to recent files. Expand it into Files for tabs, split panes and a terminal, or choose Finder.")
+                        FileHandlingSettings(catalog: catalog)
+                        Divider()
+                        Text("You can change these choices later in Taskbar Settings → Behavior → Files.")
+                            .foregroundStyle(.secondary)
                     case .login:
                         loginStep
                     }
@@ -102,28 +162,28 @@ struct TaskbarSetup<Access: View>: View {
             .id(step)
             Divider().padding(.vertical, 16)
             HStack {
-                if !permissionsOnly && step != .login {
+                if flow == .full && !last {
                     Button("Skip Setup") {
+                        history.acknowledge(flow.steps)
                         if installed { login.configureOnce(enable: false) }
                         close()
                     }
                     .buttonStyle(.link)
                 }
                 Spacer()
-                if let back = Step(rawValue: step.rawValue - 1) {
-                    Button("Back") { step = back }
+                if index > 0 {
+                    Button("Back") { index -= 1 }
                 }
-                Button(permissionsOnly ? "Done" : step == .login ? "Finish" : "Continue") {
-                    if permissionsOnly { close() } else { advance() }
-                }
-                .keyboardShortcut(.defaultAction)
-                .buttonStyle(.borderedProminent)
+                Button(last ? (flow == .full ? "Finish" : "Done") : "Continue", action: advance)
+                    .keyboardShortcut(.defaultAction)
+                    .buttonStyle(.borderedProminent)
             }
             .disabled(dock.busy)
         }
         .padding(26)
-        .frame(width: 720, height: 556)
-        .onAppear { login.refresh() }
+        .frame(width: 720, height: flow == .updates([.files]) ? 408 : 556)
+        .onChange(of: step, initial: true) { history.acknowledge([step]) }
+        .onAppear { if flow == .full { login.refresh() } }
     }
 
     private var dockStep: some View {
@@ -160,12 +220,12 @@ struct TaskbarSetup<Access: View>: View {
     }
 
     private func advance() {
-        if let next = Step(rawValue: step.rawValue + 1) {
-            step = next
-            login.refresh()
+        if !last {
+            index += 1
+            if step == .login { login.refresh() }
             return
         }
-        if login.needsSetup && installed {
+        if flow == .full && login.needsSetup && installed {
             login.configureOnce(enable: enableLogin)
             if login.failure != nil || login.status == .requiresApproval { return }
         }

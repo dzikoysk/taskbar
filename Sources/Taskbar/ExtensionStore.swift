@@ -12,6 +12,7 @@ struct InstalledExtension: Identifiable {
     var present = false
     var manifest: ExtensionManifest?
     var item: ExtensionItem?
+    var toolsRevision: UUID?
     var observed: Set<String> = []
     var log: [String] = []
     var error: String?
@@ -34,7 +35,7 @@ final class ExtensionStore: ObservableObject {
     private static let legacyIndicators = [("builtin.codex", "showCodex"), ("builtin.claude", "showClaude")]
     static let defaultOrder = ["launcher", "windows", "pins"] + legacyIndicators.map(\.0) + ["files", "sound", "clock"]
     static let nativeNames = ["launcher": "Applications", "windows": "Windows", "pins": "Pinned shortcuts",
-                              "files": "File Shelf", "sound": "Audio mixer", "clock": "Clock and calendar"]
+                              "files": "Files", "sound": "Audio mixer", "clock": "Clock and calendar"]
     static let directory = FileManager.default.homeDirectoryForCurrentUser.appending(path: ".config/taskbar/extensions")
 
     @Published private(set) var plugins: [String: InstalledExtension] = [:]
@@ -56,9 +57,82 @@ final class ExtensionStore: ObservableObject {
     private var rediscover = false
     private var removalRevision = 0
     private var jobs: [String: Task<Void, Never>] = [:]
+    private lazy var browserChannel = BrowserChannel(host: true) { [weak self] in self?.handleBrowser($0) }
+    private var browserContext: BrowserContext?
+    private var browserRevision: UUID?
+    private var subscribed = false
+    private var waitingForTools = false
+    private var lastContributions: [BrowserPlugin] = []
+    private var lastTools: [BrowserPlugin] = []
+
+    private var browserPlugins: [InstalledExtension] {
+        installed.filter { $0.enabled && $0.requiredAccess.contains("files:context") }
+    }
+
+    private func syncBrowser() {
+        guard started else { return }
+        let plugins = browserPlugins
+        if subscribed == plugins.isEmpty {
+            subscribed = !plugins.isEmpty
+            browserChannel.send(.subscribe(subscribed))
+            if !subscribed { browserContext = nil; browserRevision = nil; lastTools = []; lastContributions = [] }
+        }
+        guard let revision = browserRevision else { return }
+        var tools = plugins.compactMap { plugin -> BrowserPlugin? in
+            guard plugin.toolsRevision == revision else { return nil }
+            return plugin.item?.files.map { BrowserPlugin(id: plugin.id, name: plugin.name, tools: $0) }
+        }
+        if tools != lastContributions || (waitingForTools && plugins.allSatisfy({ $0.toolsRevision == revision })) {
+            lastContributions = tools
+            let initial = waitingForTools
+            waitingForTools = false
+            // Reserve room for the message envelope and JSON array delimiters.
+            var remaining = BrowserChannel.maxBytes - 256
+            tools = tools.filter { plugin in
+                guard let size = try? JSONEncoder().encode(plugin).count, size < remaining else {
+                    message = "Files output is too large to include " + plugin.name
+                    return false
+                }
+                remaining -= size + 1
+                return true
+            }
+            guard initial || tools != lastTools else { return }
+            lastTools = tools
+            browserChannel.send(.tools(revision, tools))
+        }
+    }
+
+    private func handleBrowser(_ message: BrowserMessage?) {
+        switch message {
+        case .ready:
+            browserChannel.send(.subscribe(subscribed))
+            return
+        case let .context(revision, context) where subscribed:
+            browserContext = context
+            browserRevision = revision
+        case nil:
+            browserContext = nil
+            browserRevision = nil
+        case let .action(revision, id, key, path):
+            guard browserRevision == revision, let plugin = lastTools.first(where: { $0.id == id }),
+                  (path == nil ? plugin.tools.buttons : plugin.tools.menu ?? []).contains(where: { $0.id == key }),
+                  let data = try? JSONEncoder().encode(path) else { return }
+            run(id, action: "ui:" + key, payload: String(decoding: data, as: UTF8.self), revision: revision)
+            return
+        default: return
+        }
+        lastTools = []
+        lastContributions = []
+        waitingForTools = true
+        for plugin in browserPlugins {
+            run(plugin.id, action: "event:browser")
+        }
+    }
+
     private struct Invocation: Equatable {
         let action: String
         let payload: String
+        var revision: UUID?
     }
     private var pending: [String: ArraySlice<Invocation>] = [:]
 
@@ -78,6 +152,7 @@ final class ExtensionStore: ObservableObject {
     func start() {
         guard !started else { return }
         started = true
+        browserChannel.start()
         let workspace = NSWorkspace.shared.notificationCenter
         for (center, notification, event) in [
             (workspace, NSWorkspace.didActivateApplicationNotification, "apps"),
@@ -169,6 +244,12 @@ final class ExtensionStore: ObservableObject {
         rediscover = false
         wakeup = nil
         started = false
+        browserChannel.send(.subscribe(false))
+        browserChannel.stop()
+        subscribed = false
+        browserRevision = nil
+        browserContext = nil
+        lastTools = []
         removeShortcuts()
         calendarObserver = nil
         subscriptions.removeAll()
@@ -296,8 +377,9 @@ final class ExtensionStore: ObservableObject {
     }
 
     private func schedule() {
+        syncBrowser()
         wakeup = nil
-        for plugin in installed where jobs.count < 4 && jobs[plugin.id] == nil {
+        for plugin in installed where jobs.count < ExtensionWorker.concurrency && jobs[plugin.id] == nil {
             if plugin.manifest == nil {
                 if plugin.error == nil { run(plugin.id, action: "inspect") }
             } else if plugin.enabled && plugin.nextRun <= Date() {
@@ -305,7 +387,7 @@ final class ExtensionStore: ObservableObject {
             }
         }
         // Each completing job schedules the next waiting extension.
-        guard jobs.count < 4, let due = installed.lazy.filter({
+        guard jobs.count < ExtensionWorker.concurrency, let due = installed.lazy.filter({
             $0.enabled && $0.manifest != nil && self.jobs[$0.id] == nil
         }).map(\.nextRun).min(), due != .distantFuture else { return }
         wakeup = Just(()).delay(for: .seconds(max(0.05, due.timeIntervalSinceNow)), scheduler: DispatchQueue.main)
@@ -358,6 +440,7 @@ final class ExtensionStore: ObservableObject {
     private func saveOrder(_ next: [String]) {
         guard order != next else { return }
         order = next
+        syncBrowser()
         defaults.set(next, forKey: "barOrder")
     }
 
@@ -425,10 +508,11 @@ final class ExtensionStore: ObservableObject {
         }
     }
 
-    func run(_ id: String, action: String, payload: String = "") {
+    func run(_ id: String, action: String, payload: String = "", revision: UUID? = nil) {
+        guard revision == nil || revision == browserRevision else { return }
         guard let plugin = plugins[id], (plugin.enabled && plugin.manifest != nil) || action == "inspect" else { return }
         if jobs[id] != nil {
-            let invocation = Invocation(action: action, payload: payload)
+            let invocation = Invocation(action: action, payload: payload, revision: revision)
             if (action == "render" || action.hasPrefix("event:")) && pending[id]?.contains(invocation) == true { return }
             pending[id, default: []].append(invocation)
             return
@@ -443,9 +527,14 @@ final class ExtensionStore: ObservableObject {
             request.grants = plugin.requiredAccess
             request.settings = settings(id).filter { plugin.manifest?.fields[$0.key]?.type != "secret" }
             if request.grants.contains("windows:read") { request.windows = windowSnapshot() }
+            if request.grants.contains("files:context") {
+                request.browser = browserContext
+                request.filesAction = revision != nil
+            }
             request.published = publications
             request.storage = defaults.dictionary(forKey: storageKey) as? [String: String] ?? [:]
         }
+        let renderedRevision = browserRevision
         jobs[id] = Task { [weak self, request] in
             let reply = await Self.invoke(request)
             guard !Task.isCancelled, let self, var current = plugins[id] else { return }
@@ -462,7 +551,10 @@ final class ExtensionStore: ObservableObject {
                     current.error = "Access changed. Review permissions and enable again."
                 }
             } else {
-                current.item = reply.item
+                if !request.grants.contains("files:context") || renderedRevision == browserRevision {
+                    current.item = reply.item
+                    current.toolsRevision = renderedRevision
+                }
                 let seconds = current.manifest?.seconds ?? 60
                 current.nextRun = Date().addingTimeInterval(TimeInterval(reply.error == nil ? seconds : max(60, seconds)))
                 if let time = reply.item?.refreshAt, time.isFinite {
@@ -492,14 +584,20 @@ final class ExtensionStore: ObservableObject {
             plugins[id] = current
             // Closing a panel can synchronously queue its hide event. It must see the latest action state.
             if reply.error == nil && action != "inspect" {
-                for command in reply.commands { perform(command, plugin: current) }
+                for command in reply.commands {
+                    if command.first == "showTerminal" {
+                        if let revision, revision == browserRevision { browserChannel.send(.showTerminal(revision)) }
+                    } else { perform(command, plugin: current) }
+                }
                 if let url = reply.openURL { NSWorkspace.shared.open(url) }
             }
             if plugin.events != current.events || current.events.contains("calendar") { updateObservers() }
             if current.item?.published != plugin.item?.published { notifyConsumers(id) }
-            if let action = pending[id]?.popFirst() {
+            while let action = pending[id]?.popFirst() {
+                if let revision = action.revision, revision != browserRevision { continue }
                 if pending[id]?.isEmpty == true { pending[id] = nil }
-                run(id, action: action.action, payload: action.payload)
+                run(id, action: action.action, payload: action.payload, revision: action.revision)
+                break
             }
             schedule()
         }
@@ -551,7 +649,13 @@ final class ExtensionStore: ObservableObject {
         do {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             let target = folder ?? directory
-            message = NSWorkspace.shared.open(target) ? nil : "Could not open \(target.path) in Finder."
+            let useFiles = FileRouting(defaults).extensionFoldersInFiles
+            Task {
+                do {
+                    try await FilesLauncher.openDirectory(target, useFiles: useFiles)
+                    message = nil
+                } catch { message = error.localizedDescription }
+            }
         } catch { message = error.localizedDescription }
     }
 

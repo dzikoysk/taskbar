@@ -18,6 +18,120 @@ enum PluginAPIChecks {
         let loaded = await ExtensionWorker.run(.init(source:project,action:"render"))
         precondition(loaded.item?.text == "module", "\(loaded)")
 
+        // A valid render full of path separators can double in size if re-encoded
+        // using Foundation's default slash escaping. Enforce the JS byte limit once.
+        let paths = #"taskbar.extension({name:"Paths",render(){return {files:{preview:"/a".repeat(48000)}}}})"#
+        let large = await ExtensionWorker.run(.init(source:paths,action:"render",grants:["files:context"]))
+        precondition(large.item?.files?.preview?.count == 96000)
+        let over = await ExtensionWorker.run(.init(source:paths.replacingOccurrences(of:"48000",with:"67000"),
+                                                   action:"render",grants:["files:context"]))
+        precondition(over.error?.contains("128 KB") == true)
+
+        let git = try example("Git")
+        let browser = BrowserContext(directory: path, selection: path + "/helper.js", folder: false,
+                                     tab: UUID(), pane: "left", split: true, tabs: 2)
+        let terminalTool = """
+        taskbar.extension({
+          name:"Terminal", permissions:["files:context"],
+          render(){ return {files:{toolbar:{id:"shell",title:"Terminal"}}} },
+          onAction(id,path){ if(id === "shell" && path === null) taskbar.files.showTerminal() }
+        })
+        """
+        var click = ExtensionRequest(source: terminalTool, action: "ui:shell", grants: ["files:context"],
+                                     payload: "null", browser: browser)
+        let unrelated = await ExtensionWorker.run(click)
+        precondition(unrelated.error?.contains("Files action") == true && unrelated.commands.isEmpty)
+        click.filesAction = true
+        let opened = await ExtensionWorker.run(click)
+        precondition(opened.error == nil && opened.commands == [["showTerminal", ""]])
+        let denied = await ExtensionWorker.run(.init(source: git, action: "render", browser: browser))
+        precondition(denied.error?.contains("files:context") == true, "\(denied)")
+        let empty = await ExtensionWorker.run(.init(source: git, action: "render", grants: ["files:context"]))
+        precondition(empty.item?.files == BrowserTools(), "\(empty)")
+        let gitInit = Process()
+        gitInit.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+        gitInit.arguments = ["init", "-q", "-b", "check", path]
+        try gitInit.run()
+        gitInit.waitUntilExit()
+        precondition(gitInit.terminationStatus == 0)
+        let gitGrants: Set<String> = ["files:context", "process:/usr/bin/git", "clipboard:write"]
+        let automatic = await ExtensionWorker.run(.init(source: git, action: "render", grants: gitGrants, browser: browser))
+        precondition(automatic.item?.files?.toolbar?.title == "check" && automatic.item?.files?.decorations == nil, "\(automatic)")
+        precondition(automatic.item?.files?.toolbar?.placement == "path")
+        let notice = automatic.item?.files?.notice
+        precondition(notice?.action.id == "trust:" + path)
+        let dismissed = await ExtensionWorker.run(.init(source: git, action: "ui:dismiss:" + path,
+                                                        grants: gitGrants, browser: browser))
+        precondition(dismissed.item?.files?.notice == nil && dismissed.item?.files?.toolbar?.title == "check")
+        let trusted = await ExtensionWorker.run(.init(source: git, action: "ui:trust:" + path,
+                                                      grants: gitGrants, state: dismissed.state, browser: browser))
+        precondition(trusted.item?.files?.notice == nil && trusted.item?.files?.decorations?[path + "/helper.js"]?.text == "A")
+        precondition(dismissed.storage.isEmpty && !trusted.storage.isEmpty)
+        precondition(trusted.item?.files?.toolbar?.placement == "path")
+        let args = ["repository":path, "tray":"true"]
+        let status = await ExtensionWorker.run(.init(source: git, action: "event:browser", settings: args,
+                                                    grants: gitGrants, browser: browser))
+        precondition(status.item?.text == "check" && status.item?.files?.decorations?[path + "/helper.js"]?.text == "A", "\(status)")
+        let nested = root.appending(path: "nested folder")
+        try fm.createDirectory(at: nested, withIntermediateDirectories: false)
+        let child = nested.appending(path: "note.txt")
+        try "demo".write(to: child, atomically: true, encoding: .utf8)
+        var next = browser
+        next.directory = nested.path
+        next.selection = child.path
+        let childStatus = await ExtensionWorker.run(.init(source: git, action: "render",
+                                                        storage: trusted.storage, grants: gitGrants, browser: next))
+        precondition(childStatus.item?.files?.decorations?[child.path]?.text == "A", "\(childStatus)")
+        // A fresh worker has no session state, only the saved checkout paths.
+        precondition(childStatus.item?.files?.menu?.contains { $0.id == "forget:" + path } == true)
+        let staged = Process()
+        staged.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+        staged.arguments = ["-C", path, "add", "--", "helper.js"]
+        try staged.run()
+        staged.waitUntilExit()
+        precondition(staged.terminationStatus == 0)
+        try "changed after staging".write(to: root.appending(path: "helper.js"), atomically: true, encoding: .utf8)
+        let mixed = await ExtensionWorker.run(.init(source: git, action: "render", storage: trusted.storage,
+                                                    grants: gitGrants, browser: browser))
+        let mark = mixed.item?.files?.decorations?[path + "/helper.js"]
+        precondition(mark?.text == "A" && mark?.color == "green" && mark?.tooltip == "Staged: Added\nUnstaged: Modified")
+        precondition(mixed.item?.files?.decorations?[nested.path]?.tooltip == "Untracked: 1")
+
+        // Git emits the old name as a separate NUL field after a rename.
+        let sample = git + #"""
+
+        const originalRun = run
+        run = (dir, ...args) => args[0] === "status" ? {status:0,
+          stdout:"## check\0R  new name\0old name\0 M edited\0M  staged\0MM both\0?? src/new\0UU src/conflict\0AA collision\0"
+        } : originalRun(dir, ...args)
+        """#
+        let sampleReply = await ExtensionWorker.run(.init(source: sample, action: "render", storage: trusted.storage,
+                                                          grants: gitGrants, browser: browser))
+        let marks = sampleReply.item?.files?.decorations ?? [:]
+        precondition(sampleReply.item?.files?.toolbar?.title == "check · 7", "\(sampleReply)")
+        precondition(marks[path + "/new name"] == .init(text: "R", color: "blue", tooltip: "Staged: Renamed\nFrom: old name"))
+        precondition(marks[path + "/old name"] == nil)
+        precondition(marks[path + "/edited"] == .init(text: "M", color: "orange", tooltip: "Unstaged: Modified"))
+        precondition(marks[path + "/staged"]?.tooltip == "Staged: Modified")
+        precondition(marks[path + "/both"]?.tooltip == "Staged: Modified\nUnstaged: Modified")
+        precondition(marks[path + "/src"] == .init(text: "•", color: "red", tooltip: "Conflicts: 1 · Untracked: 1"))
+        precondition(marks[path + "/collision"]?.text == "!" && marks[path + "/collision"]?.color == "red")
+        let forgotten = await ExtensionWorker.run(.init(source: git, action: "ui:forget:" + path,
+            storage: trusted.storage, grants: gitGrants, browser: next))
+        let reopened = await ExtensionWorker.run(.init(source: git, action: "render", storage: forgotten.storage,
+            grants: gitGrants, browser: browser))
+        precondition(reopened.item?.files?.notice == notice && reopened.item?.files?.decorations == nil)
+        let copy = await ExtensionWorker.run(.init(source: git, action: "ui:relative", settings: args,
+            grants: gitGrants, payload: "\"\(path)/helper.js\"", browser: browser))
+        precondition(copy.commands == [["copy", "helper.js"]], "\(copy)")
+        let listener = BrowserChannel.listen()!
+        defer { close(listener); unlink(BrowserChannel.path(getpid())) }
+        DispatchQueue.global().async { BrowserChannel.write(.context(browser.tab, browser), to: getpid()) }
+        var readable = pollfd(fd: listener, events: Int16(POLLIN), revents: 0)
+        precondition(poll(&readable, 1, 1500) > 0)
+        guard case let (sender, .context(_, received))? = BrowserChannel.read(listener),
+              sender == getpid(), received == browser else { fatalError("Files channel round trip failed") }
+
         let files = try example("Files").replacingOccurrences(of:"~/Downloads",with:path)
         let access: Set<String> = ["files:read:\(path)/**","files:write:\(path)/**","clipboard:write"]
         let file = root.appending(path:"test.txt")

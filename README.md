@@ -6,29 +6,31 @@
   <p>
     <a href="https://github.com/dzikoysk/taskbar/releases"><strong>Download</strong></a> ·
     <a href="#installation">Installation</a> ·
+    <a href="https://taskbar.dzikoysk.net/guide.html">Guide</a> ·
     <a href="Resources/Extensions/README.md">Extensions</a> ·
     <a href="SECURITY.md">Privacy</a> ·
     <a href="https://github.com/sponsors/dzikoysk">Sponsor</a>
   </p>
 </div>
 
-![Two windows with separate buttons on the taskbar](docs/preview.png)
+![Projects and Downloads in Files, each with its own numbered taskbar button](docs/preview.png)
 
 Switch directly between windows of the same app. Hover for a preview, drag to reorder, or double-tap **⌘** to find an app.
 
 - **Window numbers** let you press **⌘3** to focus the third window. Enable them in **Behavior**. Numbers follow the order you set.
 - **Audio mixer** lets you turn down one app, mute another and choose a preferred microphone independently of your headphones. [Try the demo](https://taskbar.dzikoysk.net/#audio).
 - **Presentation Mode** shows only selected apps on the bar while you share your screen.
-- **Multiple displays** each show their own windows. Choose which displays show pins, the clock and other controls.
-- **JavaScript extensions** add controls and interactive panels. Try the [calendar, file browser and usage examples](Examples/Extensions).
+- **Displays and Spaces** each show their own windows. Choose where pins, the clock and other controls appear.
+- **[Files](https://taskbar.dzikoysk.net/guide.html#files)** opens recent downloads on the bar. Expand it for tabs, split panes and terminals, or use Finder. [Customize right-click menus](https://taskbar.dzikoysk.net/guide.html#file-menus) separately for files and folders.
+- **JavaScript extensions** add controls to Taskbar and Files. Try the [Git, calendar and usage examples](Examples/Extensions).
 
 ## Installation
 
 1. Download the **DMG** from [GitHub Releases](https://github.com/dzikoysk/taskbar/releases) or [build from source](#build-from-source).
 2. Open the DMG, drag **Taskbar** to **Applications**, then open it there. If you prefer the ZIP, unzip it and move the app to the same folder.
-3. Follow setup to enable **Accessibility** for window controls and optionally **Screen Recording** for previews. Choose how to use the Dock, customize Taskbar and confirm whether to launch at login.
+3. In setup, grant **Accessibility** for window controls and optionally **Screen Recording** for previews. Choose your Dock layout, theme, folder app and login preference.
 
-Right-click the bar and open **Taskbar Settings → Behavior** to run setup again or restore your original Dock.
+Right-click the bar and open **Taskbar Settings → Behavior** to switch between Files and Finder, restore the Dock or run setup again.
 
 > [!IMPORTANT]
 > Taskbar is not notarized. If macOS blocks a download you trust, follow [Apple’s instructions](https://support.apple.com/en-us/102445).

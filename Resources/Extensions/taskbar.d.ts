@@ -58,7 +58,29 @@ interface TaskbarUI {
   spacer(): TaskbarNode
   divider(): TaskbarNode
 }
+interface FilesContext {
+  page: "folder" | "recent" | "pinned"
+  directory?: string // absolute folder path
+  selection?: string // absolute selected path
+  folder?: boolean // whether the selection is a folder
+  tab: string // opaque tab ID
+  tabs: number
+  pane: "left" | "right"
+  split: boolean
+}
+/** IDs must be unique across the toolbar, notice and menu. Handle all of them in onAction. */
+interface FilesAction { id: string; title: string; icon?: string }
+interface FilesTools {
+  notice?: {text: string; action: FilesAction; dismiss: FilesAction} // below the path, both call onAction(id, null)
+  toolbar?: FilesAction & {placement?: "path"} // beside the folder when set, otherwise in the tab strip
+  menu?: FilesAction[] // onAction(id, clickedPath), up to 16 items, clickedPath may differ from selection
+  decorations?: Record<string, {text: string; color?: "green" | "orange" | "blue" | "red" | "accent"; tooltip?: string}> // absolute path keys
+  location?: {title: string; path: string} // sidebar shortcut to an absolute folder
+  titleSuffix?: string
+  preview?: string // plain text above the native preview
+}
 interface TaskbarItem {
+  files?: FilesTools // files:context. Return {files:{}} for no visible controls.
   text?: string
   icon?: string
   inline?: TaskbarNode[] // compact text and icons
@@ -126,7 +148,7 @@ declare const taskbar: {
     onClick?(): TaskbarResult<void>
     onMenu?(id: string): TaskbarResult<void>
     onAction?(id: string, value: any): TaskbarResult<void> // boolean, number, submitted text, file path or null
-    onEvent?(name: TaskbarSubscription | "files" | "show" | "hide"): TaskbarResult<void>
+    onEvent?(name: TaskbarSubscription | "browser" | "files" | "show" | "hide"): TaskbarResult<void>
     onHook?(input: any): TaskbarResult<string> // --extension-hook <id>, JSON on stdin
   }): void
   closePanel(): void // interaction only
@@ -175,6 +197,10 @@ declare const taskbar: {
       load: number[]; cpuTicks: number[]; diskFree: number; diskSize: number
       network: {name: string; received: number; sent: number}[]
     }
+  }
+  files: { // files:context. Full Files window only. Pane changes trigger onEvent("browser") and render().
+    context(): FilesContext | null // null while disconnected
+    showTerminal(): void // Only during a Files toolbar, notice or row action. Never sends input.
   }
   windows: {
     list(): {id: string; app: string; title: string; pid: number; focused: boolean; minimized: boolean}[] // windows:read

@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import IOKit.ps
 import JavaScriptCore
 import AppKit
@@ -27,6 +28,7 @@ struct ExtensionItem: Codable, Equatable, Sendable {
     let badge: Bool?
     let menu: [MenuItem]
     let popover: String?
+    var files: BrowserTools?
     var panel: ExtensionNode?
     var style: ExtensionStyle?
     var inline: [ExtensionNode]?
@@ -45,6 +47,8 @@ struct ExtensionRequest: Codable, Sendable {
     var published: [String: String] = [:]
     var state: [String: String] = [:]
     var payload = ""
+    var browser: BrowserContext?
+    var filesAction: Bool?
     var windows: String = "[]"
     var visible = false
     var deadline: UInt32 { grants.contains(where: { $0.hasPrefix("process:") }) ? 20 : 8 }
@@ -142,42 +146,65 @@ enum ExtensionWorker {
         }
     }
 
-    @concurrent static func run(_ request: ExtensionRequest) async -> ExtensionReply {
+    // A worker can block on pipes for its entire deadline. Keep those waits off
+    // Swift's cooperative executor, including for bursts of user and Files events.
+    static let concurrency = 4
+    private static let workers: OperationQueue = {
+        let queue = OperationQueue()
+        queue.name = "io.taskbar.extension-workers"
+        queue.maxConcurrentOperationCount = concurrency
+        queue.qualityOfService = .userInitiated
+        return queue
+    }()
+
+    static func run(_ request: ExtensionRequest) async -> ExtensionReply {
         let process = Process()
+        let cancelled = Mutex(false)
         return await withTaskCancellationHandler {
-            do {
-                let input = Pipe()
-                let output = Pipe()
-                process.executableURL = Bundle.main.executableURL
-                process.arguments = ["--extension-worker"]
-                process.standardInput = input
-                process.standardOutput = output
-                process.standardError = FileHandle.nullDevice
-                let data = try JSONEncoder().encode(request)
-                try Task.checkCancellation()
-                try process.run()
-                if Task.isCancelled && process.isRunning { kill(process.processIdentifier, SIGUSR1) }
-                let writer = input.fileHandleForWriting
-                _ = fcntl(writer.fileDescriptor, F_SETNOSIGPIPE, 1)
-                do {
-                    try writer.write(contentsOf: data)
-                    try writer.close()
-                } catch {
-                    try? writer.close()
-                    throw error
+            await withCheckedContinuation { continuation in
+                workers.addOperation {
+                    continuation.resume(returning: execute(request, process: process) {
+                        cancelled.withLock { $0 }
+                    })
                 }
-                let result = output.fileHandleForReading.readDataToEndOfFile()
-                process.waitUntilExit()
-                if process.terminationStatus == 124 || (process.terminationReason == .uncaughtSignal && process.terminationStatus == SIGALRM) {
-                    return ExtensionReply(error: "Script timed out after \(request.deadline) seconds.")
-                }
-                guard process.terminationStatus == 0 else { return ExtensionReply(error: "Script worker stopped unexpectedly.") }
-                return try JSONDecoder().decode(ExtensionReply.self, from: result)
-            } catch {
-                return ExtensionReply(error: error.localizedDescription)
             }
         } onCancel: {
+            cancelled.withLock { $0 = true }
             if process.isRunning { kill(process.processIdentifier, SIGUSR1) }
+        }
+    }
+
+    private static func execute(_ request: ExtensionRequest, process: Process, cancelled: () -> Bool) -> ExtensionReply {
+        do {
+            let input = Pipe()
+            let output = Pipe()
+            process.executableURL = Bundle.main.executableURL
+            process.arguments = ["--extension-worker"]
+            process.standardInput = input
+            process.standardOutput = output
+            process.standardError = FileHandle.nullDevice
+            let data = try JSONEncoder().encode(request)
+            guard !cancelled() else { return ExtensionReply() }
+            try process.run()
+            if cancelled() && process.isRunning { kill(process.processIdentifier, SIGUSR1) }
+            let writer = input.fileHandleForWriting
+            _ = fcntl(writer.fileDescriptor, F_SETNOSIGPIPE, 1)
+            do {
+                try writer.write(contentsOf: data)
+                try writer.close()
+            } catch {
+                try? writer.close()
+                throw error
+            }
+            let result = output.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            if process.terminationStatus == 124 || (process.terminationReason == .uncaughtSignal && process.terminationStatus == SIGALRM) {
+                return ExtensionReply(error: "Script timed out after \(request.deadline) seconds.")
+            }
+            guard process.terminationStatus == 0 else { return ExtensionReply(error: "Script worker stopped unexpectedly.") }
+            return try JSONDecoder().decode(ExtensionReply.self, from: result)
+        } catch {
+            return ExtensionReply(error: error.localizedDescription)
         }
     }
 }
@@ -235,6 +262,15 @@ final class ScriptBridge {
                 reply.error = result.error
             } else {
                 let result = try decoder.decode(Result<ExtensionItem>.self, from: data)
+                if let tools = result.value?.files {
+                    guard request.grants.contains("files:context") else { throw ScriptFailure("Access denied: files:context") }
+                    let actions = (tools.menu ?? []) + tools.buttons
+                    guard Set(actions.map(\.id)).count == actions.count,
+                          actions.allSatisfy({ !$0.id.isEmpty && !$0.title.isEmpty }),
+                          (tools.menu?.count ?? 0) <= 16 else {
+                        throw ScriptFailure("Check Files action IDs, titles and menu length.")
+                    }
+                }
                 try result.value?.panel?.validate()
                 try result.value?.inline?.forEach { try $0.validate() }
                 reply.item = result.value

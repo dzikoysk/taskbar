@@ -13,66 +13,6 @@ enum LauncherIcon: String, CaseIterable {
     var title: String { String(describing: self).capitalized }
 }
 
-enum TaskbarTheme: String, CaseIterable {
-    case graphite = "Graphite"
-    case slate = "Slate"
-    case midnight = "Midnight"
-    case forest = "Forest"
-    case custom = "Custom"
-
-    func palette(custom: ShelfPalette) -> ShelfPalette {
-        switch self {
-        case .slate: .slate
-        case .graphite: .graphite
-        case .midnight: ShelfPalette(backgroundRGB: 0x161633, accentRGB: 0xB3B0FF)
-        case .forest: ShelfPalette(backgroundRGB: 0x0B251D, accentRGB: 0xA6EB91)
-        case .custom: custom
-        }
-    }
-}
-
-struct ShelfPalette: Equatable {
-    static let graphite = ShelfPalette(backgroundRGB: 0x1D1D1D, accentRGB: 0xE8E8E8)
-    static let slate = ShelfPalette(backgroundRGB: 0x141D24, accentRGB: 0x78DBCA)
-    var backgroundRGB: Int
-    var accentRGB: Int
-
-    var background: Color { Self.color(backgroundRGB) }
-    var accent: Color { Self.color(accentRGB) }
-    var scheme: ColorScheme { Self.luminance(backgroundRGB) > 0.179 ? .light : .dark }
-    var foreground: Color { scheme == .light ? .black : .white }
-    var warning: Color { scheme == .light ? Color(red: 0.52, green: 0.21, blue: 0) : .yellow }
-
-    private var hasContrast: Bool {
-        let a = Self.luminance(backgroundRGB)
-        let b = Self.luminance(accentRGB)
-        return (max(a, b) + 0.05) / (min(a, b) + 0.05) >= 3
-    }
-
-    // Keep the tint in selections even when small symbols need more contrast.
-    var symbol: Color { hasContrast ? accent : foreground }
-    var highlight: Color { hasContrast ? accent : accent.mix(with: foreground, by: 0.6) }
-
-    static func color(_ rgb: Int) -> Color {
-        Color(.sRGB, red: Double(rgb >> 16 & 255) / 255, green: Double(rgb >> 8 & 255) / 255,
-              blue: Double(rgb & 255) / 255)
-    }
-
-    static func rgb(_ color: Color) -> Int? {
-        guard let value = NSColor(color).usingColorSpace(.sRGB) else { return nil }
-        func byte(_ component: CGFloat) -> Int { Int((min(max(component, 0), 1) * 255).rounded()) }
-        return byte(value.redComponent) << 16 | byte(value.greenComponent) << 8 | byte(value.blueComponent)
-    }
-
-    private static func luminance(_ rgb: Int) -> Double {
-        func linear(_ byte: Int) -> Double {
-            let c = Double(byte & 255) / 255
-            return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)
-        }
-        return 0.2126 * linear(rgb >> 16) + 0.7152 * linear(rgb >> 8) + 0.0722 * linear(rgb)
-    }
-}
-
 enum BarMaterial: String, CaseIterable {
     case solid = "Solid"
     case glass = "Glass"
@@ -113,17 +53,6 @@ struct ShelfAppearance: DynamicProperty {
             accentRGB = next.accentRGB
             theme = .custom
         }
-    }
-}
-
-private enum ShelfPaletteKey: EnvironmentKey {
-    static let defaultValue = ShelfPalette.graphite
-}
-
-extension EnvironmentValues {
-    var shelfPalette: ShelfPalette {
-        get { self[ShelfPaletteKey.self] }
-        set { self[ShelfPaletteKey.self] = newValue }
     }
 }
 

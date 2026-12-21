@@ -16,6 +16,7 @@ function updateDemo() {
   const output = document.querySelector('#' + current + ' output')
   if (current === 'progress') {
     output.value = amount.value + '%'
+    amount.style.setProperty('--level', output.value)
     indicator.textContent = output.value
   } else if (current === 'counter') {
     output.value = String(count)
@@ -24,9 +25,9 @@ function updateDemo() {
     const values = pages.slice(-days)
     const low = Math.min(...values)
     const height = Math.max(...values) - low
-    const points = values.map((value, i) => [
-      2 + i * 276 / (days - 1), 46 - (value - low) * 44 / height
-    ].join(','))
+    const points = values.map((value, i) =>
+      [2 + (i * 276) / (days - 1), 46 - ((value - low) * 44) / height].join(',')
+    )
     document.querySelector('#chart polyline').setAttribute('points', points.join(' '))
     output.value = days + ' days'
     document.querySelector('#range').textContent = days === 7 ? 'Show 14 days' : 'Show 7 days'

@@ -19,7 +19,8 @@ codesign --verify --deep --strict "$app"
 [[ "$(read_info CFBundleIdentifier)" == io.taskbar.app ]]
 [[ -x "$app/Contents/MacOS/TaskbarUpdater" ]] || { echo "Build with --updates first." >&2; exit 1; }
 cmp LICENSE "$app/Contents/Resources/Taskbar-LICENSE.txt"
-for executable in "$app"/Contents/MacOS/*; do
+cmp .build/checkouts/SwiftTerm/LICENSE "$app/Contents/Helpers/Files.app/Contents/Resources/SwiftTerm-LICENSE.txt"
+for executable in "$app"/Contents/MacOS/* "$app"/Contents/Helpers/Files.app/Contents/MacOS/Files; do
     if LC_ALL=C grep -aFq -e '/Users/' -e "$root/" "$executable"; then
         echo "Local path in packaged executable. Rebuild before releasing." >&2
         exit 1

@@ -6,13 +6,14 @@
 2. Check the MIT license and confirm the copyright holder. Set up a private reporting channel and link it from SECURITY.md.
 3. Review the exact files to publish. Exclude local settings, usage data, signing material, build output and backups. Test a clean copy containing only the reviewed source.
 4. Run all four [development checks](#rebuilding-and-checks) on Apple Silicon. Verify the app launches with no permissions and the two usage indicators disabled.
-5. Update the version and build number in Resources/Info.plist for each release.
+5. For website changes, run `node Tests/WebsiteChecks.cjs` with Playwright and Chrome installed. Compare the rendered desktop and phone layouts with the native controls. Check the clock separately from the meeting badge, inspect toolbar alignment at high zoom, and try the guide examples before refreshing `docs/preview.png`.
+6. Update the version and build number in Resources/Info.plist for each release.
 
 ## GitHub Releases without a paid Apple account
 
 GitHub releases use a dedicated self-signed app certificate and a separate Sparkle Ed25519 key. Taskbar has no Developer ID signature or Apple notarization. Test the first downloaded copy on another Mac with Gatekeeper enabled. Explain the [first-launch warning](https://support.apple.com/en-us/102445) to recipients. Never instruct people to disable Gatekeeper or install a signing certificate.
 
-The ordinary build stays offline. `--updates` additionally downloads [Sparkle 2.10.1](https://github.com/sparkle-project/Sparkle/releases/tag/2.10.1), checks its pinned SHA-256 digest and includes its license. Only the separate updater executable loads Sparkle. The main executable retains hardened runtime and library validation. The updater helper has an ad hoc signature and no Taskbar entitlements.
+A clean build needs network access to fetch SwiftTerm and the dependencies pinned in `Package.resolved`. SwiftPM reuses its local cache on later builds. `--updates` additionally downloads [Sparkle 2.10.1](https://github.com/sparkle-project/Sparkle/releases/tag/2.10.1), checks its pinned SHA-256 digest and includes its license. Only the separate updater executable loads Sparkle. The main executable retains hardened runtime and library validation. The updater helper has an ad hoc signature and no Taskbar entitlements.
 
 ### Keep the keys safe
 
@@ -24,7 +25,7 @@ The ordinary build stays offline. `--updates` additionally downloads [Sparkle 2.
 ### Prepare a stable release
 
 1. Set a numeric version such as `0.1.0` and increment the integer `CFBundleVersion` in `Resources/Info.plist`. Use a single increasing build sequence across **all** stable and beta versions. Check it against both published feeds. Sparkle compares build numbers. A new marketing version alone is insufficient.
-2. Run the tests and quit any running copy before building. Run the following in a reviewed checkout.
+2. Run the tests and quit both Files and Taskbar before building. The release script signs the embedded Files app before signing Taskbar. Run the following in a reviewed checkout.
 
 ```sh
 bash Scripts/build-app.sh --updates
@@ -41,7 +42,7 @@ python3 -m venv .build/dmg-env
 bash Scripts/installer.sh dist/releases/0.1.0-2-stable/Taskbar-0.1.0-2-macOS-arm64.zip
 ```
 
-Open the DMG on a test Mac and verify the Applications shortcut, layout and first launch. The DMG is the primary manual download. Sparkle still uses the ZIP.
+Open the DMG on a test Mac and verify the Applications shortcut, layout and first launch. Test opening the Files window from the taskbar popup and from its optional Applications shortcut with Taskbar closed. Verify the shortcut after updating Taskbar in place. The DMG is the primary manual download. Sparkle still uses the ZIP.
 
 4. On GitHub, create a draft release tagged `v<version>` for the reviewed commit. Attach the DMG, ZIP, both SHA-256 files and appcast.xml **unchanged**. Check that the signed enclosure URL matches the ZIP asset name and tag. Publish it as the latest stable release when ready.
 5. Verify that `https://github.com/dzikoysk/taskbar/releases/latest/download/appcast.xml` and its ZIP can be fetched anonymously. Private GitHub assets require authentication. Until they are public, share the ZIP manually. The app carries no GitHub credentials.
@@ -88,7 +89,7 @@ Run `bash Scripts/release.sh beta` with a higher build number. Upload the unique
 
 ### Test before sharing
 
-Use a disposable checkout for two test builds. Replace `io.taskbar.app` in the bundle metadata, `Scripts/build-app.sh`, `Scripts/Updater.swift`, `Scripts/release-signature.sh` and `Scripts/release.sh` with the same test identifier. Keep the release certificate fingerprint. Set the test feed base and Sparkle account in `Scripts/release.sh` and the matching feed URLs and public key in `Resources/Updates.plist`. Never publish those builds.
+Use a disposable checkout for two test builds. Use a separate macOS test account so production extensions, credentials and shortcuts stay out of the rehearsal. In the disposable checkout only, replace both `io.taskbar.app` and `io.taskbar.files` with separate test identifiers throughout `Resources`, `Sources` and `Scripts`. This includes the helper’s defaults suite, notification names, replacement checks and the two ends of the Files connection. Verify both built Info.plists before launching. Keep the release certificate fingerprint. Set the test feed base and Sparkle account in `Scripts/release.sh` and the matching feed URLs and public key in `Resources/Updates.plist`. Never publish those builds.
 
 Verify a fresh install makes no update requests. Exercise manual checking, automatic notification, installation on quit and relaunch. Check that changing a signed ZIP or feed breaks verification and leaves the current app intact. On a second Mac, grant Accessibility and Screen Recording to the first build. After Sparkle relaunches the second build, verify the build number, switch a window and check a live preview without refreshing either grant. Never modify a ZIP, XML or release notes after signing.
 

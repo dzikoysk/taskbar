@@ -18,23 +18,41 @@ func drawIcon(pixels: Int) -> Data {
         NSBezierPath(roundedRect: NSRect(x: x, y: y, width: width, height: height), xRadius: radius, yRadius: radius)
     }
 
-    let navy = NSColor(srgbRed: 0.045, green: 0.078, blue: 0.135, alpha: 1)
-    let steel = NSColor(srgbRed: 0.20, green: 0.28, blue: 0.36, alpha: 1)
-    let mint = NSColor(srgbRed: 0.46, green: 0.96, blue: 0.84, alpha: 1)
+    func gray(_ value: CGFloat) -> NSColor {
+        NSColor(srgbRed: value, green: value, blue: value, alpha: 1)
+    }
     let tile = shape(12, 12, 104, 104, 24)
-    NSGradient(starting: navy, ending: steel)!.draw(in: tile, angle: 90)
-    NSColor.white.withAlphaComponent(0.18).setStroke()
+    NSGradient(starting: gray(0.085), ending: gray(0.27))!.draw(in: tile, angle: 90)
+    NSColor.white.withAlphaComponent(0.16).setStroke()
     tile.stroke()
-    NSColor.white.withAlphaComponent(0.40).setFill()
-    shape(30, 62, 52, 33, 6).fill()
-    navy.setFill()
-    shape(45, 50, 56, 38, 8).fill()
-    mint.setFill()
-    shape(48, 53, 50, 32, 5).fill()
-    shape(28, 31, 32, 12, 4).fill()
-    NSColor.white.withAlphaComponent(0.75).setFill()
-    shape(64, 31, 20, 12, 4).fill()
-    shape(88, 31, 12, 12, 4).fill()
+    if CommandLine.arguments.last == "Files" {
+        let folder = NSBezierPath()
+        folder.move(to: NSPoint(x: 34, y: 94))
+        folder.line(to: NSPoint(x: 51, y: 94))
+        folder.curve(to: NSPoint(x: 67, y: 84),
+                     controlPoint1: NSPoint(x: 58, y: 94), controlPoint2: NSPoint(x: 60, y: 84))
+        folder.line(to: NSPoint(x: 94, y: 84))
+        folder.appendArc(withCenter: NSPoint(x: 94, y: 76), radius: 8, startAngle: 90, endAngle: 0, clockwise: true)
+        folder.line(to: NSPoint(x: 102, y: 43))
+        folder.appendArc(withCenter: NSPoint(x: 94, y: 43), radius: 8, startAngle: 0, endAngle: -90, clockwise: true)
+        folder.line(to: NSPoint(x: 34, y: 35))
+        folder.appendArc(withCenter: NSPoint(x: 34, y: 43), radius: 8, startAngle: -90, endAngle: -180, clockwise: true)
+        folder.line(to: NSPoint(x: 26, y: 86))
+        folder.appendArc(withCenter: NSPoint(x: 34, y: 86), radius: 8, startAngle: 180, endAngle: 90, clockwise: true)
+        folder.close()
+        NSGradient(starting: gray(0.82), ending: .white)!.draw(in: folder, angle: 90)
+    } else {
+        // Two windows above the bar, with a matching button for each.
+        gray(0.64).setFill()
+        shape(28, 57, 48, 40, 7).fill()
+        gray(0.17).setFill()
+        shape(46, 46, 58, 46, 10).fill()
+        NSGradient(starting: gray(0.84), ending: .white)!.draw(in: shape(50, 50, 50, 38, 6), angle: 90)
+        NSColor.white.setFill()
+        shape(28, 30, 42, 12, 4).fill()
+        gray(0.64).setFill()
+        shape(76, 30, 24, 12, 4).fill()
+    }
     return bitmap.representation(using: .png, properties: [:])!
 }
 

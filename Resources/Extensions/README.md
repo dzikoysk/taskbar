@@ -28,21 +28,30 @@ Call `taskbar.extension({...})` once. Taskbar evaluates top-level code even when
 Replace the counter with this example. A button sends its action ID to JavaScript. Taskbar then calls `render()` again and updates the open panel.
 
 ```js
-const {ui, state} = taskbar
+const { ui, state } = taskbar
 taskbar.extension({
   name: "Progress",
   icon: "checkmark.circle",
+
   onAction(id, value) {
     state.set("fraction", id === "reset" ? 0 : value)
   },
+
   render() {
     const value = state.get("fraction", 0)
     return {
       text: Math.round(value * 100) + "%",
-      popover: {title: "Progress", children: [
-        ui.slider("Done", "adjust", {value}),
-        ui.row([ui.caption("This session"), ui.spacer(), ui.button("Reset", "reset")])
-      ]}
+      popover: {
+        title: "Progress",
+        children: [
+          ui.slider("Done", "adjust", { value }),
+          ui.row([
+            ui.caption("This session"),
+            ui.spacer(),
+            ui.button("Reset", "reset")
+          ])
+        ]
+      }
     }
   }
 })
@@ -58,6 +67,42 @@ Use a symbol name, a bundled logo such as `logo:github`, or a local `./icon.svg`
 - A rich popover triggers `show` and `hide`. Skip expensive work until `taskbar.visible` is true. Call `taskbar.fs.watch(path)` each render to subscribe to changes. Watch a folder for changes to its immediate entries. The fallback can also trigger a refresh.
 - Publish a JSON value with `taskbar.publish(value)` each render. All enabled extensions can read it. Use `taskbar.published("local.Example.taskbar/index.js")` and declare `published:local.Example.taskbar/index.js`. For bundled providers use the filename without `.js`. Readers refresh on changes. Never publish secrets.
 - To receive a JSON document over stdin, pipe it to the app executable with `--extension-hook local.Example.taskbar/index.js`. The enabled script's `onHook(input)` returns a line of text. Use `taskbar.hook.save(sample)` inside that callback to save up to 16 KB of plaintext JSON. Read the latest sample with `taskbar.hook.read()` during render. Hook input is limited to 1 MB. Hook callbacks run separately without normal settings or privileged grants.
+
+### Extend Files
+
+Taskbar hosts the script. Keep it running alongside the Files app bundled with the same copy of Taskbar. Enable `files:context` to receive the active pane’s folder, selection, tab and split state. This exposes paths even when Files is in the background. File contents, programs and clipboard access have separate grants.
+
+```js
+taskbar.extension({
+  name: "Pane tools",
+  permissions: ["files:context", "clipboard:write"],
+
+  render() {
+    const pane = taskbar.files.context()
+    if (!pane?.directory) return { files: {} }
+    return {
+      files: {
+        toolbar: { id: "terminal", title: "Terminal", icon: "terminal" },
+        menu: [{ id: "copy", title: "Copy file name" }],
+        preview: pane.selection?.split("/").pop()
+      }
+    }
+  },
+
+  onAction(id, path) {
+    if (id === "terminal") taskbar.files.showTerminal()
+    if (id === "copy") taskbar.clipboard.write(path.split("/").pop())
+  }
+})
+```
+
+- Navigation, selection, tab and pane changes trigger `onEvent("browser")` and a render. Rapid changes are combined. A disconnected window returns `null`. Use `refresh` or file watches for external changes.
+- Returning only `files` keeps the extension off the bar. Add `text` or `icon` to show a tray item too. Extensions only customize the full Files window. Users can move or hide **Extension menus** independently for files and folders in **View options → Context Menu**. Toolbar buttons and notices stay available even when the row menu is hidden.
+- Set `toolbar.placement` to `"path"` for an accent-colored action after the active folder. It hides during search and path editing. The default toolbar position is in the tab strip.
+- Toolbar and notice actions send `null`. If a render includes buttons or row actions, define `onAction(id, path)`. Right-clicking an active-pane row sends its absolute path, which can differ from the selected path. Use unique action IDs. A Files click can show the pane terminal without sending keystrokes or replacing its session.
+- A `notice` appears below the path. Supply text and two actions, including a dismiss action. Handle each ID in `onAction` and omit the notice in later renders when dismissed.
+- Use `location` for a sidebar folder, `decorations` for short row labels keyed by absolute path with optional `color` and `tooltip`, `preview` for four lines above the normal inspector and `titleSuffix` for the window title. The first title suffix in extension order wins. Keep the whole render under 128 KB. Combined Files contributions share 1 MB.
+- The Git example in `Examples/Extensions/Git.taskbar` shows the branch automatically. Click **Trust Repository** in Files to save the exact checkout path in local plugin storage. This includes any future checkout at that path. Right-click a row and choose **Git → Forget Repository Trust** to revoke it. **Dismiss** lasts until the session ends. The optional sidebar checkout stays trusted until you clear its path in Options. Click the branch to refresh. Right-click a row to copy the branch or a relative path. The count includes deleted entries. Green A marks added or untracked files, orange M marks modifications, blue R marks renames and red ! marks conflicts. A folder dot prioritizes conflicts, then modifications, renames and additions. Hover a badge for staging details or folder counts. Only configure repositories you trust. Git can execute filters defined in your configuration.
 
 ### Access and credentials
 

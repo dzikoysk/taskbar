@@ -4,12 +4,19 @@ set -euo pipefail
 root="$(cd -- "$(dirname -- "$0")/.." && pwd)"
 cd "$root"
 swift build --arch arm64
-python3 -I Scripts/check-agent.py "$(swift build --arch arm64 --show-bin-path)/Taskbar"
+bin="$(swift build --arch arm64 --show-bin-path)"
+python3 -I Scripts/check-agent.py "$bin/Taskbar"
 checks="$(mktemp -d "$root/.build/checks.XXXXXXXX")"
 trap 'rm -rf -- "$checks"' EXIT
 swiftc -swift-version 6 -target arm64-apple-macosx26.0 -module-cache-path "$root/.build/window-checks-cache" \
-    Sources/Taskbar/{FileBrowser,FileChanges}.swift Tests/FileBrowserChecks.swift -o "$checks/file-browser"
+    -I "$bin/Modules" "$bin/libFilesTerminal.a" \
+    Sources/Taskbar/{FileBrowser,FileChanges,FilesLauncher}.swift Sources/Files/Workspace.swift Tests/FileBrowserChecks.swift -o "$checks/file-browser"
 "$checks/file-browser"
+
+swiftc -swift-version 6 -target arm64-apple-macosx26.0 -module-cache-path "$root/.build/window-checks-cache" \
+    Sources/Files/FileContent.swift Tests/FilesPanelChecks.swift \
+    -o "$checks/files-panels"
+"$checks/files-panels"
 
 swiftc \
     -swift-version 6 \
@@ -30,7 +37,7 @@ swiftc \
 
 swiftc -swift-version 6 -target arm64-apple-macosx26.0 \
     -module-cache-path "$root/.build/window-checks-cache" \
-    Sources/Taskbar/{FileChanges,SoundOutput,MixerDevices}.swift Sources/Taskbar/Extension{API,Bridge,Guide,Hook,Process,Store,System,Worker}.swift Tests/UsageChecks.swift Tests/PluginAPIChecks.swift \
+    Sources/Taskbar/{FilesExtensions,FilesLauncher,FileBrowser,FileChanges,SoundOutput,MixerDevices}.swift Sources/Taskbar/Extension{API,Bridge,Guide,Hook,Process,Store,System,Worker}.swift Tests/UsageChecks.swift Tests/PluginAPIChecks.swift \
     Tests/ExtensionChecks.swift -o "$checks/extension-checks"
 "$checks/extension-checks"
 
@@ -39,6 +46,10 @@ swiftc -swift-version 6 -target arm64-apple-macosx26.0 -parse-as-library \
 "$checks/mixer-checks"
 
 if [[ "${1:-}" == --desktop ]]; then
+    swiftc -swift-version 6 -target arm64-apple-macosx26.0 -module-cache-path "$root/.build/window-checks-cache" \
+        -I "$bin/Modules" "$bin/libFilesTerminal.a" Sources/Taskbar/{FileBrowser,FileChanges,ShelfComponents}.swift \
+        Sources/Files/{Workspace,TerminalPanel}.swift Tests/TerminalChecks.swift -o "$checks/terminal"
+    "$checks/terminal"
     swiftc \
         -swift-version 6 \
         -D TASKBAR_DESKTOP_CHECK \

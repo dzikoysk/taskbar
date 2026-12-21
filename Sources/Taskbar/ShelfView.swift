@@ -14,7 +14,7 @@ enum ShelfPopup: Equatable {
         case .drawer: CGSize(width: 336, height: 408)
         case .calendar: CGSize(width: 300, height: 300)
         case .meeting: CGSize(width: 350, height: 0)
-        case .files: CGSize(width: 540, height: 432)
+        case .files: CGSize(width: 700, height: 448)
         case .plugin: CGSize(width: 330, height: 48)
         case .sound: CGSize(width: 386, height: 424)
         }
@@ -42,7 +42,7 @@ struct ShelfView: View {
 
     var edge = ShelfEdge()
     let agenda: CalendarAgenda
-    let files: FileShelf
+    let files: FilesModel
     @GestureState private var drag: TaskDrag?
     @State private var hoveringDesktop = false
 
@@ -355,6 +355,8 @@ struct ShelfView: View {
             case "clock": return options.clock.shows(onMain: isPrimary)
             default:
                 guard let plugin = extensions.plugins[id] else { return false }
+                if let item = plugin.item, item.files != nil, item.text.isEmpty, item.icon.isEmpty,
+                   item.inline?.isEmpty != false { return false }
                 return plugin.enabled && (isPrimary || plugin.allDisplays) && (!catalog.isPresenting || plugin.present)
             }
         }
@@ -403,16 +405,23 @@ struct ShelfView: View {
                 icons
             }
         case "files":
-            Button { show(.files) } label: {
+            let action = catalog.filesEnabled ? options.filesButton : .finder
+            Button {
+                if action == .popup { show(.files) }
+                else {
+                    dismissPopup()
+                    catalog.openFileBrowser(useFiles: action == .files)
+                }
+            } label: {
                 Image(systemName: "folder")
                     .font(.system(size: metrics.points(14)))
                     .frame(width: metrics.points(32), height: metrics.buttonHeight)
             }
             .buttonStyle(ShelfButtonStyle())
-            .accessibilityLabel("File Shelf")
-            .help("File Shelf · Drop files here to pin them")
+            .accessibilityLabel(action == .finder ? "Finder" : "Files")
+            .help(action == .popup ? "Files · Drop files here to pin them" : "Open Home in \(action.rawValue)")
             .dropDestination(for: URL.self) { urls, _ in
-                guard !catalog.isPresenting else { return }
+                guard action == .popup, !catalog.isPresenting else { return }
                 files.pinDroppedFiles(urls)
             }
         case "sound":
