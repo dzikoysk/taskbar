@@ -26,6 +26,7 @@ enum FileBrowserChecks {
             defaults.removePersistentDomain(forName: suite)
             try? fm.removeItem(at: root)
         }
+        checkRevealViewer(defaults)
         let files = FilesModel(defaults: defaults, downloads: root)
         let initial = FileRouting(defaults)
         precondition(initial.enabled && initial.button == .popup && initial.expandInFiles)
@@ -54,6 +55,16 @@ enum FileBrowserChecks {
         let item = try await FileBrowser.create("test file #1.swift", in: root, folder: false)
         try Data("keep".utf8).write(to: item)
         let other = try await FileBrowser.create(item.lastPathComponent, in: folder, folder: false)
+        let viewer = FilesWorkspace(FilesModel(defaults: defaults, downloads: root))
+        viewer.open(await FileBrowser.inspect(item), reuseCurrent: true)
+        let model = viewer.current.active
+        precondition(model.page == .downloads && viewer.tabs.count == 1)
+        precondition(model.takeReveal(in: [FileBrowser.item(item)], revision: model.revealRevision)?.url == item)
+        viewer.open(await FileBrowser.inspect(folder), reuseCurrent: false)
+        precondition(viewer.current.active.directory == folder && viewer.tabs.count == 2)
+        viewer.open(await FileBrowser.inspect(other), reuseCurrent: false)
+        precondition(viewer.tabs.count == 2 && viewer.current.active.revealRevision > 0)
+
         _ = try await FileBrowser.create(".env", in: root, folder: false)
         _ = try await FileBrowser.create("unfinished.crdownload", in: root, folder: false)
         for bad in ["", "  ", ".", "..", "x/y", "../\u{301}file", "../escaped", "zero\0byte", item.lastPathComponent] {
@@ -304,5 +315,30 @@ enum FileBrowserChecks {
         } catch { precondition(shortcut.resolvingSymlinksInPath().path == root.path) }
         print("Files: verified tabs, split history, shared pins, Downloads routing and shortcut protection.")
         print("Files: creation, no overwrite, filtering, pins, dropped files, file URLs and live directory changes passed.")
+    }
+
+    @MainActor private static func checkRevealViewer(_ defaults: UserDefaults) {
+        let domain = ("io.taskbar.test.viewer." + UUID().uuidString) as CFString
+        let key = "NSFileViewer" as CFString
+        func read() -> String? {
+            CFPreferencesCopyValue(key, domain, kCFPreferencesCurrentUser, kCFPreferencesAnyHost) as? String
+        }
+        func write(_ value: String?) {
+            CFPreferencesSetValue(key, value as CFString?, domain, kCFPreferencesCurrentUser, kCFPreferencesAnyHost)
+            precondition(CFPreferencesSynchronize(domain, kCFPreferencesCurrentUser, kCFPreferencesAnyHost))
+        }
+        defer { write(nil) }
+        let initial = RevealInFiles(defaults: defaults, domain: domain)
+        precondition(!initial.enabled && read() == nil)
+        precondition(initial.setEnabled(true) && read() == FilesLauncher.identifier)
+        let restarted = RevealInFiles(defaults: defaults, domain: domain)
+        precondition(restarted.enabled && restarted.setEnabled(false) && read() == nil)
+        write("example.custom")
+        precondition(initial.setEnabled(true))
+        precondition(restarted.setEnabled(false) && read() == "example.custom")
+        precondition(initial.setEnabled(true))
+        write("example.new")
+        precondition(initial.setEnabled(false) && read() == "example.new")
+        print("Files: verified reveal routing, restoration and external viewer changes.")
     }
 }

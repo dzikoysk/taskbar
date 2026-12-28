@@ -40,6 +40,7 @@ struct ControlPlacement: DynamicProperty {
 }
 
 struct FileHandlingSettings: View {
+    @ObservedObject private var reveal = RevealInFiles.shared
     @ObservedObject var catalog: AppCatalog
     @AppStorage(FileRouting.buttonKey) var filesButton = FileRouting.Button.popup
     @AppStorage(FileRouting.expandKey) var expandInFiles = true
@@ -50,8 +51,16 @@ struct FileHandlingSettings: View {
             HStack {
                 Text("Files").font(.headline)
                 Spacer()
-                Toggle("Enable standalone Files", isOn: $catalog.filesEnabled)
-                    .toggleStyle(.switch).controlSize(.small)
+                Toggle("Enable standalone Files", isOn: Binding(
+                    get: { catalog.filesEnabled },
+                    set: { enabled in
+                        #if !TASKBAR_SETUP_PREVIEW
+                        guard enabled || reveal.setEnabled(false) else { return }
+                        #endif
+                        catalog.filesEnabled = enabled
+                    }
+                ))
+                .toggleStyle(.switch).controlSize(.small)
             }
             if catalog.filesEnabled {
                 destination("Taskbar folder button", selection: $filesButton) {
@@ -67,12 +76,26 @@ struct FileHandlingSettings: View {
                     Text("Files").tag(true)
                     Text("Finder").tag(false)
                 }
-                Text("These choices apply only to Taskbar. Direct launches open Home. Finder remains available.")
-                    .font(.callout).foregroundStyle(.secondary)
             } else {
                 Text("The folder button and extension folders open in Finder. Existing Files windows stay open.")
                     .font(.callout).foregroundStyle(.secondary)
             }
+            #if !TASKBAR_SETUP_PREVIEW
+            if catalog.filesEnabled || reveal.enabled {
+                Divider()
+                Toggle("Redirect “Reveal in Finder” to Files", isOn: Binding(
+                    get: { reveal.enabled },
+                    set: { _ = reveal.setEnabled($0) }
+                ))
+                .toggleStyle(.switch).controlSize(.small)
+                Text(reveal.message ?? "Applies to supporting apps across macOS. Open, Save and upload dialogs stay unchanged. You may need to reopen apps.")
+                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            #endif
+        }
+        .onAppear { reveal.refresh() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            reveal.refresh()
         }
     }
 
@@ -117,6 +140,7 @@ struct BarOptions: DynamicProperty {
 
     @AppStorage(SlotMode.key) var slotMode = SlotMode.off
     @AppStorage("windowThumbnails") var thumbnails = true
+    @AppStorage(FastMinimize.key) var fastMinimize = false
     @AppStorage("fitWindows") var fit = true
 }
 
@@ -303,6 +327,8 @@ struct TaskbarSettings: View {
             Text("Window controls").font(.headline)
             option("Keep maximized windows clear of Taskbar", isOn: options.$fit,
                    detail: "Adjusts the focused window when its app allows resizing.")
+            option("Fast Minimize", isOn: options.$fastMinimize,
+                   detail: "Skip the Dock animation for single-window apps when clicking a window button or Show Desktop.")
             option("Show window thumbnails", isOn: options.$thumbnails,
                    detail: "Requires Screen Recording. Keeps previews in memory for minimized windows. Turning this off clears them.")
             Button("Manage usage indicators in Extensions") { navigation.section = 6 }

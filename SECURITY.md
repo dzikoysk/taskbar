@@ -28,6 +28,8 @@ Taskbar stores preferences, app identifiers and sometimes application paths in t
 
 Files is bundled inside Taskbar and runs as a separate app. The window and popup share pinned paths, Recent folders and hidden file preferences through Taskbar’s local preferences. macOS can request folder access separately for Files. Presentation Mode does not hide an open Files window. Quit Files before removing Taskbar and remove the optional shortcut in ~/Applications if you created it.
 
+The optional “Reveal in Finder” redirect sets the current user’s macOS `NSFileViewer` preference. Supporting apps send the selected file path to Files. Taskbar does not monitor or close Finder windows for this feature. Disable the redirect before uninstalling to restore your previous viewer.
+
 Files uses [SwiftTerm](https://github.com/migueldeicaza/SwiftTerm) for local interactive terminals. Opening a terminal runs your zsh login scripts and commands with your account’s permissions. Browsing does not change an existing shell’s working directory. Hiding a terminal keeps its processes alive. Files asks before closing live sessions. Scrollback stays in memory. Your shell and programs can save their own history and logs.
 
 The usage integrations are optional and off by default.

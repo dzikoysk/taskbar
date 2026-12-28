@@ -1600,14 +1600,29 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
         saved[2, default: DesktopRestore()].record(20, appID: nil)
         saved[3, default: DesktopRestore()].record(30, appID: nil)
         var restored: [Int] = []
-        second.restore(&saved, in: normal) { window, _ in restored.append(window); return false }
+        second.restore(&saved, in: normal) { window, _, _ in restored.append(window); return false }
         try require(restored.sorted() == [20, 30] && first.hasTargets(saved, in: normal), "Cross-Space restore")
-        first.restore(&saved, in: normal) { window, _ in restored.append(window); return false }
+        first.restore(&saved, in: normal) { window, _, _ in restored.append(window); return false }
         try require(restored.last == 10, "Returning to the original Space lost undo")
         print("Spaces: verified display-local order, minimized windows, slots and independent restore.")
     }
 
     private func checkDesktopRestore() throws {
+        let first = NativeWindow(pid: 40, number: 7)
+        let second = NativeWindow(pid: 41, number: 8)
+        let unrelated = NativeWindow(pid: 42, number: 8)
+        var fast = DesktopReadiness(expected: [first, second], waitsForDock: false)
+        try require(!fast.ready([first, unrelated]), "Unhide accepted a partial batch.")
+        try require(fast.ready([second, unrelated, first]), "Unhide waited past the first complete frame.")
+
+        var readiness = DesktopReadiness(expected: [first, second], waitsForDock: true)
+        try require(!readiness.ready([first, unrelated]), "Wrong owner satisfied restore.")
+        try require(!readiness.ready([first, second]), "Accepted the first complete frame.")
+        try require(!readiness.ready([first]), "Missing window did not reset readiness.")
+        try require(!readiness.ready([first, second]), "Reappearing window skipped stabilization.")
+        try require(!readiness.ready([second, first]), "Accepted a changing stack.")
+        try require(readiness.ready([second, unrelated, first]), "Unrelated window blocked a stable restore.")
+
         let frame = CGRect(x: 0, y: 30, width: 900, height: 640)
         let stack = [frame, frame]
         try require(WindowStore.canShowDesktop(frame, open: stack, visible: stack), "Skipped visible stacked windows.")
@@ -1615,11 +1630,80 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
         try require(!WindowStore.canShowDesktop(frame, open: [frame, frame.offsetBy(dx: 4, dy: 0)],
             visible: [frame.offsetBy(dx: 2, dy: 0)]), "One visible window matched two targets.")
         let normal = AppVisibility(modes: ["slides": .icon, "chat": .excluded])
+        var partial = DesktopRestore<Int>()
+        partial.record(1, appID: "editor", action: .hideApplication, focused: true, rank: 0)
+        partial.record(2, appID: "browser", rank: 1)
+        partial.confirm(in: normal) { window, _ in window == 2 }
+        try require(partial.restoredFocus == nil && partial.restoredRanks == [2: 1] && partial.hasTargets(in: normal),
+                    "A partial restore confirmed an unseen window.")
+        partial.confirm(in: normal) { window, _ in window == 1 }
+        try require(partial.restoredFocus == 1 && !partial.hasTargets(in: normal), "Confirmed focus remained pending.")
+
+        var interrupted = DesktopRestore<Int>()
+        interrupted.record(1, appID: "editor", action: .hideApplication)
+        interrupted.record(2, appID: "browser")
+        interrupted.submitted(1)
+        try require(!interrupted.cancelIfChanged(open: [1]), "Interrupted restore lost deferred targets.")
+        var outstanding: [Int] = []
+        interrupted.restore(in: normal) { window, _ in outstanding.append(window); return false }
+        try require(outstanding == [2], "Interrupted restore repeated a confirmed request or skipped a pending one.")
+
+        let displays = WindowSpaces(active: [1, 2], known: [1, 2])
+        for focusedSpace: UInt64 in [1, 2] {
+            var stacks: [UInt64: DesktopRestore<Int>] = [:]
+            let secondary = 3 - focusedSpace
+            stacks[focusedSpace, default: DesktopRestore()].record(1, appID: "editor", focused: true, rank: 0)
+            stacks[secondary, default: DesktopRestore()].record(2, appID: "browser", rank: 1)
+            stacks[focusedSpace]?.record(3, appID: "terminal", rank: 2)
+            stacks[secondary]?.record(4, appID: "editor", rank: 3)
+            stacks[secondary]?.record(5, appID: "files", rank: 4)
+            var order: [Int] = []
+            displays.restore(&stacks, in: normal) { window, _, _ in
+                order.append(window)
+                return false
+            }
+            try require(order == [5, 4, 2, 3, 1], "Lost stacking order or restored the focused display first.")
+            try require(stacks[secondary]?.restoredRanks == [2: 1, 4: 3, 5: 4], "Lost secondary display ranks.")
+        }
+
+        var mixed = DesktopRestore<Int>()
+        mixed.beginShowDesktop(open: [1, 2], minimized: [3]) { _ in "editor" }
+        mixed.record(1, appID: "editor", action: .hideApplication, focused: true)
+        mixed.record(2, appID: "chat")
+        var actions: [Int: DesktopAction] = [:]
+        mixed.restore(in: normal) { id, action in
+            actions[id] = action
+            return id == 1
+        }
+        try require(actions == [1: .hideApplication, 2: .minimizeWindow], "Restore used the wrong action.")
+        try require(mixed.restoredFocus == nil, "Focused a window before its restore succeeded.")
+        actions.removeAll()
+        mixed.restore(in: normal) { id, action in actions[id] = action; return false }
+        try require(actions == [1: .hideApplication], "Retry lost the hidden application.")
+
+        try require(mixed.restoredFocus == 1, "Restore lost focus during a retry.")
+        mixed.finishRestore(in: normal)
+        try require(mixed.restoredFocus == nil, "A later batch could reuse stale focus.")
+
+        var focus = DesktopRestore<Int>()
+        focus.record(10, appID: "editor", focused: true)
+        focus.record(11, appID: "editor")
+        focus.restore(in: normal) { _, _ in false }
+        try require(focus.restoredFocus == 10, "The last restored window stole focus.")
+        focus.beginShowDesktop(open: [10, 11], minimized: []) { _ in "editor" }
+        focus.record(11, appID: "editor", focused: true)
+        focus.record(10, appID: "slides")
+        var slidesOnly = normal
+        slidesOnly.isPresenting = true
+        slidesOnly.presentationIDs = ["slides"]
+        focus.restore(in: slidesOnly) { _, _ in false }
+        try require(focus.restoredFocus == nil, "Presentation Mode focused a deferred app.")
+
         var batch = DesktopRestore<Int>()
         var attempts: [Int: Int] = [:]
         for id in 1...12 { batch.record(id, appID: "editor") }
         for _ in 0..<4 {
-            batch.restore(in: normal) { id in
+            batch.restore(in: normal) { id, _ in
                 attempts[id, default: 0] += 1
                 return id > 10 && attempts[id]! < 4
             }
@@ -1638,14 +1722,14 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
                     "Empty presentation should leave all windows minimized.")
         presenting.presentationIDs = ["editor", "chat", "slides"]
         var restored: [Int] = []
-        desktop.restore(in: presenting) { id in
+        desktop.restore(in: presenting) { id, _ in
             restored.append(id)
             return id == 5
         }
         try require(restored == [1, 3, 5] && desktop.hasTargets(in: presenting),
                     "Restore ignored app rules or dropped a failed window.")
         restored.removeAll()
-        desktop.restore(in: presenting) { restored.append($0); return false }
+        desktop.restore(in: presenting) { id, _ in restored.append(id); return false }
         try require(restored == [5] && !desktop.hasTargets(in: presenting) && desktop.hasTargets(in: normal),
                     "Deferred windows blocked the next Show Desktop.")
         desktop.record(1, appID: "editor")
@@ -1655,7 +1739,7 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
         presenting.presentationIDs = ["slides"]
         try require(!desktop.hasTargets(in: presenting), "Restore used an outdated app selection.")
         restored.removeAll()
-        desktop.restore(in: normal) { restored.append($0); return false }
+        desktop.restore(in: normal) { id, _ in restored.append(id); return false }
         try require(restored.sorted() == [1, 2, 4] && !desktop.hasTargets(in: normal),
                     "Normal mode lost or duplicated a deferred window.")
 
@@ -1666,10 +1750,10 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
         desktop.record(5, appID: apps[5])
         try require(desktop.hasTargets(in: presenting), "Switching modes left the restore button inactive.")
         var normalOnly = desktop
-        desktop.restore(in: normal) { _ in true }
+        desktop.restore(in: normal) { _, _ in true }
         try require(desktop.hasTargets(in: presenting), "A canceled normal restore lost presentation windows.")
         restored.removeAll()
-        desktop.restore(in: presenting) { restored.append($0); return false }
+        desktop.restore(in: presenting) { id, _ in restored.append(id); return false }
         desktop.finishRestore(in: presenting)
         try require(restored == [1, 2] && !desktop.hasTargets(in: presenting),
                     "Presentation restore missed minimized windows or exposed another app.")
@@ -1681,10 +1765,10 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
         desktop.beginShowDesktop(open: [1, 2], minimized: [3, 4, 5]) { apps[$0] }
         desktop.record(1, appID: apps[1])
         restored.removeAll()
-        desktop.restore(in: normal) { restored.append($0); return false }
+        desktop.restore(in: normal) { id, _ in restored.append(id); return false }
         try require(restored.sorted() == [1, 5], "A second cycle lost deferred windows or restored unrelated apps.")
         restored.removeAll()
-        normalOnly.restore(in: normal) { restored.append($0); return false }
+        normalOnly.restore(in: normal) { id, _ in restored.append(id); return false }
         normalOnly.finishRestore(in: normal)
         try require(restored == [5] && !normalOnly.hasTargets(in: presenting),
                     "Normal restore kept stale presentation windows.")
@@ -1706,7 +1790,7 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
         undo.beginShowDesktop(open: [1, 7], minimized: [2, 4]) { apps[$0] }
         undo.record(1, appID: apps[1])
         restored.removeAll()
-        undo.restore(in: normal) { restored.append($0); return false }
+        undo.restore(in: normal) { id, _ in restored.append(id); return false }
         try require(restored == [1], "A fresh Show Desktop brought back previously minimized windows.")
         print("Show Desktop: verified one-step undo, manual reset, selective restore, retries and repeated cycles.")
     }

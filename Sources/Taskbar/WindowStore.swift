@@ -54,84 +54,6 @@ private struct WindowFit: Equatable {
     let layout: BarLayout
 }
 
-struct DesktopRestore<Window: Hashable & Sendable>: Sendable {
-    private struct Target: Sendable {
-        let window: Window
-        let appID: String?
-        let presentationOnly: Bool
-
-        func allowed(in visibility: AppVisibility) -> Bool {
-            if visibility.isPresenting { return appID.map(visibility.includes) == true }
-            return !presentationOnly
-        }
-    }
-
-    private var saved: [Target] = []
-    private var expectedOpen: Set<Window> = []
-
-    mutating func beginShowDesktop(open: Set<Window>, minimized: [Window], appID: (Window) -> String?) {
-        expectedOpen = open
-        // Never downgrade a window deferred from an earlier Show Desktop.
-        saved.removeAll { $0.presentationOnly }
-        let deferred = Set(saved.map(\.window))
-        for window in minimized where !deferred.contains(window) {
-            guard let id = appID(window) else { continue }
-            saved.append(Target(window: window, appID: id, presentationOnly: true))
-        }
-    }
-
-    mutating func record(_ window: Window, appID: String?) {
-        expectedOpen.remove(window)
-        saved.removeAll { $0.window == window }
-        saved.append(Target(window: window, appID: appID, presentationOnly: false))
-    }
-
-    @discardableResult
-    mutating func cancelIfChanged(open: Set<Window>) -> Bool {
-        guard !saved.isEmpty, !open.isSubset(of: expectedOpen) else { return false }
-        self = Self()
-        return true
-    }
-
-    mutating func discardQuitApps(stillRunning: (Window) -> Bool) {
-        saved.removeAll { !stillRunning($0.window) }
-        if saved.isEmpty {
-            expectedOpen.removeAll()
-        } else {
-            expectedOpen = expectedOpen.filter(stillRunning)
-        }
-    }
-
-    func hasTargets(in visibility: AppVisibility) -> Bool {
-        saved.contains { $0.allowed(in: visibility) }
-    }
-
-    mutating func restore(in visibility: AppVisibility, needsRetry: (Window) -> Bool) {
-        saved.removeAll { target in
-            guard target.allowed(in: visibility), !needsRetry(target.window) else { return false }
-            expectedOpen.insert(target.window)
-            return true
-        }
-    }
-
-    mutating func finishRestore(in visibility: AppVisibility) {
-        saved.removeAll { $0.presentationOnly && !$0.allowed(in: visibility) }
-    }
-}
-
-extension WindowSpaces {
-    func hasTargets<Key>(_ records: [ID: DesktopRestore<Key>], in visibility: AppVisibility) -> Bool {
-        active.contains { records[$0]?.hasTargets(in: visibility) == true }
-    }
-
-    func restore<Key>(_ records: inout [ID: DesktopRestore<Key>], in visibility: AppVisibility,
-                      needsRetry: (Key, ID) -> Bool) {
-        for space in active {
-            records[space]?.restore(in: visibility) { needsRetry($0, space) }
-        }
-    }
-}
-
 @MainActor
 final class WindowStore: ObservableObject {
     // Capture previews immediately, even when a window minimizes before its button appears.
@@ -450,7 +372,7 @@ final class WindowStore: ObservableObject {
             self?.finishPreparingToMinimize(window)
         }
         minimizeTimeout = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(650))
+            try? await Task.sleep(for: .milliseconds(90))
             guard !Task.isCancelled else { return }
             self?.finishPreparingToMinimize(window)
         }
@@ -466,6 +388,48 @@ final class WindowStore: ObservableObject {
     private func finishPreparingToMinimize(_ window: ShelfWindow) {
         cancelPendingToggle()
         act(on: window, toggleMinimize: true, requireFocus: true)
+    }
+
+    @concurrent static func activateRemoteWindow(of shortcut: ShelfApp) async -> Bool {
+        let instances = NSRunningApplication.runningApplications(withBundleIdentifier: shortcut.id)
+        guard !Task.isCancelled, instances.count == 1, let running = instances.first,
+              running.activationPolicy == .regular,
+              running.bundleURL?.resolvingSymlinksInPath().path == shortcut.url.resolvingSymlinksInPath().path
+        else { return false }
+        let spaces = WindowSpaces.current()
+        guard !spaces.known.isSubset(of: spaces.active),
+              let rows = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], 0) as? [[String: Any]]
+        else { return false }
+
+        // An app’s Accessibility list can omit windows on other Spaces.
+        let candidates = rows.compactMap { row -> (CGWindowID, Set<WindowSpaces.ID>)? in
+            guard row[kCGWindowOwnerPID as String] as? pid_t == running.processIdentifier,
+                  row[kCGWindowLayer as String] as? Int == 0,
+                  let id = row[kCGWindowNumber as String] as? CGWindowID else { return nil }
+            return (id, WindowSpaces.spaces(for: id))
+        }
+        guard let id = spaces.remoteTarget(candidates) else { return false }
+        let app = AXUIElementCreateApplication(running.processIdentifier)
+        let windows: [AXUIElement]? = attribute(app, kAXWindowsAttribute)
+        let target = windows?.first { WindowSpaces.windowID($0) == id }
+        guard !Task.isCancelled, !running.isTerminated else { return false }
+        if running.isHidden { _ = running.unhide() }
+        if let target {
+            _ = AXUIElementSetAttributeValue(target, kAXMainAttribute as CFString, kCFBooleanTrue)
+        }
+        _ = running.activate()
+        if let target { _ = AXUIElementPerformAction(target, kAXRaiseAction as CFString) }
+
+        // Wait only on an explicit launch. Fall back to the usual launch if macOS stays put.
+        for _ in 0..<12 {
+            try? await Task.sleep(for: .milliseconds(50))
+            if Task.isCancelled { return false }
+            let active = WindowSpaces.current().active
+            guard active != spaces.active, running.isActive else { continue }
+            if candidates.contains(where: { !active.isDisjoint(with: $0.1) }),
+               visibleWindows().contains(where: { $0.pid == running.processIdentifier }) { return true }
+        }
+        return false
     }
 
     func raise(_ window: ShelfWindow) {
@@ -495,8 +459,7 @@ final class WindowStore: ObservableObject {
         changingDesktop = true
         desktopGeneration &+= 1
         restoreCancelled.store(false, ordering: .relaxed)
-        let restoring = isDesktopShown
-        if restoring {
+        if isDesktopShown {
             changeDesktop(restoring: true)
         } else {
             Task { [weak self] in
@@ -511,82 +474,229 @@ final class WindowStore: ObservableObject {
         let savedWindows = desktopWindows
         actions.async { [weak self, visibility, spaces, displays] in
             var remaining = savedWindows
-            var uncertain: [(WindowIdentity, String?, WindowSpaces.ID)] = []
             // A manual restore can beat the next background scan.
             let apps = Self.runningApps()
-            let scan = Self.scan(apps.map { AppSnapshot(pid: $0.processIdentifier, isFrontmost: false) }, displays: displays)
+            let frontPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
+            let scan = Self.scan(apps.map {
+                AppSnapshot(pid: $0.processIdentifier, isFrontmost: $0.processIdentifier == frontPID)
+            }, displays: displays)
             guard scan.spaces.active == spaces.active, self?.restoreCancelled.load(ordering: .relaxed) == false else {
-                self?.finishDesktop(remaining, spaces: spaces, restoring: false, visibility: visibility, retries: 0)
+                self?.completeDesktop(remaining, spaces: spaces, restoring: false)
                 return
             }
             for space in spaces.active {
                 remaining[space]?.cancelIfChanged(open: scan.confirmedOpen[space] ?? [])
             }
-            let undo = restoring && spaces.hasTargets(remaining, in: visibility)
-            if undo {
-                spaces.restore(&remaining, in: visibility) { self?.needsDesktopRestore($0, space: $1) ?? true }
-            } else {
-                let frames = Self.visibleWindowFrames()
-                let ids = Self.applicationIDs(apps)
-                let open = scan.windows.filter { !$0.isMinimized }
-                for space in spaces.active {
-                    let local = scan.windows.filter { $0.space == space }
-                    let minimized = local.filter(\.isMinimized).map(\.identity)
-                    let visible = local.filter { !$0.isMinimized }.map(\.identity)
-                    remaining[space, default: DesktopRestore()].beginShowDesktop(open: Set(visible), minimized: minimized) { ids[$0.pid] }
-                }
-                let targets = Dictionary(grouping: open, by: { $0.identity.pid })
-                for (pid, windows) in targets {
-                    let appID = ids[pid]
-                    let openFrames = windows.compactMap(\.frame)
-                    for window in windows {
-                        let identity = window.identity
-                        guard let bounds = window.frame, let onScreen = frames[pid],
-                              Self.canShowDesktop(bounds, open: openFrames, visible: onScreen),
-                              Self.attribute(identity.element, kAXMinimizedAttribute) == false,
-                              self?.restoreCancelled.load(ordering: .relaxed) == false,
-                              Self.isCurrent(identity, space: window.space) else { continue }
-                        let result = AXUIElementSetAttributeValue(identity.element, kAXMinimizedAttribute as CFString, kCFBooleanTrue)
-                        switch result {
-                        case .success:
-                            remaining[window.space]?.record(identity, appID: appID)
-                        case .cannotComplete:
-                            // An AX timeout can still leave a Dock animation in flight.
-                            uncertain.append((identity, appID, window.space))
-                        default:
-                            break
-                        }
-                    }
+            if restoring && spaces.hasTargets(remaining, in: visibility) {
+                self?.restoreDesktop(remaining, spaces: spaces, displays: displays, visibility: visibility, retries: 4)
+                return
+            }
+            let focused = scan.windows.first(where: \.isFocused)?.identity
+            var uncertain: [(WindowIdentity, String?, WindowSpaces.ID, DesktopAction, Int?)] = []
+            var waitForDock = false
+            let stack = Self.visibleWindows()
+            let frames = Dictionary(grouping: stack, by: \.pid).mapValues { $0.map(\.frame) }
+            let ranks = Dictionary(stack.enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: min)
+            func rank(_ window: WindowIdentity) -> Int? { window.number.flatMap { ranks[$0] } }
+            let ids = Self.applicationIDs(apps)
+            let open = scan.windows.filter { !$0.isMinimized }
+            for space in spaces.active {
+                let local = scan.windows.filter { $0.space == space }
+                let minimized = local.filter(\.isMinimized).map(\.identity)
+                let visible = local.filter { !$0.isMinimized }.map(\.identity)
+                remaining[space, default: DesktopRestore()].beginShowDesktop(open: Set(visible), minimized: minimized) { ids[$0.pid] }
+            }
+            let targets = Dictionary(grouping: open, by: { $0.identity.pid })
+            let openFrames = targets.mapValues { $0.compactMap(\.frame) }
+            let fast = UserDefaults.standard.bool(forKey: FastMinimize.key)
+            let rows = fast ? Self.allWindowRows() : nil
+            // Hide background windows first so the foreground app doesn't
+            // hand focus to each successive window as the desktop clears.
+            let ordered = open.sorted { left, right in
+                if left.isFocused != right.isFocused { return right.isFocused }
+                return (rank(left.identity) ?? .max) > (rank(right.identity) ?? .max)
+            }
+            for window in ordered {
+                let identity = window.identity
+                let pid = identity.pid
+                guard let bounds = window.frame, let onScreen = frames[pid],
+                      Self.canShowDesktop(bounds, open: openFrames[pid] ?? [], visible: onScreen),
+                      let (action, result) = self?.performDesktopAction(
+                          identity, spaces: spaces, rows: targets[pid]?.count == 1 ? rows : nil
+                      ) else { continue }
+                if action == .minimizeWindow { waitForDock = true }
+                switch result {
+                case .success:
+                    remaining[window.space]?.record(identity, appID: ids[pid], action: action,
+                                                    focused: window.isFocused, rank: rank(identity))
+                case .cannotComplete:
+                    uncertain.append((identity, ids[pid], window.space, action, rank(identity)))
+                default:
+                    break
                 }
             }
-            // Let the Dock settle before a queued press reads minimized state.
-            self?.actions.asyncAfter(deadline: .now() + .milliseconds(350)) { [weak self, remaining, uncertain] in
+            // Only native animations and timed-out AX calls need a settling period.
+            let delay = waitForDock || !uncertain.isEmpty ? DesktopReadiness.dockDelayMilliseconds : 0
+            self?.actions.asyncAfter(deadline: .now() + .milliseconds(delay)) { [weak self, remaining, uncertain] in
                 guard let self else { return }
                 var finished = remaining
-                for (identity, appID, space) in uncertain {
-                    if Self.attribute(identity.element, kAXMinimizedAttribute) == true {
-                        finished[space]?.record(identity, appID: appID)
+                for (identity, appID, space, action, rank) in uncertain {
+                    let changed = action == .hideApplication
+                        ? NSRunningApplication(processIdentifier: identity.pid)?.isHidden == true
+                        : Self.attribute(identity.element, kAXMinimizedAttribute) == true
+                    if changed {
+                        finished[space]?.record(identity, appID: appID, action: action, focused: identity == focused, rank: rank)
                     }
                 }
-                self.finishDesktop(finished, spaces: spaces, restoring: undo, visibility: visibility, retries: 4)
+                self.completeDesktop(finished, spaces: spaces, restoring: false)
             }
         }
     }
 
-    // Large batches can time out while the target app animates earlier windows.
-    // Retry only unresolved targets, yielding the action queue between passes.
-    nonisolated private func finishDesktop(_ saved: Restores, spaces: WindowSpaces, restoring: Bool,
-                                           visibility: AppVisibility, retries: Int) {
-        var remaining = saved
-        if restoring && !restoreCancelled.load(ordering: .relaxed) {
-            spaces.restore(&remaining, in: visibility) { needsDesktopRestore($0, space: $1) }
-            if retries > 0 && spaces.hasTargets(remaining, in: visibility) {
-                actions.asyncAfter(deadline: .now() + .milliseconds(350)) { [weak self, remaining] in
-                    self?.finishDesktop(remaining, spaces: spaces, restoring: true, visibility: visibility, retries: retries - 1)
+    nonisolated private func performDesktopAction(
+        _ window: WindowIdentity, spaces: WindowSpaces, rows: [[String: Any]]?
+    ) -> (DesktopAction, AXError)? {
+        func stillOpen() -> Bool {
+            Self.attribute(window.element, kAXMinimizedAttribute) == false &&
+                Self.isCurrent(window, space: window.space) && !restoreCancelled.load(ordering: .relaxed)
+        }
+
+        guard !restoreCancelled.load(ordering: .relaxed) else { return nil }
+        if let rows {
+            let app = AXUIElementCreateApplication(window.pid)
+            var settable = DarwinBoolean(false)
+            if AXUIElementIsAttributeSettable(window.element, kAXMinimizedAttribute as CFString, &settable) == .success,
+               settable.boolValue, Self.canHideApplication(window, app: app, spaces: spaces, rows: rows) {
+                guard stillOpen(), let running = NSRunningApplication(processIdentifier: window.pid),
+                      !running.isHidden else { return nil }
+                let status = Self.hideApplication(app)
+                if status == .success || running.isHidden { return (.hideApplication, .success) }
+                // A timed-out hide may still complete. Only minimize after the app confirms it is visible.
+                if status == .cannotComplete, Self.attribute(app, kAXHiddenAttribute) != false {
+                    return (.hideApplication, status)
                 }
-                return
             }
         }
+        guard stillOpen() else { return nil }
+        return (.minimizeWindow, AXUIElementSetAttributeValue(window.element, kAXMinimizedAttribute as CFString, kCFBooleanTrue))
+    }
+
+    nonisolated private func restoreDesktop(_ saved: Restores, spaces: WindowSpaces, displays: [ShelfDisplay],
+                                             visibility: AppVisibility, retries: Int) {
+        var remaining = saved
+        var requests: [(window: WindowIdentity, application: NSRunningApplication?)] = []
+        var expected = Set<NativeWindow>()
+        // Preserve the saved back-to-front order across both kinds of restore.
+        // Leave numbered targets pending until WindowServer reports them on screen.
+        spaces.restore(&remaining, in: visibility) { window, space, action in
+            guard !restoreCancelled.load(ordering: .relaxed) else { return true }
+            var value: CFTypeRef?
+            let result = AXUIElementCopyAttributeValue(window.element, kAXMinimizedAttribute as CFString, &value)
+            if result == .cannotComplete { return NSRunningApplication(processIdentifier: window.pid)?.isTerminated == false }
+            guard result == .success else { return false }
+            if let id = window.nativeWindow {
+                guard let current = WindowSpaces.windowID(window.element) else { return true }
+                guard current == id.number else { return false }
+                guard spaces == .fallback || WindowSpaces.spaces(for: current).contains(space) else { return true }
+                expected.insert(id)
+            } else if spaces != .fallback { return true }
+
+            switch action {
+            case .hideApplication:
+                guard let app = NSRunningApplication(processIdentifier: window.pid), window.number != nil else { return false }
+                if app.isHidden { requests.append((window, app)) }
+            case .minimizeWindow:
+                guard value as? Bool == true else { return window.nativeWindow != nil }
+                requests.append((window, nil))
+            }
+            return true
+        }
+
+        guard !restoreCancelled.load(ordering: .relaxed), WindowSpaces.current().active == spaces.active else {
+            completeDesktop(remaining, spaces: spaces, restoring: false)
+            return
+        }
+        var needsDockDelay = false
+        var completed = Set<WindowIdentity>()
+        for (window, app) in requests {
+            guard !restoreCancelled.load(ordering: .relaxed) else { break }
+            if let app {
+                guard !app.isTerminated else { continue }
+                _ = app.unhide()
+            } else {
+                let success = Self.setMinimized(false, on: window)
+                if window.nativeWindow == nil {
+                    needsDockDelay = true
+                    if success { completed.insert(window) }
+                }
+            }
+            remaining[window.space]?.submitted(window)
+        }
+
+        let waitsForDock = requests.contains { $0.application == nil }
+        let readiness = DesktopReadiness(expected: expected, waitsForDock: waitsForDock)
+        // Without a window number there is no visibility signal to wait for.
+        if needsDockDelay {
+            for space in spaces.active {
+                remaining[space]?.confirm(in: visibility) { window, _ in completed.contains(window) }
+            }
+            let delay = DispatchTimeInterval.milliseconds(DesktopReadiness.dockDelayMilliseconds)
+            actions.asyncAfter(deadline: .now() + delay) { [weak self, remaining] in
+                self?.awaitDesktop(remaining, spaces: spaces, displays: displays, visibility: visibility,
+                                   retries: retries, readiness: readiness)
+            }
+        } else {
+            awaitDesktop(remaining, spaces: spaces, displays: displays, visibility: visibility,
+                         retries: retries, readiness: readiness)
+        }
+    }
+
+    nonisolated private func awaitDesktop(_ saved: Restores, spaces: WindowSpaces, displays: [ShelfDisplay],
+                                         visibility: AppVisibility, retries: Int, readiness: DesktopReadiness) {
+        guard !restoreCancelled.load(ordering: .relaxed) else {
+            completeDesktop(saved, spaces: spaces, restoring: false)
+            return
+        }
+        var state = readiness
+        let rows = Self.visibleWindows()
+        let visible = rows.map { NativeWindow(pid: $0.pid, number: $0.id) }
+        if !state.ready(visible), .now < state.deadline {
+            actions.asyncAfter(deadline: .now() + state.sampleInterval) { [weak self, state] in
+                self?.awaitDesktop(saved, spaces: spaces, displays: displays, visibility: visibility,
+                                   retries: retries, readiness: state)
+            }
+            return
+        }
+
+        guard WindowSpaces.current().active == spaces.active else {
+            completeDesktop(saved, spaces: spaces, restoring: false)
+            return
+        }
+        let confirmed = readiness.expected.intersection(visible)
+        var remaining = saved
+        for space in spaces.active {
+            remaining[space]?.confirm(in: visibility) { window, _ in
+                window.nativeWindow.map(confirmed.contains) ?? false
+            }
+        }
+        if retries > 0 && spaces.hasTargets(remaining, in: visibility) {
+            actions.asyncAfter(deadline: .now() + .milliseconds(150)) { [weak self, remaining] in
+                self?.restoreDesktop(remaining, spaces: spaces, displays: displays, visibility: visibility, retries: retries - 1)
+            }
+            return
+        }
+        let batches = spaces.active.sorted().compactMap { remaining[$0] }
+        let focused = batches.compactMap(\.restoredFocus).first
+        if displays.count > 1 {
+            restoreOtherDisplays(batches, focused: focused, displays: displays, rows: rows)
+        }
+        if let focused, focused.nativeWindow.map(visible.contains) ?? true {
+            restoreDesktopFocus(focused)
+        }
+        completeDesktop(remaining, spaces: spaces, restoring: true)
+    }
+
+    nonisolated private func completeDesktop(_ remaining: Restores, spaces: WindowSpaces, restoring: Bool) {
         Task { @MainActor [weak self, remaining] in
             guard let self else { return }
             self.desktopWindows = remaining
@@ -600,6 +710,43 @@ final class WindowStore: ObservableObject {
         }
     }
 
+    // A slow app can finish out of order. Raise only a displaced front window
+    // on each other display, without activating its application.
+    nonisolated private func restoreOtherDisplays(
+        _ batches: [DesktopRestore<WindowIdentity>], focused: WindowIdentity?, displays: [ShelfDisplay],
+        rows: [(pid: pid_t, id: CGWindowID, frame: CGRect)]
+    ) {
+        let ranks = Dictionary(batches.flatMap(\.restoredRanks).compactMap { window, rank in
+            window.nativeWindow.map { ($0, (window: window, rank: rank)) }
+        }, uniquingKeysWith: { first, _ in first })
+        guard ranks.count > 1 else { return }
+        var stacks: [CGDirectDisplayID: [(window: WindowIdentity, rank: Int)]] = [:]
+        for row in rows {
+            guard let entry = ranks[NativeWindow(pid: row.pid, number: row.id)],
+                  let display = DisplayLayout.display(for: row.frame, among: displays) else { continue }
+            stacks[display, default: []].append(entry)
+        }
+        for stack in stacks.values {
+            guard !stack.contains(where: { $0.window == focused }),
+                  let top = stack.min(by: { $0.rank < $1.rank }), stack.first?.window != top.window,
+                  Self.isCurrent(top.window, space: top.window.space),
+                  !restoreCancelled.load(ordering: .relaxed) else { continue }
+            _ = AXUIElementPerformAction(top.window.element, kAXRaiseAction as CFString)
+        }
+    }
+
+    nonisolated private func restoreDesktopFocus(_ window: WindowIdentity) {
+        guard !restoreCancelled.load(ordering: .relaxed),
+              let app = NSRunningApplication(processIdentifier: window.pid), !app.isHidden,
+              Self.attribute(window.element, kAXMinimizedAttribute) == false,
+              window.number == nil || WindowSpaces.windowID(window.element) == window.number,
+              Self.isCurrent(window, space: window.space), !restoreCancelled.load(ordering: .relaxed) else { return }
+        if app.isActive, let current: AXUIElement = Self.attribute(AXUIElementCreateApplication(window.pid), kAXFocusedWindowAttribute),
+           CFEqual(current, window.element) { return }
+        guard !restoreCancelled.load(ordering: .relaxed) else { return }
+        _ = Self.raiseWindow(window.element, in: app)
+    }
+
     nonisolated private static func isCurrent(_ window: WindowIdentity, space: WindowSpaces.ID) -> Bool {
         let now = WindowSpaces.current()
         guard now.active.contains(space) else { return false }
@@ -608,27 +755,16 @@ final class WindowStore: ObservableObject {
         return WindowSpaces.spaces(for: id).contains(space)
     }
 
-    nonisolated private func needsDesktopRestore(_ window: WindowIdentity, space: WindowSpaces.ID) -> Bool {
-        guard !restoreCancelled.load(ordering: .relaxed) else { return true }
-        var value: CFTypeRef?
-        let result = AXUIElementCopyAttributeValue(window.element, kAXMinimizedAttribute as CFString, &value)
-        if result == .cannotComplete { return NSRunningApplication(processIdentifier: window.pid)?.isTerminated == false }
-        guard result == .success, value as? Bool == true else { return false }
-        // The user can switch modes or uncheck this app during the AX read.
-        guard !restoreCancelled.load(ordering: .relaxed) else { return true }
-        guard Self.isCurrent(window, space: space) else { return true }
-        return !Self.setMinimized(false, on: window)
-    }
-
-    nonisolated private static func visibleWindowFrames() -> [pid_t: [CGRect]] {
+    nonisolated private static func visibleWindows() -> [(pid: pid_t, id: CGWindowID, frame: CGRect)] {
         let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
-        var frames: [pid_t: [CGRect]] = [:]
+        var frames: [(pid_t, CGWindowID, CGRect)] = []
         for item in list as? [[String: Any]] ?? [] {
             guard item[kCGWindowLayer as String] as? Int == 0,
                   let pid = item[kCGWindowOwnerPID as String] as? pid_t,
+                  let id = item[kCGWindowNumber as String] as? CGWindowID,
                   let bounds = item[kCGWindowBounds as String] as? NSDictionary,
                   let frame = CGRect(dictionaryRepresentation: bounds) else { continue }
-            frames[pid, default: []].append(frame)
+            frames.append((pid, id, frame))
         }
         return frames
     }
@@ -675,7 +811,8 @@ final class WindowStore: ObservableObject {
                     continuation.resume(returning: nil)
                     return
                 }
-                guard (minimized ?? item.isMinimized) == item.isMinimized,
+                let hidden = NSRunningApplication(processIdentifier: identity.pid)?.isHidden == true
+                guard (hidden || (minimized ?? item.isMinimized)) == item.isMinimized,
                       let frame = bounds ?? (item.isMinimized ? item.frame : nil) else {
                     continuation.resume(returning: nil)
                     return
@@ -764,6 +901,13 @@ final class WindowStore: ObservableObject {
                 if AXUIElementIsAttributeSettable(element, kAXMinimizedAttribute as CFString, &settable) == .success,
                    settable.boolValue {
                     guard isCurrent(identity, space: identity.space) else { return nil }
+                    if UserDefaults.standard.bool(forKey: FastMinimize.key),
+                       let rows = allWindowRows(), canHideApplication(identity, app: appElement, spaces: spaces, rows: rows) {
+                        guard isTargetFocused(), isCurrent(identity, space: identity.space) else { return nil }
+                        let result = hideApplication(appElement)
+                        if result == .success || app.isHidden { return (true, true) }
+                        guard isTargetFocused(), isCurrent(identity, space: identity.space) else { return nil }
+                    }
                     return (setMinimized(true, on: identity), true)
                 }
             }
@@ -773,14 +917,50 @@ final class WindowStore: ObservableObject {
         guard !requireFocus, isOnBar(identity, spaces: spaces) else { return nil }
         if app.isHidden { _ = app.unhide() }
         if minimized == true, !setMinimized(false, on: identity) { return (false, false) }
-        _ = AXUIElementSetAttributeValue(element, kAXMainAttribute as CFString, kCFBooleanTrue)
-        _ = app.activate()
-        let status = AXUIElementPerformAction(element, kAXRaiseAction as CFString)
-        if status == .success { return (true, false) }
+        if raiseWindow(element, in: app) == .success { return (true, false) }
         // Some dialogs become the focused window on activation but don't implement AXRaise.
         if isTargetFocused() { return (true, false) }
         Thread.sleep(forTimeInterval: 0.15)
         return (isTargetFocused(), false)
+    }
+
+    nonisolated private static func raiseWindow(_ element: AXUIElement, in app: NSRunningApplication) -> AXError {
+        _ = AXUIElementSetAttributeValue(element, kAXMainAttribute as CFString, kCFBooleanTrue)
+        _ = app.activate()
+        return AXUIElementPerformAction(element, kAXRaiseAction as CFString)
+    }
+
+    nonisolated private static func allWindowRows() -> [[String: Any]]? {
+        CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], 0) as? [[String: Any]]
+    }
+
+    nonisolated private static func hideApplication(_ app: AXUIElement) -> AXError {
+        AXUIElementSetAttributeValue(app, kAXHiddenAttribute as CFString, kCFBooleanTrue)
+    }
+
+    nonisolated private static func canHideApplication(
+        _ identity: WindowIdentity, app: AXUIElement, spaces: WindowSpaces, rows: [[String: Any]]
+    ) -> Bool {
+        guard spaces != .fallback, !spaces.fullScreen.contains(identity.space),
+              let target = identity.number, WindowSpaces.windowID(identity.element) == target,
+              attribute(identity.element, kAXSubroleAttribute) == kAXStandardWindowSubrole,
+              let windows: [AXUIElement] = attribute(app, kAXWindowsAttribute),
+              windows.count == 1, CFEqual(windows[0], identity.element)
+        else { return false }
+
+        var ids = Set<CGWindowID>()
+        for row in rows where row[kCGWindowOwnerPID as String] as? pid_t == identity.pid {
+            guard let layer = row[kCGWindowLayer as String] as? Int else { return false }
+            guard layer == 0 else { continue }
+            guard let id = row[kCGWindowNumber as String] as? CGWindowID, id != 0 else { return false }
+            if id != target && FastMinimize.isBackingWindow(
+                onScreen: row[kCGWindowIsOnscreen as String] as? Bool == true,
+                fullScreen: spaces.fullScreenWindows[id] != nil,
+                memberships: WindowSpaces.membershipsIfAvailable(for: id)
+            ) { continue }
+            ids.insert(id)
+        }
+        return FastMinimize.canHide(target: target, accessibility: windows.map(WindowSpaces.windowID), desktopWindows: ids)
     }
 
     nonisolated private static func setMinimized(_ minimized: Bool, on identity: WindowIdentity) -> Bool {
@@ -1112,7 +1292,13 @@ final class WindowStore: ObservableObject {
         var result = ScanResult(spaces: taskbar.map { $0.inventory.resolve(current, after: $0.spaces) } ?? current)
         let eligible = result.spaces.buttonSpaces
         var observed = [pid_t: Set<CGWindowID>]()
+        var hidden = Set<pid_t>()
         for app in apps {
+            let isHidden = NSRunningApplication(processIdentifier: app.pid)?.isHidden == true
+            if isHidden {
+                guard taskbar != nil else { continue }
+                hidden.insert(app.pid)
+            }
             let appElement = AXUIElementCreateApplication(app.pid)
             var value: CFTypeRef?
             let status = AXUIElementCopyAttributeValue(appElement, kAXWindowsAttribute as CFString, &value)
@@ -1141,15 +1327,27 @@ final class WindowStore: ObservableObject {
                 let minimized: Bool? = attribute(window, kAXMinimizedAttribute)
                 let identity = WindowIdentity(pid: app.pid, element: window, number: number, space: space)
                 // A failed AX read is not proof that the user restored a window.
-                if minimized == false { result.confirmedOpen[space, default: []].insert(identity) }
+                if !isHidden && minimized == false { result.confirmedOpen[space, default: []].insert(identity) }
                 result.windows.append(WindowSnapshot(
                     identity: identity,
                     title: title.flatMap { $0.isEmpty ? nil : $0 },
                     frame: frame,
-                    isMinimized: minimized ?? false,
+                    isMinimized: isHidden || (minimized ?? false),
                     isFocused: current.active.contains(space) && focused.map { CFEqual($0, window) } == true,
                     space: space, isFullScreen: current.fullScreen.contains(space)
                 ))
+            }
+        }
+        // Some apps remove their windows from AXWindows while hidden. Keep only
+        // live handles still assigned to the same desktop so clicks can restore them.
+        if let inventory = taskbar?.inventory, !hidden.isEmpty {
+            let found = Set(result.windows.map(\.identity))
+            for key in inventory.hiddenWindows(in: result.spaces, pids: hidden) where !found.contains(key) {
+                guard let id = key.number, observed[key.pid]?.contains(id) != true,
+                      WindowSpaces.windowID(key.element) == id, WindowSpaces.spaces(for: id).contains(key.space)
+                else { continue }
+                result.windows.append(WindowSnapshot(identity: key, title: nil, frame: nil, isMinimized: true,
+                                                     isFocused: false, space: key.space))
             }
         }
         // AXWindows can omit every window on the inactive side of the pair.

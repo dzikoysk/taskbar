@@ -148,6 +148,14 @@ enum PreviewCacheChecks {
         precondition(retry.frame(for: 1)?.source == 1 && attempts == 3)
         retry.update([], retaining: [])
         precondition(retry.frame(for: 1) == nil)
+        let fast = PreviewCache { _, _ in
+            try? await Task.sleep(for: .seconds(1))
+            return nil
+        }
+        let fastStart = ContinuousClock.now
+        await fast.prepareDesktop([windows[0]], retaining: [], fastMinimize: true)
+        precondition(ContinuousClock.now - fastStart < .milliseconds(500))
+        fast.pause()
         let stalled = PreviewCache { item, _ in
             let slow = item.id == 16 || item.id < 3
             try? await Task.sleep(for: .milliseconds(slow ? 1500 : 35))

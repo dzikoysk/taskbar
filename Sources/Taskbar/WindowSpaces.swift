@@ -148,6 +148,13 @@ struct WindowSpaces: Sendable, Equatable {
         return (knownByDisplay[display] ?? known).contains(space)
     }
 
+    // Finder owns the desktop itself. Only a real window on another Space
+    // should take us away from the current desktop.
+    func remoteTarget(_ windows: [(CGWindowID, Set<ID>)]) -> CGWindowID? {
+        guard !active.isEmpty, windows.allSatisfy({ active.isDisjoint(with: $0.1) }) else { return nil }
+        return windows.first { !known.isDisjoint(with: $0.1) }?.0
+    }
+
     static func windowID(_ element: AXUIElement) -> CGWindowID? {
         var id: CGWindowID = 0
         guard number?(element, &id) == .success, id != 0 else { return nil }
@@ -155,8 +162,12 @@ struct WindowSpaces: Sendable, Equatable {
     }
 
     static func spaces(for id: CGWindowID) -> Set<ID> {
+        membershipsIfAvailable(for: id) ?? []
+    }
+
+    static func membershipsIfAvailable(for id: CGWindowID) -> Set<ID>? {
         guard let connection, let memberships,
-              let ids = memberships(connection(), 7, [id] as CFArray)?.takeRetainedValue() as? [ID] else { return [] }
+              let ids = memberships(connection(), 7, [id] as CFArray)?.takeRetainedValue() as? [ID] else { return nil }
         return Set(ids)
     }
 
@@ -208,6 +219,10 @@ struct SpaceInventory<Key: WindowIdentifier>: Sendable {
         let native = Set(inventories.values.flatMap(\.orderedWindows))
         let ids = Set(inventories.values.flatMap { $0.windowIDs + $0.pendingPreviewIDs })
         order.retain(native: native, ids: ids)
+    }
+
+    func hiddenWindows(in spaces: WindowSpaces, pids: Set<pid_t>) -> [Key] {
+        spaces.activeBars.flatMap { inventories[$0]?.restoreCandidates(for: pids) ?? [] }
     }
 
     func orderedWindows(in spaces: WindowSpaces) -> Set<NativeWindow> {

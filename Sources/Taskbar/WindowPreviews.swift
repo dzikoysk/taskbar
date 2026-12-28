@@ -136,7 +136,9 @@ final class WindowPreviews {
 
     func prepareToShowDesktop() async {
         guard checkCaptureAccess() else { return }
-        await cache.prepareDesktop(store.windows, retaining: store.pendingPreviewIDs)
+        let fast = UserDefaults.standard.bool(forKey: FastMinimize.key)
+        await cache.prepareDesktop(store.windows, retaining: store.pendingPreviewIDs,
+                                   fastMinimize: fast)
     }
 
     private func checkCaptureAccess() -> Bool {

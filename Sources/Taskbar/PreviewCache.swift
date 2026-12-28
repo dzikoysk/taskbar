@@ -162,9 +162,9 @@ final class PreviewCache {
         return frame(for: id)
     }
 
-    func prepareDesktop(_ windows: [ShelfWindow], retaining missing: Set<ID>) async {
+    func prepareDesktop(_ windows: [ShelfWindow], retaining missing: Set<ID>, fastMinimize: Bool = false) async {
         update(windows, retaining: missing, forDesktop: true)
-        let deadline = ContinuousClock.now + .milliseconds(850)
+        let deadline = ContinuousClock.now + .milliseconds(fastMinimize ? 90 : 850)
         while jobs.keys.contains(where: { current[$0]?.onActiveSpace == true }) && !Task.isCancelled && .now < deadline {
             // Don't spend the whole Show Desktop budget on a few stalled apps.
             if !queue.isEmpty {

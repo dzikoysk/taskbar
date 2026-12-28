@@ -79,9 +79,10 @@ final class FilesApp: NSObject, NSApplicationDelegate {
     }
 
     private var forwarding = false
+    private var pendingOpen: Task<Void, Never>?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        guard !forwarding else { return }
+        guard !forwarding, pendingOpen == nil else { return }
         if standaloneEnabled { show() }
         else { forwardToFinder([.homeDirectory]) }
     }
@@ -109,18 +110,23 @@ final class FilesApp: NSObject, NSApplicationDelegate {
             forwardToFinder(folders.isEmpty ? [.homeDirectory] : folders)
             return
         }
-        for url in urls {
-            let page: FilesModel.Page
-            switch url.absoluteString {
-            case "taskbar-files:recent": page = .recent
-            case "taskbar-files:pinned": page = .pinned
-            default:
-                guard url.isFileURL, (url.host ?? "").isEmpty else { continue }
-                page = workspace.current.active.canonical(.folder(url.standardizedFileURL))
+        let previous = pendingOpen
+        pendingOpen = Task {
+            await previous?.value
+            for url in urls {
+                switch url.absoluteString {
+                case "taskbar-files:recent", "taskbar-files:pinned":
+                    let page: FilesModel.Page = url.absoluteString == "taskbar-files:recent" ? .recent : .pinned
+                    if window == nil { workspace.current.first.model.select(page) }
+                    else if workspace.current.active.page != page { workspace.add(page) }
+                default:
+                    guard url.isFileURL, (url.host ?? "").isEmpty else { continue }
+                    let item = await FileBrowser.inspect(url.standardizedFileURL)
+                    workspace.open(item, reuseCurrent: window == nil)
+                }
+                show()
             }
-            if window == nil { workspace.current.first.model.select(page) }
-            else if workspace.current.active.page != page { workspace.add(page) }
-            show()
+            if window == nil { show() }
         }
     }
 

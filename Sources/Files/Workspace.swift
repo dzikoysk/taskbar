@@ -84,6 +84,18 @@ final class FilesWorkspace {
         tabs = [initial]
     }
 
+    func open(_ item: BrowserItem, reuseCurrent: Bool) {
+        let directory = item.folder ? item.url : item.url.deletingLastPathComponent()
+        let page = current.active.canonical(.folder(directory))
+        if current.active.page != page {
+            if reuseCurrent { current.active.select(page) }
+            else { add(page) }
+        }
+        if !item.folder, let destination = current.active.directory {
+            current.active.reveal(item.name, in: destination)
+        }
+    }
+
     func add(_ page: FilesModel.Page? = nil) {
         let source = current.active
         current = FilesTab(FilesModel(copying: source, page: page ?? source.page))

@@ -34,6 +34,14 @@ enum WindowSlotChecks {
         precondition(shared.arrange(windows, displays: displays).map(\.id) == [11, 22, 33, 44])
 
         let separate = WindowSpaces(active: [1, 2], known: [1, 2, 3])
+        precondition(separate.remoteTarget([(11, [3])]) == 11)
+        precondition(separate.remoteTarget([(11, [3]), (22, [2])]) == nil)
+        precondition(separate.remoteTarget([(11, [1, 3])]) == nil)
+        precondition(separate.remoteTarget([(11, [9]), (22, [])]) == nil)
+        precondition(WindowSpaces.unavailable.remoteTarget([(11, [3])]) == nil)
+        precondition(separate.remoteTarget([]) == nil)
+        precondition(separate.remoteTarget([(11, []), (22, [3])]) == 22)
+        precondition(separate.remoteTarget([(11, [2]), (22, [3])]) == nil)
         let saved = [window(77, 1), window(88, 2)]
         let incoming = separate.incomingWindows(on: 1, activeWindows: initial, saved: saved)
         precondition(shared.arrange(incoming, displays: displays).map(\.id) == [33, 44, 77])

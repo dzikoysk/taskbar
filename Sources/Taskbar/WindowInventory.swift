@@ -1,6 +1,21 @@
 import CoreGraphics
 import Foundation
 
+enum FastMinimize {
+    static let key = "fastMinimize"
+
+    // Only ignore invisible backing windows with a successful, empty Space lookup.
+    static func isBackingWindow(onScreen: Bool, fullScreen: Bool, memberships: Set<UInt64>?) -> Bool {
+        !onScreen && !fullScreen && memberships?.isEmpty == true
+    }
+
+    // AX can omit windows on other desktops. Require both inventories to agree.
+    static func canHide(target: CGWindowID, accessibility: [CGWindowID?],
+                        desktopWindows: Set<CGWindowID>) -> Bool {
+        target != 0 && accessibility == [target] && desktopWindows == [target]
+    }
+}
+
 struct WindowPolling {
     static let activeInterval: TimeInterval = 0.25
     static let idleInterval: TimeInterval = 4
@@ -147,6 +162,12 @@ struct WindowInventory<Identifier: WindowIdentifier>: Sendable {
         seen.formUnion(missing.keys.map(Position.init))
         seen.formUnion(surviving.map(Position.native))
         order.removeAll { !seen.contains($0) }
+    }
+
+    // A transient lookup failure moves a hidden app's window into missing.
+    // The scanner must revalidate the handle and Space before restoring it.
+    func restoreCandidates(for pids: Set<pid_t>) -> [Identifier] {
+        identities.filter { pids.contains($0.pid) } + missing.keys.filter { pids.contains($0.pid) }
     }
 
     var identities: [Identifier] { entries.values.map(\.identity) }

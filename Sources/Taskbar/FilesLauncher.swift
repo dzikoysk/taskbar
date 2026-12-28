@@ -109,3 +109,54 @@ enum FilesLauncher {
         try await openDirectory(target, useFiles: useFiles)
     }
 }
+
+// NSFileViewer routes reveal requests. It does not change public.folder associations.
+@MainActor
+final class RevealInFiles: ObservableObject {
+    static let shared = RevealInFiles(defaults: .standard, domain: kCFPreferencesAnyApplication)
+    private let key = "NSFileViewer" as CFString
+    private let previousKey = "previousRevealViewer"
+    private let defaults: UserDefaults
+    private let domain: CFString
+    @Published private(set) var enabled = false
+    @Published private(set) var message: String?
+
+    init(defaults: UserDefaults, domain: CFString) {
+        self.defaults = defaults
+        self.domain = domain
+        refresh()
+    }
+
+    private var viewer: String? {
+        CFPreferencesCopyValue(key, domain, kCFPreferencesCurrentUser, kCFPreferencesAnyHost) as? String
+    }
+
+    func refresh() {
+        let active = viewer == FilesLauncher.identifier
+        if enabled != active {
+            enabled = active
+            message = nil
+        }
+    }
+
+    @discardableResult
+    func setEnabled(_ requested: Bool) -> Bool {
+        refresh()
+        guard requested != enabled else { return true }
+        if requested {
+            // Preserve an unset key as well as a custom viewer across restarts.
+            defaults.set(viewer, forKey: previousKey)
+        }
+        let target = requested ? FilesLauncher.identifier : defaults.string(forKey: previousKey)
+        CFPreferencesSetValue(key, target as CFString?, domain, kCFPreferencesCurrentUser, kCFPreferencesAnyHost)
+        let saved = CFPreferencesSynchronize(domain, kCFPreferencesCurrentUser, kCFPreferencesAnyHost)
+        refresh()
+        guard saved, viewer == target else {
+            message = "Couldn’t update the macOS file viewer preference."
+            return false
+        }
+        if !requested { defaults.removeObject(forKey: previousKey) }
+        message = nil
+        return true
+    }
+}

@@ -313,15 +313,27 @@ final class AppCatalog: ObservableObject {
 
     func dismissLaunchError() { launchError = nil }
 
+    private var pendingLaunch: Task<Void, Never>?
+
     func launch(_ app: ShelfApp, onSuccess: @escaping () -> Void) {
         guard visibility.includes(app.id), filesEnabled || app.id != FilesLauncher.identifier else { return }
         launchError = nil
-        Task {
+        pendingLaunch?.cancel()
+        pendingLaunch = Task {
             do {
-                _ = try await NSWorkspace.shared.openApplication(at: app.url, configuration: .init())
+                let switched = await WindowStore.activateRemoteWindow(of: app)
+                guard !Task.isCancelled, visibility.includes(app.id) else { return }
+                if !switched {
+                    if app.id == "com.apple.finder" {
+                        try await FilesLauncher.openDirectory(.homeDirectory, useFiles: false)
+                    } else {
+                        _ = try await NSWorkspace.shared.openApplication(at: app.url, configuration: .init())
+                    }
+                }
+                guard !Task.isCancelled else { return }
                 onSuccess()
             } catch {
-                if visibility.includes(app.id) { launchError = "Couldn’t launch the application." }
+                if !Task.isCancelled, visibility.includes(app.id) { launchError = "Couldn’t launch the application." }
             }
         }
     }

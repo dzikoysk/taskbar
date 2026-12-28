@@ -8,6 +8,18 @@ enum WindowInventoryChecks {
     }
 
     static func run() {
+        precondition(FastMinimize.canHide(target: 4, accessibility: [4], desktopWindows: [4]))
+        precondition(!FastMinimize.canHide(target: 4, accessibility: [4], desktopWindows: [4, 8]))
+        precondition(!FastMinimize.canHide(target: 4, accessibility: [4, nil], desktopWindows: [4]))
+        precondition(!FastMinimize.canHide(target: 4, accessibility: [4], desktopWindows: []))
+        precondition(!FastMinimize.canHide(target: 4, accessibility: [8], desktopWindows: [4]))
+        precondition(!FastMinimize.canHide(target: 0, accessibility: [0], desktopWindows: [0]))
+        precondition(FastMinimize.isBackingWindow(onScreen: false, fullScreen: false, memberships: []))
+        precondition(!FastMinimize.isBackingWindow(onScreen: false, fullScreen: false, memberships: nil))
+        precondition(!FastMinimize.isBackingWindow(onScreen: false, fullScreen: false, memberships: [42]))
+        precondition(!FastMinimize.isBackingWindow(onScreen: false, fullScreen: true, memberships: []))
+        precondition(!FastMinimize.isBackingWindow(onScreen: true, fullScreen: false, memberships: []))
+
         var polling = WindowPolling()
         precondition(polling.interval(at: 0, activity: false, subscribed: true) == 4)
         precondition(polling.interval(at: 10, activity: true, subscribed: true) == 0.25)
@@ -78,7 +90,12 @@ enum WindowInventoryChecks {
         precondition(visibleIDs() == [oldID, mainID])
         wake.reconcile([main], unreachable: [], at: 300, running: [50, 51], surviving: [native])
         precondition(visibleIDs() == [mainID] && wake.identity(for: oldID) == nil)
+        precondition(wake.restoreCandidates(for: [51]) == [browser])
+        var recovered = wake
+        recovered.reconcile([main, observe(browser, minimized: true)], unreachable: [], at: 301, running: [50, 51])
+        precondition(recovered.id(for: browser) == oldID)
         wake.reconcile([main], unreachable: [], at: 305.5, running: [50, 51], surviving: [native])
+        precondition(wake.restoreCandidates(for: [51]).isEmpty)
         precondition(wake.pendingPreviewIDs.isEmpty && visibleIDs() == [mainID])
         wake.reconcile([main, observe(browser)], unreachable: [], at: 306)
         precondition(visibleIDs() == [wake.id(for: browser)!, mainID] && wake.id(for: browser) != oldID)
