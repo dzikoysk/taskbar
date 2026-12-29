@@ -26,8 +26,50 @@ enum MixerChecks {
         precondition(MixerApplication.applicationURL(for: 0) == nil)
     }
 
+    @MainActor private static func checkPlayback() {
+        let radio = MediaSession(id: "local.radio", name: "Radio", track: ProviderTrack(title: "Radio", playing: true))
+        let spotify = MediaSession(id: "builtin.spotify", name: "Spotify", track: ProviderTrack(playing: true, controls: [.playPause]))
+        let suite = "media-test." + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        precondition(PlayerStyle.TextOrder.initial(in: defaults) == .artistFirst)
+        defaults.set(false, forKey: "mediaArtist")
+        precondition(PlayerStyle.TextOrder.initial(in: defaults) == .title)
+        defaults.set(true, forKey: "mediaArtist")
+        precondition(PlayerStyle.TextOrder.initial(in: defaults) == .artistFirst)
+        var song = radio
+        precondition(song.label(order: .titleFirst) == "Radio")
+        song.track.artist = "Artist"
+        precondition(song.label(order: .title) == "Radio")
+        precondition(song.label(order: .artistFirst) == "Artist · Radio")
+        precondition(song.label(order: .titleFirst) == "Radio · Artist")
+        let preferences = MediaPreferences(store: defaults)
+        let plugin = MediaSession(id: "local.test", name: "Test", track: ProviderTrack(playing: true, controls: [.playPause]))
+        precondition(preferences.sorted(["local.Z", "local.A"]) == ["local.A", "local.Z"])
+        let sources = [radio, plugin, spotify]
+        let available = Set(sources.map(\.id))
+        precondition(MediaSession.ranked(sources, by: preferences, available: available).first == spotify)
+        preferences.reorder([plugin.id, radio.id, spotify.id])
+        precondition(MediaSession.ranked(sources, by: preferences, available: available).first == plugin)
+        preferences.togglePin(spotify.id)
+        precondition(MediaSession.ranked(sources, by: MediaPreferences(store: defaults), available: available) == [spotify])
+        precondition(MediaSession.ranked([radio], by: preferences, available: available).isEmpty)
+        precondition(MediaSession.ranked([radio], by: preferences, available: [radio.id]) == [radio])
+        preferences.togglePin(radio.id)
+        precondition(MediaSession.ranked(sources, by: preferences, available: available) == [radio, spotify])
+        defaults.set(["browsers", "com.spotify.client"], forKey: "mediaPriority")
+        defaults.set(["browsers"], forKey: "mediaPins")
+        let upgraded = MediaPreferences(store: defaults)
+        precondition(upgraded.sorted(Array(available)).first == spotify.id)
+        precondition(MediaSession.ranked(sources, by: upgraded, available: available).first == spotify)
+        var paused = spotify
+        paused.track = ProviderTrack(playing: false)
+        precondition(MediaSession.ranked([paused, radio], by: preferences, available: available).first == radio)
+    }
+
     @MainActor static func main() throws {
         try checkBrowserHelper()
+        checkPlayback()
         let builtin = MixerDevice(uid: "internal", object: 1, name: "Mac", side: .input, exclusive: true, builtIn: true)
         let usb = MixerDevice(uid: "usb", object: 2, name: "USB", side: .input, exclusive: false, builtIn: false)
         let headset = MixerDevice(uid: "bt", object: 3, name: "BT", side: .input, exclusive: true, builtIn: false)

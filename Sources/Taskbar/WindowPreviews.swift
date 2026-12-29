@@ -13,11 +13,13 @@ final class WindowPreviews {
     func isShowing(on screen: NSScreen?) -> Bool {
         panel?.isVisible == true && panel?.screen == screen
     }
+    private var mediaObserver: AnyCancellable?
     private var menuObserver: AnyCancellable?
     private var windowObserver: AnyCancellable?
     private var preferenceObserver: AnyCancellable?
     private var retryTimer: AnyCancellable?
     private let store: WindowStore
+    private let extensions: ExtensionStore
     private lazy var cache = PreviewCache { [weak self] window, previous in
         await self?.capture(window, previousID: previous)
     }
@@ -29,8 +31,14 @@ final class WindowPreviews {
     private var captureWasAllowed = false
     private var panelShowsImage = false
 
-    init(store: WindowStore) {
+    init(store: WindowStore, extensions: ExtensionStore) {
+        self.extensions = extensions
         self.store = store
+        mediaObserver = extensions.$plugins
+            .map { $0.compactMapValues(\.mediaTarget) }
+            .removeDuplicates()
+            .dropFirst()
+            .sink { [weak self] _ in self?.dismiss() }
         menuObserver = NotificationCenter.default.publisher(for: NSMenu.didBeginTrackingNotification)
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in self?.dismiss() }
@@ -187,8 +195,10 @@ final class WindowPreviews {
         anchor: CGFloat, above shelf: NSPanel, canRestore: Bool = false
     ) {
         guard let usable = shelf.screen?.visibleFrame else { return }
-        let hasMedia = SpotifyControls.isAvailable(for: window.pid)
-        let size = CGSize(width: min(268, usable.width), height: (image == nil ? 64 : 184) + (hasMedia ? 50 : 0))
+        let media = NSRunningApplication(processIdentifier: window.pid)?.bundleIdentifier.flatMap { bundle in
+            extensions.installed.compactMap(\.mediaTarget).first { $0.bundleID == bundle }
+        }.map { MediaControls(destination: .desktop(window.pid, $0)) }
+        let size = CGSize(width: min(268, usable.width), height: (image == nil ? 64 : 184) + (media == nil ? 0 : 50))
         let left = min(max(anchor - size.width / 2, usable.minX), usable.maxX - size.width)
         let bottom = BarLayout.popupY(for: shelf.frame, in: usable, height: size.height)
         let frame = CGRect(x: left, y: bottom, width: size.width, height: size.height)
@@ -210,7 +220,7 @@ final class WindowPreviews {
         }
         let content = WindowPreviewCard(title: window.title, icon: icon, image: image,
             showingSavedPreview: showingSavedPreview, detail: detail, canRestore: canRestore,
-            mediaPID: hasMedia ? window.pid : nil, raiseWindow: raiseWindow, closeWindow: { [weak self] in
+            media: media, raiseWindow: raiseWindow, closeWindow: { [weak self] in
                 self?.store.close(window)
                 self?.dismiss()
             })
@@ -283,7 +293,7 @@ struct WindowPreviewCard: View {
     let showingSavedPreview: Bool
     let detail: String
     let canRestore: Bool
-    let mediaPID: pid_t?
+    let media: MediaControls?
     let raiseWindow: () -> Void
     let closeWindow: () -> Void
 
@@ -325,7 +335,7 @@ struct WindowPreviewCard: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Show \(title)")
-            if let mediaPID { SpotifyControls(pid: mediaPID) }
+            media
         }
     }
 }

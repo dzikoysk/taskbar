@@ -39,6 +39,7 @@
       <a href="#slots">Window numbers</a>
       <a href="#launcher">Launcher and pins</a>
       <a href="#files">Files</a>
+      <a href="#media">Media player</a>
       <a href="#mixer">Audio mixer</a>
       <a href="#customize">Appearance and app rules</a>
       <a href="#presentation">Presentation Mode</a>
@@ -87,7 +88,7 @@ open dist/Taskbar.app</code></pre></div>
         <p>The optional badge shows the next timed event’s title and countdown, starting 15 minutes ahead by default. Click the badge to preview the meeting. <strong>Close</strong> keeps the scheduled alert. <strong>Skip reminder</strong> or a successful <strong>Join</strong> silences this occurrence in Taskbar for the current session. Neither changes your RSVP.</p>
         <p>Enable <strong>Open popup at start</strong> to keep the meeting visible until you click <strong>Join</strong> or <strong>Close</strong>, or the event ends. Simultaneous events appear one at a time. Presentation Mode hides the agenda, badge and popup.</p>
         <h3>Automation</h3>
-        <p>The first time you use a Spotify playback control, macOS may ask to let Taskbar control Spotify. This is optional. Read the <a href="https://github.com/dzikoysk/taskbar/blob/main/SECURITY.md">privacy guide</a> for details about local data and permissions.</p>
+        <p>The first time you use a playback control for Spotify, macOS may ask to let Taskbar control that app. This is optional. Read the <a href="https://github.com/dzikoysk/taskbar/blob/main/SECURITY.md">privacy guide</a> for details about local data and permissions.</p>
       </section>
       <section id="windows">
         <h2>Window controls</h2>
@@ -191,6 +192,26 @@ open dist/Taskbar.app</code></pre></div>
         <p>Files remembers trusted paths across restarts. Hover over a badge for staging details or folder counts. Click the branch to refresh. To revoke trust, right-click a row and choose <strong>Git → Forget Repository Trust</strong>. If Git is missing, check that <strong>Extension menus</strong> is visible for that item type in <a href="#file-menus">Context Menu</a>.</p>
       </section>
 
+      <section id="media">
+        <h2>Media player</h2>
+        <p>Click anywhere in the player outside the controls to bring the app forward. Click again to minimize its focused window. Use the arrow to switch sources. Spotify sends track details with its next playback update.</p>
+        <p>In <strong>Settings → Layout → Media player</strong>, choose Artist + title (default), Title + artist or Title. Place the text left, right, above or below the controls. Set a fixed title width to keep the buttons in place when tracks change.</p>
+        <p>The player starts before pinned shortcuts with a cover beside the text and a fixed 128-point title width. Put the icon first or last, hide it, or use a monochrome or full-color logo. The default follows pinned icon settings. Turn on <strong>Keep icon next to title</strong> to align short titles with the icon, even with a fixed title width. Album covers are optional and load from the provider’s image host when available.</p>
+        <p>To replace a desktop player’s window button, keep its icon or title visible and enable <strong>Hide the player’s window button</strong>. Taskbar keeps browser windows and players with multiple windows in the window list.</p>
+        <p>Turn off <strong>Show playback controls</strong> to keep the cover, track details and heart while using keyboard shortcuts for playback. <strong>Monochrome</strong> also displays album covers in grayscale.</p>
+        <p>Enable <strong>Accent liked songs</strong> to color the filled heart with the taskbar accent. Turn off <strong>Show Spotify likes</strong> to hide the heart and stop library checks without disconnecting Spotify.</p>
+        <p>To save songs with the heart, open <strong>Settings → Extensions → Spotify → Options</strong>. Playback and covers work without signing in.</p>
+        <ol>
+          <li>Create a personal Web API app in the <a href="https://developer.spotify.com/dashboard">Spotify Developer Dashboard</a>. Spotify requires Premium for the app owner and limits <a href="https://developer.spotify.com/personal/documentation/web-api/concepts/access-tiers">personal access</a> to the owner and invited users.</li>
+          <li>Save <code>io.taskbar.spotify://callback</code> as a redirect URI. Copy the Client ID into Taskbar. Keep the Client Secret private.</li>
+          <li>Click <strong>Connect Spotify</strong> and allow library access. If you connected before saved status was available, click <strong>Reconnect Spotify</strong> to grant read access.</li>
+        </ol>
+        <p>Taskbar checks whether the current track is in Liked Songs when the song changes. Click an empty heart to save it or a filled heart to remove it. If the check fails, click the warning icon to retry. <strong>Disconnect</strong> removes local credentials. To revoke access at Spotify, visit <a href="https://www.spotify.com/account/apps/">Manage apps</a>.</p>
+        <p>Drag sources into priority order. Spotify comes first by default. Active sources take precedence over paused ones. Pin Spotify alone to hide all other sources, or unpin everything to allow all sources again.</p>
+        <p>Spotify is the only bundled player. You can install other media extensions. Browser audio stays in the audio mixer.</p>
+        <p>The player appears on the main display by default and hides in Presentation Mode. Choose <strong>Settings → Appearance → Media player</strong> to change displays or hide it. Use <strong>Layout</strong> to move it.</p>
+      </section>
+
       <section id="mixer">
         <h2>Audio mixer</h2>
         <p>Click the speaker on the bar and open <strong>Applications</strong>. Use <strong>General</strong> for overall volume. Apps appear below it as they play audio. Drag an app’s slider or click its speaker to mute it. Taskbar saves each level. To stop processing an app’s audio, unmute it and set it to 100%.</p>
@@ -274,6 +295,7 @@ open dist/Taskbar.app</code></pre></div>
       </section>
       <section id="usage">
         <h2>Built-in extensions</h2>
+        <p>Spotify is enabled by default. In <strong>Settings → Extensions</strong>, choose <strong>Show Source</strong> to inspect the provider or turn it off to remove its player and window preview controls. To keep only one source on the bar, <a href="#media">pin it in Layout</a>.</p>
         <p>Taskbar includes usage indicators for Codex and Claude. Enable either one in <strong>Settings → Extensions</strong>. Both are off on fresh installs. Hover over the percentage to see the usage period. A dash means no current reading is available.</p>
         <h3>Codex</h3>
         <p>Taskbar runs the signed-in Codex CLI about every two minutes. It checks <code>~/.local/bin/codex</code>, <code>/opt/homebrew/bin/codex</code>, <code>/usr/local/bin/codex</code>, <code>/usr/bin/codex</code> and <code>/bin/codex</code> in that order. Only enable this if you trust the installed CLI. It may contact OpenAI using your account.</p>
@@ -429,7 +451,7 @@ taskbar.extension({
 })</code></pre></div>
           </details>
           <h4>Layout and visibility</h4>
-          <p>In <strong>Settings → Layout</strong>, drag controls above Windows to place them on the left or below it to place them on the right. Show Desktop stays at the far right. In an extension's options, choose <strong>All displays</strong> to repeat it across monitors. Local extensions can also opt into Presentation Mode. Hidden extensions keep running.</p>
+          <p>In <strong>Settings → Layout</strong>, drag controls above Windows to place them on the left or below it to place them on the right. Show Desktop stays at the far right. Only enabled extensions with a visible button appear in Control order. For example, Git appears when it shows a branch on the bar. In an extension's options, choose <strong>All displays</strong> to repeat it across monitors. Local extensions can also opt into Presentation Mode. Hidden extensions keep running.</p>
         </div>
         <div id="extension-agents">
           <h3>Build with an agent</h3>
@@ -451,6 +473,8 @@ Edit index.js and declare the access you use. Explain how to test the result. Le
           <h3>Example projects</h3>
           <p>Copy a <code>.taskbar</code> folder from <a href="https://github.com/dzikoysk/taskbar/tree/main/Examples/Extensions">Examples/Extensions</a> into your extensions directory. Check the API against your installed version before enabling it.</p>
           <dl>
+            <dt><a href="https://github.com/dzikoysk/taskbar/blob/main/Examples/Extensions/VLC.taskbar/index.js">VLC media source ↗</a></dt>
+            <dd>Use <code>media:provide</code> to return a track to the shared player. Listen for app audio activity or a named distributed notification, then handle playback actions in <code>onAction</code>. See the <a href="https://github.com/dzikoysk/taskbar/blob/main/Resources/Extensions/README.md#provide-a-media-source">provider guide</a>.</dd>
             <dt><a href="https://github.com/dzikoysk/taskbar/blob/main/Examples/Extensions/Calendar.taskbar/index.js">Month &amp; agenda ↗</a></dt>
             <dd>Build a seven-column grid, browse months and open meeting links. Calendar access covers every calendar Taskbar can read.</dd>
             <dt><a href="https://github.com/dzikoysk/taskbar/blob/main/Examples/Extensions/Files.taskbar/index.js">Download browser ↗</a></dt>
@@ -458,8 +482,9 @@ Edit index.js and declare the access you use. Explain how to test the result. Le
             <dt><a href="https://github.com/dzikoysk/taskbar/blob/main/Examples/Extensions/Git.taskbar/index.js">Git in Files ↗</a></dt>
             <dd>Files shows the branch automatically. Click Trust Repository below the path to remember that path across restarts and show file badges and change counts. To revoke trust, right-click a file and choose Git → Forget Repository Trust. In Files, click the branch to refresh status or right-click a file to copy its relative path. Enable the tray option to see the branch on Taskbar too.</dd>
             <dt><a href="https://github.com/dzikoysk/taskbar/blob/main/Examples/Extensions/Credits.taskbar/index.js">AI usage ↗</a></dt>
-            <dd>Combine Codex usage with an OpenRouter balance. Enter the API key in <strong>Options and console</strong> and apply settings.</dd>
+            <dd>Combine Codex usage with an OpenRouter balance. Enter the API key in <strong>Options</strong> and apply settings.</dd>
           </dl>
+          <p>The <a href="https://github.com/dzikoysk/taskbar/blob/main/Resources/Extensions/spotify.js">Spotify</a> script uses <code>taskbar.media.desktopPlayer()</code> to connect a desktop app to the player and window previews.</p>
           <p>The bundled <a href="https://github.com/dzikoysk/taskbar/blob/main/Resources/Extensions/codex.js">Codex</a> and <a href="https://github.com/dzikoysk/taskbar/blob/main/Resources/Extensions/claude.js">Claude</a> scripts show how to read a CLI, watch files and receive JSON through a hook.</p>
         </div>
         <div id="api">
@@ -498,7 +523,7 @@ Edit index.js and declare the access you use. Explain how to test the result. Le
           <p>Give every action a unique ID. Row menus pass the clicked path, which can differ from the selection. Toolbar and notice buttons pass <code>null</code>. A Files action can show the terminal but cannot type into it.</p>
           <p>Use <code>toolbar.placement: "path"</code> for a branch label beside the folder, <code>decorations</code> for file badges and <code>notice</code> for a prompt. The <a href="https://github.com/dzikoysk/taskbar/tree/main/Examples/Extensions/Git.taskbar">Git example</a> also adds a preview and sidebar shortcut.</p>
           <h4>Send an authenticated request</h4>
-          <p>This example reads your OpenRouter balance every five minutes. Set the key in <strong>Options and console</strong>. The script sends it in the Authorization header and displays the balance on the bar.</p>
+          <p>This example reads your OpenRouter balance every five minutes. Set the key in <strong>Options</strong>. The script sends it in the Authorization header and displays the balance on the bar.</p>
           <div class="code javascript"><pre><code>taskbar.extension({
   name: "OpenRouter balance",
   refresh: "5m",
@@ -540,7 +565,7 @@ Edit index.js and declare the access you use. Explain how to test the result. Le
           <h3>Testing and sharing</h3>
           <p>Each run starts a fresh JavaScriptCore process with an eight-second limit, or twenty seconds with process access. Save state between runs with <code>taskbar.storage</code>.</p>
           <p>Use <strong>Show Source</strong> to inspect any extension. To adapt a built-in, save a copy under a new filename in your extensions folder.</p>
-          <p>Open <strong>Options and console</strong> to see errors and the last 20 log messages. Compare <strong>Requested</strong> and <strong>Observed</strong> after exercising each action. A crash or timeout can leave gaps.</p>
+          <p>Select an extension on the left. Errors appear above its options. Expand <strong>Console</strong> for the last 20 log messages and <strong>Permissions</strong> for access details. Compare <strong>Requested</strong> and <strong>Observed</strong> after exercising each action. A crash or timeout can leave gaps.</p>
           <p>Share the whole project folder. Recipients can inspect it before enabling. To remove an extension, choose <strong>Move to Trash</strong>. Clear any secret fields and apply settings first if you want to delete its saved keys. To restore a project, put it back in its original location and enable it again. Settings and stored data are kept, but layout and visibility reset.</p>
           <a class="back" href="#main">Back to top ↑</a>
         </div>

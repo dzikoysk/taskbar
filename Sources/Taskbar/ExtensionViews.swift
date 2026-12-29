@@ -86,13 +86,30 @@ struct LayoutSettings: View {
 
     @ObservedObject var store: ExtensionStore
     @ObservedObject var catalog: AppCatalog
-    @State var editingPins = false
+    private enum Section { case controls, pins, media }
+    @State private var section = Section.controls
+    @ObservedObject private var media = MediaPreferences.shared
+    private var editingPins: Bool { section == .pins }
+    private var editingMedia: Bool { section == .media }
 
-    private var order: [String] { editingPins ? catalog.pinnedApps.map(\.id) : store.order }
+    private var order: [String] {
+        if editingMedia { return media.sorted(Array(store.mediaSources)) }
+        if editingPins { return catalog.pinnedApps.map(\.id) }
+        return store.layoutControls
+    }
 
     private func move(_ indices: IndexSet, to target: Int) {
-        if editingPins { catalog.movePins(indices, to: target) }
-        else { store.move(indices, to: target) }
+        if editingMedia {
+            var next = order
+            next.move(fromOffsets: indices, toOffset: target)
+            media.reorder(next)
+        } else if editingPins { catalog.movePins(indices, to: target) }
+        else {
+            let visible = order
+            let rows = IndexSet(indices.compactMap { store.order.firstIndex(of: visible[$0]) })
+            let before = target < visible.count ? store.order.firstIndex(of: visible[target]) : nil
+            store.move(rows, to: before ?? store.order.count)
+        }
     }
 
     let manage: () -> Void
@@ -101,9 +118,10 @@ struct LayoutSettings: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Picker("Layout", selection: $editingPins) {
-                    Text("Control order").tag(false)
-                    Text("Pinned icons").tag(true)
+                Picker("Layout", selection: $section) {
+                    Text("Control order").tag(Section.controls)
+                    Text("Pinned icons").tag(Section.pins)
+                    Text("Media player").tag(Section.media)
                 }
                 .labelsHidden().pickerStyle(.segmented).fixedSize()
                 Spacer()
@@ -112,12 +130,69 @@ struct LayoutSettings: View {
                         .toggleStyle(.switch).controlSize(.small)
                 }
             }
-            Text(editingPins
+            if editingMedia {
+                Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 10) {
+                    GridRow {
+                        Toggle("Show title", isOn: options.$mediaShowTitle)
+                        Picker("Text", selection: options.$mediaTextOrder) {
+                            ForEach(PlayerStyle.TextOrder.allCases, id: \.self) { order in
+                                Text(order.rawValue).tag(order)
+                            }
+                        }
+                        .labelsHidden().disabled(!options.mediaShowTitle)
+                        Picker("Position", selection: options.$mediaPosition) {
+                            ForEach(PlayerStyle.Position.allCases, id: \.self) { position in
+                                Text(position.rawValue.capitalized).tag(position)
+                            }
+                        }
+                        .pickerStyle(.segmented).labelsHidden().disabled(!options.mediaShowTitle)
+                    }
+                    GridRow {
+                        Text("Player icon")
+                        Picker("Player icon", selection: options.$mediaIcon) {
+                            Text("Match pinned icons").tag(BarOptions.MediaIcon.automatic)
+                            Text("Full color").tag(BarOptions.MediaIcon.color)
+                            Text("Monochrome").tag(BarOptions.MediaIcon.monochrome)
+                            Text("Hidden").tag(BarOptions.MediaIcon.hidden)
+                        }.labelsHidden()
+                        Picker("Icon position", selection: options.$mediaIconLast) {
+                            Text("First").tag(false)
+                            Text("Last").tag(true)
+                        }.labelsHidden().pickerStyle(.segmented).disabled(options.mediaIcon == .hidden)
+                    }
+                    GridRow {
+                        Toggle("Fixed title width", isOn: options.$mediaFixedWidth)
+                            .disabled(!options.mediaShowTitle)
+                        Stepper("\(options.mediaTitleWidth) pt", value: options.$mediaTitleWidth, in: 60...400, step: 4)
+                            .disabled(!options.mediaShowTitle || !options.mediaFixedWidth)
+                        Toggle("Use album cover when available", isOn: options.$mediaCover)
+                            .disabled(options.mediaIcon == .hidden)
+                            .help("Downloads artwork from the provider’s image host.")
+                    }
+                    GridRow {
+                        Toggle("Keep icon next to title", isOn: options.$mediaAttachIcon)
+                            .disabled(!options.mediaShowTitle || options.mediaIcon == .hidden)
+                            .gridCellColumns(2)
+                        Toggle("Show playback controls", isOn: options.$mediaShowPlayback)
+                            .help("Show previous, play or pause, and next on the taskbar.")
+                    }
+                    if store.mediaSources.contains(SpotifyAccount.plugin) {
+                        GridRow { SpotifyLikes(store: store) }
+                    }
+                }
+                Toggle("Hide the player’s window button while its widget is visible", isOn: options.$mediaReplaceWindow)
+                    .disabled(!options.canReplacePlayerWindow)
+                    .help("Applies to desktop players with a single window. Browser windows stay visible.")
+                Divider()
+            }
+            Text(editingMedia
+                 ? "Drag to set playback priority. Pin sources to show only those sources."
+                 : editingPins
                  ? "Drag icons to reorder them. Choose Default to follow the setting above."
                  : "Drag controls above Windows to put them on the left, or below it to put them on the right.")
                 .foregroundStyle(.secondary)
             let pins = editingPins ? catalog.pinnedApps : []
-            let rows = editingPins ? pins.map(\.id) : store.order
+            let rows = order
             List {
                 ForEach(rows, id: \.self) { id in
                     HStack(spacing: 10) {
@@ -126,7 +201,10 @@ struct LayoutSettings: View {
                             .contentShape(Rectangle())
                             .highPriorityGesture(reorder(id))
                         let pin = pins.first { $0.id == id }
-                        if let pin {
+                        if editingMedia {
+                            Text(store.plugins[id]?.name ?? id)
+                                .lineLimit(1)
+                        } else if let pin {
                             Image(nsImage: pin.icon).resizable().frame(width: 20, height: 20)
                             Text(pin.name).lineLimit(1)
                         } else {
@@ -144,7 +222,16 @@ struct LayoutSettings: View {
                             Button { move([index], to: index + 2) } label: { Image(systemName: "chevron.down") }
                                 .disabled(index + 1 == rows.count).accessibilityLabel("Move down")
                         }
-                        if let pin {
+                        if editingMedia {
+                            let pinned = media.pins.contains(id)
+                            Button { media.togglePin(id) } label: {
+                                Image(systemName: pinned ? "pin.fill" : "pin")
+                                    .foregroundStyle(pinned ? Color.accentColor : Color.secondary)
+                                    .frame(width: 28, height: 24)
+                            }
+                            .help(pinned ? "Unpin source" : "Pin source")
+                            .accessibilityLabel(pinned ? "Unpin source" : "Pin source")
+                        } else if let pin {
                             let transparent = catalog.transparentPins[id] ?? options.monochromePins
                             Menu {
                                 TrayLogoActions(app: pin, catalog: catalog)
@@ -177,9 +264,12 @@ struct LayoutSettings: View {
             }
             .listStyle(.bordered)
             .overlay {
-                if editingPins && order.isEmpty { Text("No pinned icons").foregroundStyle(.secondary) }
+                if editingPins && rows.isEmpty { Text("No pinned icons").foregroundStyle(.secondary) }
+                if editingMedia && rows.isEmpty {
+                    Text("Enable a media provider in Extensions.").foregroundStyle(.secondary)
+                }
             }
-            if !editingPins {
+            if section == .controls {
                 HStack {
                     Text("Show Desktop at the far right")
                     Spacer()
@@ -194,6 +284,7 @@ struct LayoutSettings: View {
             switch id {
             case "launcher": options.launcher.picker("Applications button")
             case "pins": options.pins.picker("Pinned shortcuts")
+            case "media": options.media.picker("Media player")
             case "sound": options.sound.picker("Audio mixer")
             case "clock": options.clock.picker("Clock and calendar")
             case "windows": options.windowDisplayPicker
@@ -241,6 +332,8 @@ struct ExtensionSettings: View {
     @ObservedObject var store: ExtensionStore
     @State private var source: InstalledExtension?
     @State private var creating = false
+    @State private var selection: String?
+    @State private var drafts: [String: [String: String]] = [:]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -267,18 +360,44 @@ struct ExtensionSettings: View {
                 }
                 .fixedSize()
             }
-            Text("Only enable scripts you trust. Review privileged access before enabling. Standard HTTPS and storage access are informational. Observed access covers Taskbar APIs from completed runs since the last reload. Crashes and timeouts can leave gaps.")
-                .foregroundStyle(.secondary).font(.callout).fixedSize(horizontal: false, vertical: true)
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    ForEach(store.installed) { plugin in
-                        ExtensionRow(plugin: plugin, store: store) { source = plugin }
-                        Divider()
+            let plugins = store.installed
+            let selected = plugins.first { $0.id == selection } ?? plugins.first
+            HStack(spacing: 0) {
+                List(selection: Binding(get: { selected?.id }, set: { selection = $0 })) {
+                    ForEach(plugins) { plugin in
+                        HStack(spacing: 6) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(plugin.name).lineLimit(1).fontWeight(.medium)
+                                Text(plugin.error != nil ? "Error" : plugin.builtIn ? "Built-in" : "Local")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer(minLength: 0)
+                            ExtensionToggle(plugin: plugin, store: store)
+                        }
+                        .padding(.vertical, 4)
+                        .contentShape(Rectangle())
+                        .tag(plugin.id)
+                        .help(plugin.name)
                     }
                 }
-                .padding(.horizontal, 12)
+                .listStyle(.inset)
+                .frame(width: 190)
+                Divider()
+                if let selected {
+                    ExtensionDetails(plugin: selected, store: store, showSource: { source = selected },
+                        fields: Binding(get: { drafts[selected.id] ?? store.settings(selected.id) },
+                                        set: { drafts[selected.id] = $0 }))
+                        .id(selected.id)
+                } else {
+                    ContentUnavailableView("No extensions", systemImage: "puzzlepiece.extension")
+                }
             }
-            .background(.background, in: RoundedRectangle(cornerRadius: 9))
+            .background(.background)
+            .clipShape(RoundedRectangle(cornerRadius: 9))
+            .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(.quaternary))
+            .onChange(of: plugins.map(\.id)) { _, ids in
+                drafts = drafts.filter { ids.contains($0.key) }
+            }
             if let message = store.message {
                 HStack {
                     Text(message).font(.callout).textSelection(.enabled)
@@ -290,7 +409,7 @@ struct ExtensionSettings: View {
         .sheet(item: $source) { plugin in
             ExtensionSourceView(plugin: plugin)
         }
-        .sheet(isPresented: $creating) { NewExtensionView(store: store) }
+        .sheet(isPresented: $creating) { NewExtensionView(selection: $selection, store: store) }
     }
 
     private func copy(_ success: String, text: () throws -> String) {
@@ -303,6 +422,7 @@ struct ExtensionSettings: View {
 }
 
 private struct NewExtensionView: View {
+    @Binding var selection: String?
     let store: ExtensionStore
     @Environment(\.dismiss) private var dismiss
     @State private var name = ""
@@ -325,6 +445,7 @@ private struct NewExtensionView: View {
                 Button("Create Extension") {
                     do {
                         let folder = try store.createProject(named: name)
+                        selection = "local." + folder.lastPathComponent + "/index.js"
                         dismiss()
                         store.openFolder(folder)
                     } catch { self.error = error.localizedDescription }
@@ -372,20 +493,18 @@ private struct ExtensionSourceView: View {
     }
 }
 
-private struct ExtensionRow: View {
+private struct ExtensionDetails: View {
     let plugin: InstalledExtension
     let store: ExtensionStore
     let showSource: () -> Void
-    @State private var fields: [String: String] = [:]
+    @Binding var fields: [String: String]
     @State private var saving = false
     @State private var removal: ExtensionStore.Removal?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text(plugin.name).font(.headline).lineLimit(1)
-                Text(plugin.builtIn ? "Built-in" : plugin.fileLabel)
-                    .foregroundStyle(.secondary).font(.callout).lineLimit(1)
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 10) {
+                Text(plugin.name).font(.title3.bold()).lineLimit(1).help(plugin.name)
                 Spacer()
                 Button("Show Source", action: showSource).controlSize(.small)
                 if !plugin.builtIn {
@@ -398,33 +517,43 @@ private struct ExtensionRow: View {
                 }
                 Button { store.refresh(plugin.id) } label: { Image(systemName: "arrow.clockwise") }
                     .help("Reload \(plugin.name)").buttonStyle(.borderless)
-                ExtensionToggle(plugin: plugin, store: store)
             }
-            if let manifest = plugin.manifest {
-                if !manifest.description.isEmpty { Text(manifest.description).font(.callout) }
-                access("Requested", manifest.permissions)
-                access("Observed", plugin.observed.sorted())
-                if !plugin.undeclared.isEmpty {
-                    access("Undeclared", plugin.undeclared.sorted()).foregroundStyle(.orange)
-                }
-            }
-            if let error = plugin.error {
-                Text(verbatim: error).foregroundStyle(.red).font(.callout).textSelection(.enabled)
-            }
-            DisclosureGroup("Options and console") {
-                VStack(alignment: .leading, spacing: 9) {
-                    HStack {
-                        if !plugin.builtIn {
+            .padding(14)
+            Divider()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    if !plugin.builtIn {
+                        HStack {
+                            Text(plugin.fileLabel).lineLimit(1).truncationMode(.middle).help(plugin.fileLabel)
+                            Spacer()
                             Button("Open Folder") { store.openFolder(plugin.file.deletingLastPathComponent()) }
+                                .controlSize(.small)
                         }
-                        if let author = plugin.manifest?.author, !author.isEmpty { Text(verbatim: author) }
-                        Spacer()
-                        Toggle("All displays", isOn: Binding(get: { plugin.allDisplays },
-                            set: { store.setDisplays($0, id: plugin.id) }))
-                        if !plugin.builtIn {
-                            Toggle("Presentation Mode", isOn: Binding(get: { plugin.present },
-                                set: { store.setPresented($0, id: plugin.id) }))
+                        .foregroundStyle(.secondary)
+                    }
+                    if let manifest = plugin.manifest {
+                        if !manifest.author.isEmpty { Text(manifest.author).foregroundStyle(.secondary) }
+                        if !manifest.description.isEmpty { Text(manifest.description) }
+                    }
+                    if let error = plugin.error {
+                        Text(verbatim: error).foregroundStyle(.red).textSelection(.enabled)
+                    }
+                    Divider()
+                    Text("Options").font(.headline)
+                    if plugin.providesMedia {
+                        Text("Customize playback in Layout → Media player.").foregroundStyle(.secondary)
+                    } else {
+                        HStack {
+                            Toggle("All displays", isOn: Binding(get: { plugin.allDisplays },
+                                set: { store.setDisplays($0, id: plugin.id) }))
+                            if !plugin.builtIn {
+                                Toggle("Presentation Mode", isOn: Binding(get: { plugin.present },
+                                    set: { store.setPresented($0, id: plugin.id) }))
+                            }
                         }
+                    }
+                    if plugin.id == SpotifyAccount.plugin {
+                        SpotifyConnection(store: store, enabled: plugin.enabled)
                     }
                     if let manifest = plugin.manifest, !manifest.fields.isEmpty {
                         ForEach(manifest.fields.keys.sorted(), id: \.self) { key in
@@ -440,17 +569,33 @@ private struct ExtensionRow: View {
                             }
                         }.disabled(saving)
                     }
-                    Text(verbatim: plugin.log.isEmpty ? "No console output" : plugin.log.joined(separator: "\n"))
-                        .font(.system(.caption, design: .monospaced)).textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading).padding(8)
-                        .background(.quaternary, in: RoundedRectangle(cornerRadius: 6))
+                    Divider()
+                    if !plugin.undeclared.isEmpty {
+                        access("Undeclared", plugin.undeclared.sorted()).foregroundStyle(.orange)
+                    }
+                    DisclosureGroup("Permissions") {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("Only enable scripts you trust. HTTPS and storage permissions are informational.")
+                            access("Requested", plugin.manifest?.permissions ?? [])
+                            access("Observed", plugin.observed.sorted())
+                            Text("Observed access covers completed runs since the last reload. Crashes and timeouts can leave gaps.")
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.top, 6)
+                    }
+                    Divider()
+                    DisclosureGroup("Console") {
+                        Text(verbatim: plugin.log.isEmpty ? "No console output" : plugin.log.joined(separator: "\n"))
+                            .font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading).padding(8)
+                            .background(.quaternary, in: RoundedRectangle(cornerRadius: 6))
+                    }
                 }
-                .onAppear { fields = store.settings(plugin.id) }
-                .padding(.top, 6)
+                .font(.callout)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(14)
             }
-            .font(.callout)
         }
-        .padding(.vertical, 13)
         .alert(item: $removal) { item in
             let name = item.target.lastPathComponent
             let detail = item.isProject
@@ -491,7 +636,7 @@ private struct ExtensionRow: View {
     private func access(_ title: String, _ values: [String]) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
             Text(title).foregroundStyle(.secondary).frame(width: 86, alignment: .leading)
-            Text(verbatim: values.isEmpty ? "None" : values.joined(separator: ", ")).textSelection(.enabled)
+            Text(verbatim: values.isEmpty ? "None" : values.joined(separator: "\n")).textSelection(.enabled)
         }
         .font(.callout)
     }

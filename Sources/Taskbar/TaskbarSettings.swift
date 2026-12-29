@@ -119,6 +119,29 @@ struct BarOptions: DynamicProperty {
     var pins = ControlPlacement("showPins")
     @AppStorage("monochromePins") var monochromePins = false
     var files = ControlPlacement("showFiles")
+    var media = ControlPlacement("showMedia")
+    @AppStorage("mediaShowTitle") var mediaShowTitle = true
+    enum MediaIcon: String { case automatic, color, monochrome, hidden }
+    @AppStorage("mediaIcon") var mediaIcon = MediaIcon.automatic
+    @AppStorage("mediaTextOrder") var mediaTextOrder = PlayerStyle.TextOrder.initial(in: .standard)
+    @AppStorage("mediaPosition") var mediaPosition = PlayerStyle.Position.left
+    @AppStorage("mediaIconLast") var mediaIconLast = false
+    @AppStorage("mediaFixedWidth") var mediaFixedWidth = true
+    @AppStorage("mediaTitleWidth") var mediaTitleWidth = 128
+    @AppStorage("mediaAttachIcon") var mediaAttachIcon = true
+    @AppStorage("mediaShowPlayback") var mediaShowPlayback = true
+    @AppStorage("spotifyAccentLikes") var accentLikes = false
+    @AppStorage("mediaCover") var mediaCover = true
+    @AppStorage("mediaReplaceWindow") var mediaReplaceWindow = false
+    var canReplacePlayerWindow: Bool { mediaShowTitle || mediaIcon != .hidden }
+
+    var playerStyle: PlayerStyle {
+        PlayerStyle(showTitle: mediaShowTitle, text: mediaTextOrder, position: mediaPosition,
+                    width: mediaFixedWidth ? CGFloat(max(60, min(400, mediaTitleWidth))) : nil,
+                    iconLast: mediaIconLast, showIcon: mediaIcon != .hidden,
+                    cover: mediaCover, attachIcon: mediaAttachIcon, showPlayback: mediaShowPlayback,
+                    monochrome: mediaIcon == .monochrome, accentLikes: accentLikes)
+    }
     var sound = ControlPlacement("showSound")
     var clock = ControlPlacement("showClock")
     @AppStorage(FullScreenMode.key) var fullScreen = FullScreenMode.autoHide
@@ -224,7 +247,7 @@ struct TaskbarSettings: View {
             Text("Per-app volume may need system audio access. Taskbar never saves audio.")
             Divider()
             Text("Automation").font(.headline)
-            Text("Taskbar asks before controlling the Dock via System Events or playing music in Spotify.")
+            Text("Taskbar asks before controlling the Dock via System Events or controlling a media app.")
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -563,6 +586,7 @@ struct AppearanceSettings: View {
                         .help("Use single-color logos. Right-click a tray icon to choose a custom PNG or SVG.")
                 }
                 shortcut("Files", symbol: "folder", placement: options.files)
+                shortcut("Media player", symbol: "playpause", placement: options.media)
                 shortcut("Audio mixer", symbol: "speaker.wave.2", placement: options.sound)
                 shortcut("Clock and calendar", symbol: "clock", placement: options.clock)
                 shortcut("Show Desktop", symbol: "macwindow", placement: options.desktop)

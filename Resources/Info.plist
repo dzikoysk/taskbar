@@ -31,6 +31,6 @@
 	<key>NSAudioCaptureUsageDescription</key>
 	<string>Taskbar processes app audio locally to adjust its volume. Audio is never saved or sent anywhere.</string>
 	<key>NSAppleEventsUsageDescription</key>
-	<string>Taskbar uses System Events to read and change Dock settings when you ask. It controls Spotify when you use its playback buttons.</string>
+	<string>Taskbar uses System Events to read and change Dock settings when you ask. It controls media apps when you use its playback buttons.</string>
 </dict>
 </plist>

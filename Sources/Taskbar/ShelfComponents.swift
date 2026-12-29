@@ -129,6 +129,15 @@ final class ShelfWindowHost: NSWindow {
 
     override func sendEvent(_ event: NSEvent) {
         focusAppearance?.track(event)
+        // Taskbar runs without an Edit menu to route paste to the active field.
+        if event.type == .keyDown, event.charactersIgnoringModifiers == "v",
+           let editor = firstResponder as? NSTextView, editor.isFieldEditor, editor.isEditable {
+            let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting(.capsLock)
+            if modifiers == .control || modifiers == .command {
+                editor.paste(nil)
+                return
+            }
+        }
         super.sendEvent(event)
     }
 }

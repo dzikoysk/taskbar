@@ -99,6 +99,77 @@
     set: (key, value) => invoke("state", key, JSON.stringify(value))
   }
   const readPublished = id => parse(invoke("published", id))
+  // Translate a desktop player's notifications into the shared media item.
+  // The host binds the transport buttons to a running app at inspection time.
+  function playerInfo(info) {
+    return { state: info["Player State"], title: info.Name, artist: info.Artist }
+  }
+
+  function desktopPlayer({ name, bundleID, eventClass, notification, artworkHost, decode = playerInfo }) {
+    const outputDeadline = active => active ? null : Date.now() + 3000
+    const audio = "audio:" + bundleID
+    const exit = "exit:" + bundleID
+    const metadata = "notification:" + notification
+    const events = [audio, exit, metadata]
+    const controls = ["open", "previous", "playPause", "next"]
+    const field = value => typeof value === "string" ? Array.from(value.trim()).slice(0, 256).join("") || undefined : undefined
+    return {
+      name,
+      description: "Show playback in the media player and controls in window previews.",
+      mediaTarget: { bundleID, eventClass, artworkHost },
+      permissions: [
+        "media:provide",
+        "media:control:" + bundleID + ":" + eventClass,
+        ...events.map(event => "events:" + event)
+      ],
+      refresh: "24h",
+      setup() {
+        for (const event of events) taskbar.events.subscribe(event)
+      },
+      onEvent(event, data) {
+        const previous = state.get("track")
+        if (event === exit) {
+          state.set("active", false)
+          state.set("track", null)
+        } else if (event === audio) {
+          state.set("active", data)
+          // Allow a short gap when the app changes its output device.
+          if (data && previous?.stopped) state.set("track", null)
+          if (previous?.playing) {
+            state.set("track", { ...previous, expires: outputDeadline(data) })
+          }
+        } else if (event === metadata) {
+          const track = decode(data)
+          if (track.state === "Stopped") {
+            // The output stream can stay open between tracks. Only audio events
+            // change its state. Keep silence from redisplaying a stopped player.
+            state.set("track", { stopped: true })
+          } else if (track.state === "Playing" || track.state === "Paused") {
+            const playing = track.state === "Playing"
+            state.set("track", {
+              playing,
+              title: field(track.title) ?? (playing ? undefined : previous?.title),
+              artist: field(track.artist) ?? (playing ? undefined : previous?.artist),
+              expires: playing ? outputDeadline(state.get("active")) : Date.now() + 30000
+            })
+          }
+        }
+      },
+      render() {
+        const track = state.get("track")
+        if (track?.expires && track.expires <= Date.now()) {
+          state.set("track", { stopped: true })
+          return { media: null }
+        }
+        if (track?.stopped || (!track && !state.get("active"))) return { media: null }
+        return {
+          media: { playing: track?.playing ?? true, title: track?.title, artist: track?.artist, controls },
+          refreshAt: track?.expires
+        }
+      }
+    }
+  }
+
   function usage(id) {
     const value = parse(invoke("usage", id))
     if (
@@ -149,6 +220,7 @@
       open: path => invoke("openFile", path),
       reveal: path => invoke("reveal", path)
     },
+    media: { desktopPlayer },
     audio: { devices: () => invoke("audio") },
     calendar: {
       calendars: () => invoke("calendar"),
@@ -226,6 +298,7 @@
         seconds,
         fields,
         icon,
+        mediaTarget: plugin.mediaTarget,
         clickable: typeof plugin.onClick === "function"
       }
     if (action === "hook") return String(await plugin.onHook(JSON.parse(payload)))
@@ -240,19 +313,27 @@
       } finally {
         handlingAction = false
       }
-    } else if (action.startsWith("event:")) await plugin.onEvent?.(action.slice(6))
+    } else if (action.startsWith("event:")) {
+      const event = action.slice(6)
+      if (payload) await plugin.onEvent?.(event, parse(payload))
+      else await plugin.onEvent?.(event)
+    }
     const view = await plugin.render()
     if (
       !view ||
       typeof view !== "object" ||
-      !(view.text || view.icon || icon || view.files || view.inline?.length)
+      !(view.text || view.icon || icon || "media" in view || view.files || view.inline?.length)
     )
-      throw new Error("render() must return text, inline content, Files tools or an icon")
+      throw new Error("render() must return text, inline content, media, Files tools or an icon")
     if (
       (view.files?.menu?.length || view.files?.toolbar || view.files?.notice) &&
       typeof plugin.onAction !== "function"
     )
       throw new Error("Add onAction(id, path) for Files actions")
+    if (view.media?.controls?.length && !plugin.mediaTarget && typeof plugin.onAction !== "function")
+      throw new Error("Add onAction(id) for media controls")
+    if (view.media?.buttons?.length && typeof plugin.onAction !== "function")
+      throw new Error("Add onAction(id) for custom media buttons")
     if (view.menu?.length && typeof plugin.onMenu !== "function")
       throw new Error("Add onMenu(id) for menu items")
     if (view.popover && typeof view.popover === "object") {

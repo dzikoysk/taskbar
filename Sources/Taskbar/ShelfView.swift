@@ -25,7 +25,7 @@ private struct ShelfButtonMetrics: EnvironmentKey {
     static let defaultValue: ShelfMetrics? = nil
 }
 
-private extension EnvironmentValues {
+extension EnvironmentValues {
     var shelfButtonMetrics: ShelfMetrics? {
         get { self[ShelfButtonMetrics.self] }
         set { self[ShelfButtonMetrics.self] = newValue }
@@ -45,8 +45,11 @@ struct ShelfView: View {
     let files: FilesModel
     @GestureState private var drag: TaskDrag?
     @State private var hoveringDesktop = false
+    @State private var playerPanel = UUID()
+    @State private var selectedPlayer: String?
 
     @ObservedObject var store: WindowStore
+    @ObservedObject private var mediaPreferences = MediaPreferences.shared
     @ObservedObject var catalog: AppCatalog
     @ObservedObject var extensions: ExtensionStore
     @ObservedObject var shortcuts: TaskbarShortcuts
@@ -132,8 +135,13 @@ struct ShelfView: View {
     }
 
     private func row(width: CGFloat, metrics: ShelfMetrics) -> some View {
-        HStack(spacing: metrics.points(8)) {
-            controls(extensions.leading, metrics: metrics)
+        let sessions = mediaSessions
+        let current = sessions.first { $0.id == selectedPlayer } ?? sessions.first
+        let active = spaceID == nil || store.spaces.desktop(on: displayID) == spaceID
+        let replace = options.mediaReplaceWindow && options.canReplacePlayerWindow && active
+            && current?.track.controls?.contains(.open) == true
+        return HStack(spacing: metrics.points(8)) {
+            controls(extensions.leading, sessions: sessions, metrics: metrics)
             if catalog.isPresenting {
                 Image(systemName: "play.display")
                     .font(.system(size: metrics.points(13)))
@@ -166,7 +174,14 @@ struct ShelfView: View {
                     .accessibilityHint("Dismisses this warning")
                 }
             }
-            controls(extensions.trailing, metrics: metrics)
+            controls(extensions.trailing, sessions: sessions, metrics: metrics)
+        }
+        .onChange(of: replace ? current?.target?.bundleID : nil, initial: true) { _, bundle in
+            store.setPlayer(bundle, panel: playerPanel)
+        }
+        .onDisappear { store.setPlayer(nil, panel: playerPanel) }
+        .onChange(of: sessions) {
+            if !sessions.contains(where: { $0.id == selectedPlayer }) { selectedPlayer = nil }
         }
         .environment(\.shelfButtonMetrics, metrics)
         .padding(.leading, metrics.points(8))
@@ -342,7 +357,17 @@ struct ShelfView: View {
             }
     }
 
-    @ViewBuilder private func controls(_ ids: [String], metrics: ShelfMetrics) -> some View {
+    private var mediaSessions: [MediaSession] {
+        guard !catalog.isPresenting, options.media.shows(onMain: isPrimary) else { return [] }
+        let sessions = extensions.installed.compactMap(\.mediaSession).filter { session in
+            guard let target = session.target else { return true }
+            return catalog.visibility.includes(target.bundleID)
+                && !NSRunningApplication.runningApplications(withBundleIdentifier: target.bundleID).isEmpty
+        }
+        return MediaSession.ranked(sessions, by: mediaPreferences, available: extensions.mediaSources)
+    }
+
+    @ViewBuilder private func controls(_ ids: [String], sessions: [MediaSession], metrics: ShelfMetrics) -> some View {
         let pins = catalog.pinnedApps.filter {
             options.pins.shows(onMain: isPrimary) || (isPrimary && catalog.modes[$0.id] == .icon)
         }
@@ -351,13 +376,12 @@ struct ShelfView: View {
             case "launcher": return options.launcher.shows(onMain: isPrimary)
             case "pins": return !pins.isEmpty
             case "files": return !catalog.isPresenting && options.files.shows(onMain: isPrimary)
+            case "media": return !sessions.isEmpty
             case "sound": return options.sound.shows(onMain: isPrimary)
             case "clock": return options.clock.shows(onMain: isPrimary)
             default:
                 guard let plugin = extensions.plugins[id] else { return false }
-                if let item = plugin.item, item.files != nil, item.text.isEmpty, item.icon.isEmpty,
-                   item.inline?.isEmpty != false { return false }
-                return plugin.enabled && (isPrimary || plugin.allDisplays) && (!catalog.isPresenting || plugin.present)
+                return plugin.hasBarControl && (isPrimary || plugin.allDisplays) && (!catalog.isPresenting || plugin.present)
             }
         }
         if !visible.isEmpty {
@@ -366,7 +390,7 @@ struct ShelfView: View {
             let row = { (scrollPins: Bool) in
                 HStack(spacing: metrics.points(3)) {
                     ForEach(visible, id: \.self) { id in
-                        control(id, pins: pins, scrollPins: scrollPins, metrics: metrics)
+                        control(id, sessions: sessions, pins: pins, scrollPins: scrollPins, metrics: metrics)
                     }
                 }
             }
@@ -380,7 +404,7 @@ struct ShelfView: View {
         }
     }
 
-    @ViewBuilder private func control(_ id: String, pins: [ShelfApp], scrollPins: Bool, metrics: ShelfMetrics) -> some View {
+    @ViewBuilder private func control(_ id: String, sessions: [MediaSession], pins: [ShelfApp], scrollPins: Bool, metrics: ShelfMetrics) -> some View {
         let clockFont = Font.system(size: metrics.points(options.showClockDate ? 11 : 12), weight: .semibold)
         switch id {
         case "launcher":
@@ -423,6 +447,27 @@ struct ShelfView: View {
             .dropDestination(for: URL.self) { urls, _ in
                 guard action == .popup, !catalog.isPresenting else { return }
                 files.pinDroppedFiles(urls)
+            }
+        case "media":
+            MediaPlayerButton(sessions: sessions, metrics: metrics, style: options.playerStyle,
+                              selectedID: $selectedPlayer, toggle: { app in
+                dismissPopup()
+                if let window = store.playerWindow(app.processIdentifier) {
+                    toggleWindow(window)
+                } else {
+                    app.unhide()
+                    app.activate()
+                }
+            }, logo: { running in
+                guard let id = running.bundleIdentifier, let url = running.bundleURL else { return nil }
+                let transparent = options.mediaIcon == .automatic
+                    ? catalog.transparentPins[id] ?? options.monochromePins
+                    : options.mediaIcon == .monochrome
+                guard transparent else { return nil }
+                let app = catalog.apps.first { $0.id == id } ?? ShelfApp(url: url)
+                return TrayLogo(app: app, custom: catalog.trayLogos[id])
+            }) { id, action in
+                extensions.run(id, action: "ui:media:" + action)
             }
         case "sound":
             Button { show(.sound) } label: {
@@ -585,14 +630,16 @@ private struct DesktopButton: NSViewRepresentable {
 
 struct ShelfButtonStyle: ButtonStyle {
     var selected = false
+    var groupHovered = false
 
     func makeBody(configuration: Configuration) -> some View {
-        Surface(configuration: configuration, selected: selected)
+        Surface(configuration: configuration, selected: selected, groupHovered: groupHovered)
     }
 
     private struct Surface: View {
         let configuration: Configuration
         let selected: Bool
+        let groupHovered: Bool
         @Environment(\.shelfButtonMetrics) private var metrics
         @State private var hovered = false
         @Environment(\.shelfPalette) private var palette
@@ -600,7 +647,7 @@ struct ShelfButtonStyle: ButtonStyle {
         var body: some View {
             configuration.label
                 .background {
-                    if selected || hovered || configuration.isPressed {
+                    if selected || groupHovered || hovered || configuration.isPressed {
                         let color = selected ? palette.highlight.opacity(configuration.isPressed ? 0.30 : 0.20)
                                              : palette.foreground.opacity(configuration.isPressed ? 0.17 : 0.09)
                         ButtonHighlight(color: color, metrics: metrics)

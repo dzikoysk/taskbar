@@ -38,12 +38,12 @@ swiftc \
 
 swiftc -swift-version 6 -target arm64-apple-macosx26.0 \
     -module-cache-path "$root/.build/window-checks-cache" \
-    Sources/Taskbar/{FilesExtensions,FilesLauncher,FileBrowser,FileChanges,SoundOutput,MixerDevices}.swift Sources/Taskbar/Extension{API,Bridge,Guide,Hook,Process,Store,System,Worker}.swift Tests/UsageChecks.swift Tests/PluginAPIChecks.swift \
+    -D TASKBAR_EXTENSION_CHECK Sources/Taskbar/{FilesExtensions,FilesLauncher,FileBrowser,FileChanges,SoundOutput,MixerDevices,MixerTap,AudioMixer,MediaSources,MediaEvents}.swift Sources/Taskbar/Extension{API,Bridge,Guide,Hook,Process,Spotify,Store,System,Worker}.swift Tests/UsageChecks.swift Tests/PluginAPIChecks.swift \
     Tests/ExtensionChecks.swift -o "$checks/extension-checks"
 "$checks/extension-checks"
 
 swiftc -swift-version 6 -target arm64-apple-macosx26.0 -parse-as-library \
-    Sources/Taskbar/{SoundOutput,MixerDevices,MixerTap,AudioMixer}.swift Tests/MixerChecks.swift -o "$checks/mixer-checks"
+    Sources/Taskbar/{SoundOutput,MixerDevices,MixerTap,AudioMixer,MediaSources}.swift Tests/MixerChecks.swift -o "$checks/mixer-checks"
 "$checks/mixer-checks"
 
 if [[ "${1:-}" == --desktop ]]; then

@@ -12,6 +12,7 @@ struct ExtensionManifest: Codable, Equatable, Sendable {
     let seconds: Int
     let icon: String
     let clickable: Bool
+    var mediaTarget: MediaTarget?
     var fields: [String: ExtensionField] = [:]
 }
 
@@ -28,6 +29,7 @@ struct ExtensionItem: Codable, Equatable, Sendable {
     let badge: Bool?
     let menu: [MenuItem]
     let popover: String?
+    var media: ProviderTrack?
     var files: BrowserTools?
     var panel: ExtensionNode?
     var style: ExtensionStyle?
@@ -254,6 +256,17 @@ final class ScriptBridge {
             let decoder = JSONDecoder()
             if request.action == "inspect" {
                 let result = try decoder.decode(Result<ExtensionManifest>.self, from: data)
+                if let target = result.value?.mediaTarget {
+                    let grants = Set(result.value?.permissions ?? [])
+                    if let host = target.artworkHost, !grants.contains("media:artwork:" + host) {
+                        throw ScriptFailure("Declare media:artwork:<host> for desktop artwork.")
+                    }
+                    guard target.code != nil, !target.bundleID.isEmpty,
+                          !target.bundleID.contains(":"), !target.bundleID.utf8.contains(0),
+                          grants.contains("media:provide"), grants.contains(target.permission) else {
+                        throw ScriptFailure("Invalid media target or missing playback permission.")
+                    }
+                }
                 reply.manifest = result.value
                 reply.error = result.error
             } else if request.action == "hook" {
@@ -262,6 +275,26 @@ final class ScriptBridge {
                 reply.error = result.error
             } else {
                 let result = try decoder.decode(Result<ExtensionItem>.self, from: data)
+                if let track = result.value?.media {
+                    guard request.grants.contains("media:provide") else { throw ScriptFailure("Access denied: media:provide") }
+                    guard (track.title?.count ?? 0) <= 256, (track.artist?.count ?? 0) <= 256 else {
+                        throw ScriptFailure("Media fields are limited to 256 characters.")
+                    }
+                    let buttons = track.buttons ?? []
+                    guard buttons.count <= 4, Set(buttons.map(\.id)).count == buttons.count,
+                          buttons.allSatisfy({ !$0.id.isEmpty && $0.id.utf8.count <= 128 &&
+                              !$0.label.isEmpty && $0.label.count <= 128 && !$0.icon.isEmpty && $0.icon.count <= 80 }) else {
+                        throw ScriptFailure("Use up to four media buttons with unique IDs, icons and labels.")
+                    }
+                    if track.artwork != nil {
+                        guard let host = track.artworkURL?.host?.lowercased(),
+                              request.grants.contains("media:artwork:" + host) else {
+                            throw ScriptFailure("Use HTTPS artwork and declare media:artwork:<host>.")
+                        }
+                        reply.observed.insert("media:artwork:" + host)
+                    }
+                    reply.observed.insert("media:provide")
+                }
                 if let tools = result.value?.files {
                     guard request.grants.contains("files:context") else { throw ScriptFailure("Access denied: files:context") }
                     let actions = (tools.menu ?? []) + tools.buttons

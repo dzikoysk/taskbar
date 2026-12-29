@@ -85,6 +85,15 @@ struct ExtensionChecks {
         try starter.write(to: file, atomically: true, encoding: .utf8)
         defaults.set(true, forKey: "showClaude")
         let manager = ExtensionStore(directory: directory, defaults: defaults)
+        precondition(manager.trailing.prefix(2) == ["media", "pins"])
+        let legacy = ["launcher", "windows", "files", "pins", "sound", "clock"]
+        defaults.set(legacy, forKey: "barOrder")
+        let upgraded = ExtensionStore(directory: directory, defaults: defaults)
+        precondition(upgraded.trailing.prefix(3) == ["files", "media", "pins"])
+        let custom = legacy + ["media"]
+        defaults.set(custom, forKey: "barOrder")
+        precondition(ExtensionStore(directory: directory, defaults: defaults).order == custom)
+        defaults.removeObject(forKey: "barOrder")
         let projectName = #"Bill's "Focus""#
         let project = try manager.createProject(named: projectName)
         let projectID = "local.\(projectName).taskbar/index.js"
@@ -116,9 +125,25 @@ struct ExtensionChecks {
         }
         try await wait { manager.plugins[id]?.manifest != nil && manager.plugins["builtin.claude"]?.item != nil }
         try await wait { manager.plugins[projectID]?.manifest?.name == projectName }
-        precondition(manager.plugins[projectID]?.enabled == false && manager.plugins.count == 4)
+        precondition(manager.plugins[projectID]?.enabled == false && manager.plugins.count == 5)
+        try await wait { AudioMixer.shared.watchesPlayback }
+        let player = "builtin.spotify"
+        try await wait { manager.plugins[player]?.events.count == 3 }
+        precondition(manager.plugins[player]?.mediaTarget != nil)
+        precondition(manager.mediaSources == [player])
+        precondition(!manager.layoutControls.contains(player) && !manager.layoutControls.contains(projectID))
+        precondition(manager.spotifyLikes)
+        manager.spotifyLikes = false
+        precondition(!ExtensionStore(directory: directory, defaults: defaults).spotifyLikes)
+        precondition(manager.mediaSources == [player] && AudioMixer.shared.watchesPlayback)
+        manager.spotifyLikes = true
+        precondition(ExtensionStore(directory: directory, defaults: defaults).spotifyLikes)
+        manager.setEnabled(false, id: player)
+        precondition(manager.mediaSources.isEmpty && !AudioMixer.shared.watchesPlayback)
+        precondition(manager.plugins[player]?.mediaTarget == nil && manager.plugins[player]?.item == nil)
         manager.setEnabled(true, id: projectID)
         try await wait { manager.plugins[projectID]?.item?.text == "Count 0" }
+        precondition(manager.layoutControls.contains(projectID))
         manager.run(projectID, action: "click")
         try await wait { manager.plugins[projectID]?.item?.text == "Count 1" }
         let helper = project.appending(path: "extra.js")
@@ -149,7 +174,7 @@ struct ExtensionChecks {
         try await wait { manager.plugins[projectID]?.item?.text == "Tick 1" }
         try example.replacingOccurrences(of: #""Count""#, with: #""Tasks""#).write(to: index, atomically: true, encoding: .utf8)
         try await wait { manager.plugins[projectID]?.item?.text == "Tasks 1" }
-        for protected in ["builtin.codex", "builtin.claude", "unknown"] {
+        for protected in ["builtin.codex", "builtin.claude", "builtin.spotify", "unknown"] {
             precondition((try? manager.removal(for: protected)) == nil)
         }
         let removal = try manager.removal(for: projectID)
@@ -167,6 +192,7 @@ struct ExtensionChecks {
         func moveToTrash(_ item: URL) throws {
             try FileManager.default.moveItem(at: item, to: trash.appending(component: item.lastPathComponent))
         }
+        precondition(manager.layoutControls.contains(projectID))
         manager.run(projectID, action: "click")
         try manager.remove(removal, moveToTrash: moveToTrash)
         precondition(manager.plugins[projectID] == nil && !manager.order.contains(projectID))
@@ -212,11 +238,66 @@ struct ExtensionChecks {
         precondition(manager.plugins[id]?.item == nil)
         manager.setEnabled(true, id: id)
         manager.setPresented(true, id: id)
+        let note = "net.taskbar.test." + UUID().uuidString
+        let provider = """
+        taskbar.extension({
+          name: "Test player",
+          permissions: ["media:provide", "events:notification:\(note)", "events:audio:net.taskbar.fixture"],
+          setup() {
+            taskbar.events.subscribe("notification:\(note)")
+            taskbar.events.subscribe("audio:net.taskbar.fixture")
+          },
+          onEvent(name, data) {
+            if (name.startsWith("audio:")) taskbar.state.set("active", data)
+            else if (data.title) taskbar.state.set("track", data.title)
+            else taskbar.state.set("paused", data.paused)
+          },
+          onAction(id) { taskbar.state.set("paused", id === "media:playPause") },
+          render() {
+            const title = taskbar.state.get("track")
+            return { media: title ? {title, playing: !taskbar.state.get("paused"), controls: ["playPause"]} : null }
+          }
+        })
+        """
+        try provider.write(to: directory.appending(path: "player.js"), atomically: true, encoding: .utf8)
+        let providerID = "local.player.js"
+        try await wait { manager.plugins[providerID]?.manifest != nil }
+        manager.setEnabled(true, id: providerID, approving: ["media:provide", "events:notification:" + note, "events:audio:net.taskbar.fixture"])
+        try await wait { manager.plugins[providerID]?.events.contains("notification:" + note) == true }
+        try await wait { manager.plugins[providerID]?.state["active"] == "false" }
+        let savedSettings = await manager.saveSettings([:], id: providerID)
+        precondition(savedSettings)
+        try await wait { manager.plugins[providerID]?.state["active"] == "false" }
+        DistributedNotificationCenter.default().postNotificationName(Notification.Name(note), object: nil,
+            userInfo: ["title": "Sample"], deliverImmediately: true)
+        try await wait { manager.plugins[providerID]?.item?.media?.title == "Sample" }
+        precondition(manager.mediaSources == [providerID])
+        precondition(manager.plugins[providerID]?.mediaSession?.track.title == "Sample")
+        precondition(manager.plugins[providerID]?.mediaSession?.target == nil)
+        precondition(AudioMixer.shared.watchesPlayback)
+        let notification = "event:notification:" + note
+        manager.run(providerID, action: "render")
+        manager.run(providerID, action: notification, payload: #"{"title":"Next"}"#)
+        manager.run(providerID, action: notification, payload: #"{"paused":true}"#)
+        try await wait { manager.plugins[providerID]?.item?.media?.playing == false }
+        precondition(manager.plugins[providerID]?.item?.media?.title == "Next")
+        manager.run(providerID, action: notification, payload: #"{"paused":false}"#)
+        try await wait { manager.plugins[providerID]?.item?.media?.playing == true }
+        manager.run(providerID, action: "ui:media:playPause")
+        try await wait { manager.plugins[providerID]?.item?.media?.playing == false }
+        manager.setEnabled(false, id: providerID)
+        precondition(manager.plugins[providerID]?.item == nil && !AudioMixer.shared.watchesPlayback)
+        print("Media: verified named event delivery, shared player controls and disable.")
         manager.stop()
         try FileManager.default.removeItem(at: file)
         reopened.start()
         defer { reopened.stop() }
         try await wait { !reopened.order.contains(id) }
+        try await wait { reopened.plugins["builtin.spotify"]?.manifest != nil }
+        precondition(reopened.plugins["builtin.spotify"]?.enabled == false)
+        reopened.setEnabled(true, id: "builtin.spotify")
+        try await wait { reopened.plugins["builtin.spotify"]?.events.count == 3 }
+        precondition(reopened.plugins["builtin.music"] == nil)
         try starter.write(to: file, atomically: true, encoding: .utf8)
         try await wait { reopened.plugins[id]?.manifest != nil }
         precondition(reopened.plugins[id]?.enabled == false && reopened.plugins[id]?.present == false)

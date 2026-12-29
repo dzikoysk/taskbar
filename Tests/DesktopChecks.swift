@@ -126,7 +126,7 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
         var raised = 0, closed = 0
         let card = WindowPreviewCard(title: "Example", icon: NSImage(size: .init(width: 16, height: 16)),
             image: image.makeImage(), showingSavedPreview: true, detail: "", canRestore: false,
-            mediaPID: nil, raiseWindow: { raised += 1 }, closeWindow: { closed += 1 })
+            media: nil, raiseWindow: { raised += 1 }, closeWindow: { closed += 1 })
         panel.contentView = NSHostingView(rootView: card.padding(9).frame(width: size.width, height: size.height))
         panel.center()
         panel.orderFrontRegardless()
@@ -195,6 +195,128 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
         try require(!window.isVisible && extensions.plugins[id]?.visible == false && extensions.plugins[id]?.state["clicked"] == #""select""#,
                     "Panel still open \(window.isVisible), state \(extensions.plugins[id]?.state ?? [:]), error \(extensions.plugins[id]?.error ?? "none")")
         print("Extensions: verified asynchronous panel sizing, button action and close.")
+    }
+
+    private func checkFieldPaste() throws {
+        final class TestEditor: NSTextView {
+            override func paste(_ sender: Any?) {
+                insertText("test-id", replacementRange: selectedRange())
+            }
+        }
+
+        let window = ShelfWindowHost(rootView: EmptyView())
+        let editor = TestEditor(frame: NSRect(x: 0, y: 0, width: 200, height: 24))
+        editor.isFieldEditor = true
+        window.contentView = editor
+        try require(window.makeFirstResponder(editor), "Could not focus test editor")
+        for modifier in [NSEvent.ModifierFlags.control, .command] {
+            editor.string = "old"
+            editor.selectAll(nil)
+            guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifier,
+                timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: "v",
+                charactersIgnoringModifiers: "v", isARepeat: false, keyCode: 9) else {
+                throw Failure("Could not create paste event")
+            }
+            window.sendEvent(event)
+            try require(editor.string == "test-id", "Paste did not replace the field selection")
+        }
+    }
+
+    private func checkSpotifyCallback() async throws {
+        for expected in [URL(string: "io.taskbar.spotify://callback?code=test"), nil] {
+            let result: URL? = await withCheckedContinuation { continuation in
+                let callback = SpotifyLogin.callback { url in
+                    MainActor.preconditionIsolated()
+                    continuation.resume(returning: url)
+                }
+                DispatchQueue.global().async {
+                    dispatchPrecondition(condition: .notOnQueue(.main))
+                    callback(expected, expected == nil ? CancellationError() : nil)
+                }
+            }
+            try require(result == expected, "Spotify sign-in callback lost its result")
+        }
+        print("Spotify: verified background sign-in and cancellation callbacks.")
+    }
+
+    private func checkPlayerClicks() async throws {
+        let metrics = ShelfMetrics(height: BarLayout.baseControlHeight, displayScale: 2)
+        let track = ProviderTrack(title: "Go", playing: true, controls: [.open, .previous, .playPause, .next])
+        let session = MediaSession(id: "test", name: "Player", track: track)
+        var actions: [String] = []
+        let widget = MediaPlayerButton(sessions: [session], metrics: metrics,
+            style: PlayerStyle(position: .above, width: 140, attachIcon: true),
+            selectedID: .constant(nil), toggle: { _ in }, logo: { _ in nil }) { _, action in actions.append(action) }
+        let host = NSHostingView(rootView: widget.environment(\.shelfButtonMetrics, metrics).fixedSize())
+        let panel = NSPanel(contentRect: NSRect(origin: .zero, size: host.fittingSize),
+                            styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel.contentView = host
+        panel.orderFrontRegardless()
+        defer { panel.orderOut(nil) }
+        // The short title and controls share a center, shifted by half the cover slot.
+        let center = (panel.frame.width + metrics.points(24)) / 2
+        let icon = center - 1.5 * metrics.points(23) - metrics.points(24) / 2
+        for point in [CGPoint(x: icon, y: 14), CGPoint(x: center, y: 21), CGPoint(x: 5, y: 7),
+                      CGPoint(x: center, y: 7)] {
+            try await click(panel, fromRight: panel.frame.width - point.x, y: point.y)
+        }
+        try require(actions == ["open", "open", "open", "playPause"], "Player click routing: \(actions)")
+    }
+
+    private func checkMediaLayout() throws {
+        let app = NSRunningApplication.current
+        guard let id = app.bundleIdentifier else { throw Failure("Missing desktop runner identifier") }
+        let track = ProviderTrack(title: String(repeating: "Long title ", count: 40),
+                                  playing: true, controls: [.open, .previous, .playPause, .next])
+        let preview = PlayerStyle(showPlayback: false)
+        try require(!preview.hasButtons(track), "Hidden playback controls reserved a row")
+        var withHeart = track
+        withHeart.buttons = [.init(id: "remove", icon: "heart.fill", label: "Remove")]
+        try require(preview.hasButtons(withHeart), "Hiding playback controls hid custom actions")
+        let target = MediaTarget(bundleID: id, eventClass: "test")
+        let alternate = MediaSession(id: "local.other", name: "Other", track: track)
+        let desktop = MediaSession(id: "builtin.test", name: "Test", track: track, target: target)
+        let provider = MediaSession(id: "local.player", name: "Player", track: track)
+        for height: CGFloat in [BarLayout.baseControlHeight, 60 - BarLayout.border] {
+            let metrics = ShelfMetrics(height: height, displayScale: 2)
+            for source in [desktop, provider] {
+                let button = MediaPlayerButton(sessions: [source, alternate], metrics: metrics,
+                    style: PlayerStyle(), selectedID: .constant(nil), toggle: { _ in }, logo: { _ in nil }) { _, _ in }
+                let size = NSHostingView(rootView: button.environment(\.shelfButtonMetrics, metrics).fixedSize()).fittingSize
+                let compact = MediaPlayerButton(sessions: [source, alternate], metrics: metrics,
+                                                style: PlayerStyle(showTitle: false), selectedID: .constant(nil), toggle: { _ in },
+                                                logo: { _ in TrayLogo(app: ShelfApp(url: Bundle.main.bundleURL), custom: nil) }) { _, _ in }
+                let compactSize = NSHostingView(rootView: compact.environment(\.shelfButtonMetrics, metrics).fixedSize()).fittingSize
+                try require(compactSize.width < size.width && compactSize.height <= height, "Compact player overflow")
+                for position in PlayerStyle.Position.allCases {
+                    for attached in [false, true] {
+                        let style = PlayerStyle(text: .artistFirst, position: position, width: 140, iconLast: true, attachIcon: attached)
+                        let sizes = ["A", track.title!].map { name in
+                            var session = source
+                            session.track.title = name
+                            session.track.artist = "Artist"
+                            session.track.buttons = [.init(id: "save", icon: "heart", label: "Save")]
+                            let widget = MediaPlayerButton(sessions: [session], metrics: metrics, style: style,
+                                selectedID: .constant(nil), toggle: { _ in }, logo: { _ in nil }) { _, _ in }
+                            return NSHostingView(rootView: widget.environment(\.shelfButtonMetrics, metrics).fixedSize()).fittingSize
+                        }
+                        try require(sizes[0] == sizes[1] && sizes[0].height <= height, "Unstable \(position) layout: \(sizes)")
+                    }
+                }
+                try require(size.width > metrics.points(160) && size.width <= metrics.points(270) && size.height <= height,
+                            "Media controls overflow at height \(height): \(size)")
+            }
+        }
+        let store = WindowStore()
+        let panel = UUID()
+        let window = ShelfWindow(id: 1, pid: getpid(), appName: "Player", title: "Test", frame: nil,
+                                 displayID: 1, isMinimized: false, isFocused: true)
+        store.setTestWindows([window], applicationIDs: [getpid(): id])
+        store.setPlayer(id, panel: panel)
+        try require(store.taskWindows.isEmpty && store.playerWindow(getpid()) == window, "Lost widget window target")
+        store.setPlayer(nil, panel: panel)
+        try require(store.taskWindows == [window], "Window button did not return")
+        print("Media: verified window replacement, four title positions, stable widths and controls at 32 and 60 points.")
     }
 
     private func checkTrayLogos() async throws {
@@ -754,6 +876,10 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
         defer { UserDefaults.standard.removePersistentDomain(forName: panelSuite) }
         try checkLoginItem()
         try await checkTrayLogos()
+        try checkMediaLayout()
+        try checkFieldPaste()
+        try await checkSpotifyCallback()
+        try await checkPlayerClicks()
         try await checkQuickLookTeardown()
         try await checkPreviewClicks()
         try await checkExtensionPanel()

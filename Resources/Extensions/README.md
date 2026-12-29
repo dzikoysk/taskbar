@@ -5,9 +5,9 @@ Open this folder in your editor. The counter already works. You only need Taskba
 ## Try it
 
 1. Open **Taskbar Settings > Extensions**. Find the name you chose, click **Show Source** to review the code, then enable it.
-2. Click the counter on the bar. Right-click it and choose **Reset**. Under **Options and console**, try changing the label and clicking **Apply Settings**.
+2. Click the counter on the bar. Right-click it and choose **Reset**. Under **Options**, try changing the label and clicking **Apply Settings**.
 3. Edit [index.js](index.js). Change the tooltip inside `render()`, save, then hover over the counter. Taskbar watches the project for edits.
-4. To move the button, open **Settings > Layout**. Use **Options and console** for additional displays and Presentation Mode.
+4. To move the button, open **Settings > Layout**. Use **Options** for additional displays and Presentation Mode.
 
 ## Build with an AI agent
 
@@ -68,6 +68,40 @@ Use a symbol name, a bundled logo such as `logo:github`, or a local `./icon.svg`
 - Publish a JSON value with `taskbar.publish(value)` each render. All enabled extensions can read it. Use `taskbar.published("local.Example.taskbar/index.js")` and declare `published:local.Example.taskbar/index.js`. For bundled providers use the filename without `.js`. Readers refresh on changes. Never publish secrets.
 - To receive a JSON document over stdin, pipe it to the app executable with `--extension-hook local.Example.taskbar/index.js`. The enabled script's `onHook(input)` returns a line of text. Use `taskbar.hook.save(sample)` inside that callback to save up to 16 KB of plaintext JSON. Read the latest sample with `taskbar.hook.read()` during render. Hook input is limited to 1 MB. Hook callbacks run separately without normal settings or privileged grants.
 
+### Provide a media source
+
+Declare `media:provide` to use the built-in player. A provider has one source identified by its extension ID. Its name comes from the manifest. Taskbar draws the player and handles source priority, pins and display placement. The provider has no separate tray button.
+
+Keep playback discovery in the provider. Taskbar only shows sessions that an enabled extension publishes. For a source without a desktop target, publish the current title and supported controls, route actions to that same session, and return `{ media: null }` when it disappears. An audio activity event alone cannot identify a playing tab.
+
+For a macOS app with a playback notification and standard Apple event commands, use `taskbar.extension(taskbar.media.desktopPlayer(options))`. See the bundled [Spotify extension](spotify.js) for a working example. Supply the app name, bundle ID, four-character Apple event class and exact notification name. The helper reads `Player State`, `Name` and `Artist` by default. For other formats, supply a `decode(info)` function that returns `Playing`, `Paused` or `Stopped` in its `state` field. Other states are ignored.
+
+This helper declares the audio, notification and app exit subscriptions, plus `media:provide` and `media:control:<bundle ID>:<event class>`. Taskbar sends only previous, play/pause and next commands to the running app on a user click. The same buttons appear in window previews even while the app is idle. Desktop controls go directly to the running app and bypass the script’s `onAction` handler. The helper keeps a paused track available for 30 seconds. Use a custom provider below for apps with a different control protocol.
+
+Subscribe in `setup()` and declare the exact matching permission. For example, `audio:org.videolan.vlc` needs `events:audio:org.videolan.vlc`. The first event reports current output activity. Changes arrive as a boolean in `onEvent(name, data)`. An active stream can include silence.
+
+When a player publishes distributed notifications, subscribe to `notification:<exact name>` with `events:notification:<exact name>`. Taskbar passes the flat string, number and boolean fields from the notification. There is no initial notification. Treat every field as untrusted. Never execute its contents. Validate IDs and restrict artwork to known hosts and paths. Taskbar queues notifications in order while an extension is busy. It skips consecutive pending duplicates and drops the oldest pending notification when the queue reaches 32 entries.
+
+Keep the translated track in `taskbar.state` and return it from `render()`. For example, a provider with playback support could return
+
+```js
+return {
+  media: {
+    title: "Morning episode",
+    artist: "Example podcast",
+    playing: true,
+    buttons: [{ id: "save", icon: "heart", label: "Save episode" }],
+    controls: ["open", "previous", "playPause", "next"]
+  }
+}
+```
+
+Return `{ media: null }` when stopped. A paused track uses `playing: false`. Title and artist are optional, up to 256 characters each. Only advertise actions your provider can perform. For custom providers without a desktop target, clicking the title sends `onAction("media:open", null)`. The other actions use `media:previous`, `media:playPause` and `media:next`. The provider handles these through the app’s own API with separately declared permissions. Neither the audio event nor the provider grant controls another app.
+
+Add up to four custom buttons with unique IDs, SF Symbol names and accessible labels. A click calls `onAction("media:button:save", null)` for the example above, including when you use a desktop target. For a track-specific action, include the track ID in the button ID and check it against the current track when handling the click.
+
+For cover art, declare `media:artwork:images.example.com` and set `media.artwork` to an HTTPS URL on that exact host. Taskbar loads JPEG or PNG files up to 1 MB without redirects while album covers are enabled (the default). Keep the normal icon as a fallback. For desktop players like [Spotify](spotify.js) that expose the Apple event properties `current track` (`pTrk`) and `artwork url` (`aUrl`), pass `artworkHost` to `desktopPlayer` and declare the same host permission. When no direct URL is supplied, Taskbar queries the running player for the cover. The script never receives the result.
+
 ### Extend Files
 
 Taskbar hosts the script. Keep it running alongside the Files app bundled with the same copy of Taskbar. Enable `files:context` to receive the active pane’s folder, selection, tab and split state. This exposes paths even when Files is in the background. File contents, programs and clipboard access have separate grants.
@@ -108,12 +142,12 @@ taskbar.extension({
 
 See [taskbar.d.ts](taskbar.d.ts) for the full list of APIs and access labels. Review all scripts before enabling. Taskbar asks before granting a local extension privileged access and disables it if that set changes. Standard HTTPS, published values, storage, battery and link labels are informational. A script can send data to any HTTPS host. Granting a process allows a program to run as you, including with arguments chosen by the author.
 
-For an API token declare `settings: {key: {type:"secret", label:"API key"}}`. Enter it in **Options and console** and click **Apply Settings**. This stores the key in Keychain. Inside an async callback use `await taskbar.fetchJSON(url, {headers: {Authorization: "Bearer " + taskbar.secrets.key}})` after checking the key is set. Declare `network:example.com` with the actual hostname. Use `taskbar.http.request` to inspect status and response headers. Taskbar supports HTTPS with no redirects and a 1 MB response limit. Keep secrets out of ordinary settings, storage, source, hook samples, diagnostics and rendered output.
+For an API token declare `settings: {key: {type:"secret", label:"API key"}}`. Enter it in **Options** and click **Apply Settings**. This stores the key in Keychain. Inside an async callback use `await taskbar.fetchJSON(url, {headers: {Authorization: "Bearer " + taskbar.secrets.key}})` after checking the key is set. Declare `network:example.com` with the actual hostname. Use `taskbar.http.request` to inspect status and response headers. Taskbar supports HTTPS with no redirects and a 1 MB response limit. Keep secrets out of ordinary settings, storage, source, hook samples, diagnostics and rendered output.
 
 Use exact file paths or a subtree like `files:read:~/Downloads/**`. File creation requires a separate directory write grant. Symlinks may be rejected. Calendar access needs both `calendar:read` and macOS Full Access granted to Taskbar. Events and files use millisecond timestamps. A process handle lasts only for the current invocation. Read stdout with `finish()` (1 MB) or `readLine()` (lines over 64 KB are skipped). The JSON-RPC helper handles sequential line-delimited calls.
 
 ### Sharing and troubleshooting
 
-See the [calendar, file browser and credits examples](https://github.com/dzikoysk/taskbar/tree/main/Examples/Extensions). Copy the entire project folder to share it. A recipient can review **Show Source** before enabling. Under **Options and console**, check errors and `console.log` output. Compare **Requested** with **Observed** after testing each action. Crashes, timeouts and child program activity can leave gaps.
+See the [calendar, file browser and credits examples](https://github.com/dzikoysk/taskbar/tree/main/Examples/Extensions). Copy the entire project folder to share it. A recipient can review **Show Source** before enabling. Select the extension to check errors and expand **Console** for `console.log` output. Compare **Requested** with **Observed** after testing each action. Crashes, timeouts and child program activity can leave gaps.
 
 Disable the extension before letting someone else or an agent rewrite it. To remove it, use **Move to Trash** in **Settings → Extensions**. This moves the project folder including its extra files. Settings, storage, Keychain entries and hook samples persist. Clear secret fields and apply settings before removal if you want to delete those entries.

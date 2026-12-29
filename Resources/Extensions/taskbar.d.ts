@@ -79,7 +79,16 @@ interface FilesTools {
   titleSuffix?: string
   preview?: string // plain text above the native preview
 }
+interface TaskbarTrack {
+  playing: boolean
+  title?: string
+  artist?: string
+  artwork?: string // HTTPS JPEG or PNG. Declare media:artwork:<host>.
+  buttons?: {id: string; icon: string; label: string}[] // Up to four SF Symbols. onAction("media:button:" + id, null)
+  controls?: ("open" | "previous" | "playPause" | "next")[] // onAction("media:" + control, null)
+}
 interface TaskbarItem {
+  media?: TaskbarTrack | null // media:provide uses the shared player instead of a separate button
   files?: FilesTools // files:context. Return {files:{}} for no visible controls.
   text?: string
   icon?: string
@@ -133,8 +142,24 @@ interface TaskbarEvent {
   id: string; title: string; calendar: string; start: number; end: number // Unix milliseconds
   allDay: boolean; url: string; location: string; notes: string
 }
-type TaskbarSubscription = "apps" | "windows" | "day" | "calendar" | "wake" | "space" | `shortcut:${string}`
+type TaskbarSubscription = `exit:${string}` | `audio:${string}` | `notification:${string}` | "apps" | "windows" | "day" | "calendar" | "wake" | "space" | `shortcut:${string}`
 declare const taskbar: {
+  media: {
+    /** Use with taskbar.extension(). Commands go only to a running app on a user click. */
+    desktopPlayer(options: {
+      name: string
+      bundleID: string
+      eventClass: string // four-character class for Prev, PlPs and Next
+      notification: string
+      artworkHost?: string // Current track artwork URL (pTrk/aUrl). Declare media:artwork:<host>.
+      /** Defaults to the Player State, Name and Artist fields. */
+      decode?(info: Record<string, string | boolean | number>): {
+        state: unknown // "Playing", "Paused" or "Stopped"
+        title?: unknown
+        artist?: unknown
+      }
+    }): Parameters<typeof taskbar.extension>[0]
+  }
   extension(definition: {
     name: string
     description?: string
@@ -148,7 +173,7 @@ declare const taskbar: {
     onClick?(): TaskbarResult<void>
     onMenu?(id: string): TaskbarResult<void>
     onAction?(id: string, value: any): TaskbarResult<void> // boolean, number, submitted text, file path or null
-    onEvent?(name: TaskbarSubscription | "browser" | "files" | "show" | "hide"): TaskbarResult<void>
+    onEvent?(name: TaskbarSubscription | "browser" | "files" | "show" | "hide", data?: boolean | Record<string, string | number | boolean> | null): TaskbarResult<void>
     onHook?(input: any): TaskbarResult<string> // --extension-hook <id>, JSON on stdin
   }): void
   closePanel(): void // interaction only

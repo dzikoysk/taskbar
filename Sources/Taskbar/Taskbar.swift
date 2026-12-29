@@ -184,7 +184,7 @@ final class ScreenPanels: NSObject, NSWindowDelegate {
         self.agenda = agenda
         self.store = store
         self.catalog = catalog
-        previews = WindowPreviews(store: store)
+        previews = WindowPreviews(store: store, extensions: extensions)
         super.init()
         // Workspace events also cover users who haven't granted Accessibility.
         // The store catches switches missed by AppKit and Space removals.

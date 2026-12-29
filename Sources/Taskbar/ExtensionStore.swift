@@ -24,6 +24,16 @@ struct InstalledExtension: Identifiable {
     }
     var nextRun = Date.distantPast
     var name: String { manifest?.name ?? file.deletingPathExtension().lastPathComponent }
+    var providesMedia: Bool { manifest?.permissions.contains("media:provide") == true }
+    var hasBarControl: Bool {
+        guard enabled, !providesMedia, let item else { return false }
+        return !item.icon.isEmpty || !item.text.isEmpty || item.inline?.isEmpty == false
+    }
+    var mediaSession: MediaSession? {
+        guard enabled, providesMedia, let track = item?.media else { return nil }
+        return MediaSession(id: id, name: name, track: track, target: mediaTarget)
+    }
+    var mediaTarget: MediaTarget? { enabled ? manifest?.mediaTarget : nil }
     var builtIn: Bool { id.hasPrefix("builtin.") }
     var fileLabel: String { builtIn ? file.lastPathComponent : String(id.dropFirst("local.".count)) }
     var undeclared: Set<String> { observed.subtracting(manifest?.permissions ?? []) }
@@ -33,13 +43,19 @@ struct InstalledExtension: Identifiable {
 final class ExtensionStore: ObservableObject {
     // Keep old preference keys and placement when upgrading from native indicators.
     private static let legacyIndicators = [("builtin.codex", "showCodex"), ("builtin.claude", "showClaude")]
-    static let defaultOrder = ["launcher", "windows", "pins"] + legacyIndicators.map(\.0) + ["files", "sound", "clock"]
+    static let defaultOrder = ["launcher", "windows", "media", "pins"] + legacyIndicators.map(\.0) + ["files", "sound", "clock"]
     static let nativeNames = ["launcher": "Applications", "windows": "Windows", "pins": "Pinned shortcuts",
-                              "files": "Files", "sound": "Audio mixer", "clock": "Clock and calendar"]
+                              "files": "Files", "media": "Media player", "sound": "Audio mixer", "clock": "Clock and calendar"]
     static let directory = FileManager.default.homeDirectoryForCurrentUser.appending(path: ".config/taskbar/extensions")
 
     @Published private(set) var plugins: [String: InstalledExtension] = [:]
     @Published private(set) var order: [String]
+    @Published var spotifyLikes: Bool {
+        didSet {
+            defaults.set(spotifyLikes, forKey: "spotifyLikes")
+            refresh(SpotifyAccount.plugin)
+        }
+    }
     @Published var message: String?
     let directory: URL
     private let defaults: UserDefaults
@@ -47,6 +63,7 @@ final class ExtensionStore: ObservableObject {
     var windowSnapshot: () -> String = { "[]" }
     var activateWindow: (String) -> Void = { _ in }
     private var shortcutMonitor: Any?
+    private let mediaEvents = MediaEvents()
     private var calendarObserver: EKEventStore?
     private var started = false
     private var subscriptions = Set<AnyCancellable>()
@@ -139,13 +156,23 @@ final class ExtensionStore: ObservableObject {
     init(directory: URL = ExtensionStore.directory, defaults: UserDefaults = .standard) {
         self.directory = directory
         self.defaults = defaults
+        spotifyLikes = defaults.object(forKey: "spotifyLikes") as? Bool ?? true
         order = defaults.stringArray(forKey: "barOrder") ?? Self.defaultOrder
         if !order.contains("files") {
             order.insert("files", at: order.firstIndex(of: "sound") ?? order.endIndex)
         }
+        if !order.contains("media") {
+            order.insert("media", at: order.firstIndex(of: "pins") ?? order.endIndex)
+        }
     }
 
     var installed: [InstalledExtension] { order.compactMap { plugins[$0] } }
+    var layoutControls: [String] {
+        order.filter { Self.nativeNames[$0] != nil || plugins[$0]?.hasBarControl == true }
+    }
+    var mediaSources: Set<String> {
+        Set(installed.filter { $0.enabled && $0.providesMedia }.map(\.id))
+    }
     var leading: [String] { Array(order.prefix(while: { $0 != "windows" })) }
     var trailing: [String] { Array(order.drop(while: { $0 != "windows" }).dropFirst()) }
 
@@ -153,6 +180,7 @@ final class ExtensionStore: ObservableObject {
         guard !started else { return }
         started = true
         browserChannel.start()
+        updateMediaObservers()
         let workspace = NSWorkspace.shared.notificationCenter
         for (center, notification, event) in [
             (workspace, NSWorkspace.didActivateApplicationNotification, "apps"),
@@ -175,7 +203,16 @@ final class ExtensionStore: ObservableObject {
         }
     }
 
+    private func updateMediaObservers() {
+        guard started else { return }
+        mediaEvents.sync(Array(plugins.values)) { [weak self] id, event, payload in
+            guard let self, plugins[id]?.events.contains(event) == true else { return }
+            run(id, action: "event:" + event, payload: payload)
+        }
+    }
+
     private func updateObservers() {
+        updateMediaObservers()
         let events = Set(plugins.values.filter(\.enabled).flatMap(\.events))
         if events.contains("calendar") && EKEventStore.authorizationStatus(for: .event) == .fullAccess {
             if calendarObserver == nil { calendarObserver = EKEventStore() }
@@ -253,6 +290,7 @@ final class ExtensionStore: ObservableObject {
         removeShortcuts()
         calendarObserver = nil
         subscriptions.removeAll()
+        mediaEvents.stop()
         watches.values.forEach { $0.stop() }
         watches.removeAll()
         for job in jobs.values { job.cancel() }
@@ -361,7 +399,7 @@ final class ExtensionStore: ObservableObject {
             cancel(id)
             if plugins[id]?.item?.published != nil { notifyConsumers(id) }
             plugins[id] = InstalledExtension(id: id, file: file.file, source: file.source,
-                enabled: defaults.bool(forKey: enabledKey(id)),
+                enabled: (defaults.object(forKey: enabledKey(id)) as? Bool) ?? (id == "builtin.spotify"),
                 allDisplays: defaults.bool(forKey: "extension.displays." + id),
                 present: defaults.bool(forKey: "extension.present." + id), error: file.error)
         }
@@ -463,6 +501,9 @@ final class ExtensionStore: ObservableObject {
         defaults.set(values, forKey: "extension.settings." + id)
         cancel(id)
         plugins[id]?.state = [:]
+        // A new subscription replays current audio activity into the cleared state.
+        plugins[id]?.events = []
+        updateObservers()
         refresh(id)
         return true
     }
@@ -513,7 +554,19 @@ final class ExtensionStore: ObservableObject {
         guard let plugin = plugins[id], (plugin.enabled && plugin.manifest != nil) || action == "inspect" else { return }
         if jobs[id] != nil {
             let invocation = Invocation(action: action, payload: payload, revision: revision)
-            if (action == "render" || action.hasPrefix("event:")) && pending[id]?.contains(invocation) == true { return }
+            if action.hasPrefix("event:notification:") {
+                // A pause may omit the title. Preserve ordered changes, but bound bursts
+                // from other processes without discarding pending user actions.
+                if pending[id]?.last == invocation { return }
+                if let queue = pending[id], queue.count >= 32,
+                   let oldest = queue.firstIndex(where: { $0.action.hasPrefix("event:notification:") }) {
+                    pending[id]?.remove(at: oldest)
+                }
+            } else if action.hasPrefix("event:audio:") {
+                pending[id]?.removeAll { $0.action == action }
+            } else if (action == "render" || action.hasPrefix("event:")) && pending[id]?.contains(invocation) == true {
+                return
+            }
             pending[id, default: []].append(invocation)
             return
         }
@@ -525,6 +578,9 @@ final class ExtensionStore: ObservableObject {
             request.visible = plugin.visible
             request.state = plugin.state
             request.grants = plugin.requiredAccess
+            if id == SpotifyAccount.plugin && !spotifyLikes {
+                request.grants.remove("secret:token")
+            }
             request.settings = settings(id).filter { plugin.manifest?.fields[$0.key]?.type != "secret" }
             if request.grants.contains("windows:read") { request.windows = windowSnapshot() }
             if request.grants.contains("files:context") {
@@ -608,7 +664,15 @@ final class ExtensionStore: ObservableObject {
         do {
             for capability in request.grants where capability.hasPrefix("secret:") {
                 let key = String(capability.dropFirst("secret:".count))
-                request.secrets[key] = try ExtensionSecrets.read(request.id, key)
+                if request.id == SpotifyAccount.plugin && key == "token" {
+                    let access = await SpotifyAccount.shared.access(for: request.action, hasTrack: request.state["spotify"] != nil)
+                    request.settings["spotifyConnected"] = String(access.connected)
+                    request.settings["spotifyRead"] = String(access.canRead)
+                    request.settings["spotifyLookup"] = String(request.action == "render")
+                    request.secrets[key] = access.token
+                } else {
+                    request.secrets[key] = try ExtensionSecrets.read(request.id, key)
+                }
             }
         } catch { return ExtensionReply(error: error.localizedDescription) }
         guard !Task.isCancelled else { return ExtensionReply() }

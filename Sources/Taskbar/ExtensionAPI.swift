@@ -47,9 +47,15 @@ struct ExtensionStyle: Codable, Equatable, Sendable {
 }
 
 enum ExtensionSecrets {
+    #if TASKBAR_EXTENSION_CHECK || TASKBAR_DESKTOP_CHECK
+    private static let servicePrefix = "io.taskbar.test." + UUID().uuidString + "."
+    #else
+    private static let servicePrefix = "io.taskbar.extension."
+    #endif
+
     private static func query(_ id: String, _ key: String) -> [String: Any] {
         [kSecClass as String: kSecClassGenericPassword,
-         kSecAttrService as String: "io.taskbar.extension." + id,
+         kSecAttrService as String: servicePrefix + id,
          kSecAttrAccount as String: key]
     }
 
@@ -64,6 +70,10 @@ enum ExtensionSecrets {
     }
 
     @concurrent static func write(_ value: String, id: String, key: String) async throws {
+        try store(value, id: id, key: key)
+    }
+
+    static func store(_ value: String, id: String, key: String) throws {
         var query = query(id, key)
         let status: OSStatus
         if value.isEmpty {

@@ -10,6 +10,11 @@ enum ExtensionGuide {
         Register one extension at the top level. Put data access and side effects inside callbacks.
         Declare every access in permissions. Use secret fields for Keychain values. Never log or publish secrets.
         Use taskbar.ui for native panels. Handle control IDs in onAction. Keep JSON state in taskbar.state.
+        For apps with standard Prev, PlPs and Next Apple events, use taskbar.extension(taskbar.media.desktopPlayer(options)).
+        See Spotify in Show Source. Verify the app's notification and event class before using the helper.
+        For the shared player declare media:provide. Return {media:null} when idle. Handle media:* controls in onAction.
+        Subscribe to audio:<bundle ID> for output activity or notification:<exact name> for untrusted distributed metadata.
+        Declare events:<subscription> for each. Read onEvent(name, data) and keep the latest track in taskbar.state.
         For the full Files window request files:context and read taskbar.files.context() in render().
         Return {files:{}} when disconnected. Returning only files tools keeps the bar free of extra icons.
         Use unique action IDs. onAction receives the clicked path for row menus and null for toolbar or notice buttons.
@@ -18,7 +23,7 @@ enum ExtensionGuide {
         For project helpers use manifest.json with a scripts array. Keep existing projects compatible.
         Explain the requested access and how to test the result. Leave enabling it to the user.
         Tell the user how to review the code with Show Source in Taskbar Settings > Extensions,
-        enable it themselves, and check Options and console for logs.
+        enable it themselves, and expand Console for logs.
         Saving edits reloads an enabled script automatically.
 
         API reference (TypeScript declarations for use from JavaScript)

@@ -58,7 +58,20 @@ private struct WindowFit: Equatable {
 final class WindowStore: ObservableObject {
     // Capture previews immediately, even when a window minimizes before its button appears.
     @Published private(set) var windows: [ShelfWindow] = []
-    var taskWindows: [ShelfWindow] { windows.filter(\.isConfirmed) }
+    private var representedPlayers: [UUID: String] = [:]
+    @Published private var replacedWindows = Set<UInt64>()
+    var taskWindows: [ShelfWindow] { windows.filter { $0.isConfirmed && !replacedWindows.contains($0.id) } }
+
+    func setPlayer(_ bundle: String?, panel: UUID) {
+        guard representedPlayers[panel] != bundle else { return }
+        representedPlayers[panel] = bundle
+        updateButtons(windows)
+    }
+
+    func playerWindow(_ pid: pid_t) -> ShelfWindow? {
+        let matches = windows.filter { $0.pid == pid && $0.onActiveSpace }
+        return matches.first(where: \.isFocused) ?? matches.first(where: { !$0.isMinimized }) ?? matches.first
+    }
     @Published private var showsAllDisplays = false
     private var sharedOrder = SharedWindowOrder()
     private var sharedButtons: [ShelfWindow] = []
@@ -1246,7 +1259,7 @@ final class WindowStore: ObservableObject {
             return (taskWindows.filter { $0.displayID == display }, slots)
         }
         let saved = inventory.savedWindows(on: spaces.barID(space), names: appNames, displays: displays).filter {
-            $0.isConfirmed && appNames[$0.pid] != nil && isVisibleApp($0.pid)
+            $0.isConfirmed && !replacedWindows.contains($0.id) && appNames[$0.pid] != nil && isVisibleApp($0.pid)
         }
         let combined = spaces.incomingWindows(on: display, activeWindows: taskWindows, saved: saved)
         if showsAllDisplays {
@@ -1265,6 +1278,25 @@ final class WindowStore: ObservableObject {
                let active = spaces.desktop(on: display), spaces.fullScreen.contains(active) { return false }
             return isVisibleApp(window.pid)
         }
+        updateButtons(next)
+        guard windows != next else { return }
+        // A changing song title or terminal clock should not keep the fast timer running.
+        if refreshTimer != nil && !windows.elementsEqual(next, by: {
+            $0.id == $1.id && $0.isMinimized == $1.isMinimized && $0.isFocused == $1.isFocused
+        }) {
+            updatePolling(activity: true)
+        }
+        windows = next
+    }
+
+    private func updateButtons(_ inventoryWindows: [ShelfWindow]) {
+        var hidden = Set<UInt64>()
+        for bundle in Set(representedPlayers.values) {
+            let matches = inventoryWindows.filter { $0.isConfirmed && appIDs[$0.pid] == bundle }
+            if matches.count == 1, let window = matches.first, window.onActiveSpace { hidden.insert(window.id) }
+        }
+        if replacedWindows != hidden { replacedWindows = hidden }
+        let next = hidden.isEmpty ? inventoryWindows : inventoryWindows.filter { !hidden.contains($0.id) }
         let nextSlots: WindowSlots
         if showsAllDisplays {
             inventory.pruneSharedOrder(&sharedOrder)
@@ -1275,14 +1307,6 @@ final class WindowStore: ObservableObject {
             nextSlots = WindowSlots(windows: next, displays: displays)
         }
         if slots != nextSlots { slots = nextSlots }
-        guard windows != next else { return }
-        // A changing song title or terminal clock should not keep the fast timer running.
-        if refreshTimer != nil && !windows.elementsEqual(next, by: {
-            $0.id == $1.id && $0.isMinimized == $1.isMinimized && $0.isFocused == $1.isFocused
-        }) {
-            updatePolling(activity: true)
-        }
-        windows = next
     }
 
     nonisolated private static func scan(_ apps: [AppSnapshot], displays: [ShelfDisplay],
