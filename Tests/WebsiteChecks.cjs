@@ -47,6 +47,23 @@ async function checkDesktop(page, width) {
     assert(bounds.width >= 840 && bounds.height >= 480, "Files preview too small")
   }
 
+  const player = desktop.getByRole("group", { name: "Spotify demo" })
+  const heart = player.getByRole("button", { name: "Like track" })
+  await player.getByLabel("Pause track").click()
+  await player.getByLabel("Play track").click()
+  assert.equal(await heart.getAttribute("aria-pressed"), "false")
+  if (width > 410) {
+    await player.getByLabel("Next track").click()
+    assert.equal(await heart.getAttribute("aria-pressed"), "true")
+    await heart.click()
+    await player.getByLabel("Previous track").click()
+    await player.getByLabel("Next track").click()
+    assert.equal(await heart.getAttribute("aria-pressed"), "false")
+  }
+  await heart.click()
+  assert.equal(await heart.getAttribute("aria-pressed"), "true")
+  assert(await desktop.locator(".strip").evaluate(bar => bar.scrollWidth <= bar.clientWidth), width + "px: bar overflow")
+
   for (const edge of ["bottom", "top"]) {
     if (edge === "top") await page.click("#position")
     await desktop.locator("#open-files").click()
@@ -130,13 +147,13 @@ async function main() {
     page.setDefaultTimeout(3000)
     const errors = []
     page.on("pageerror", error => errors.push(error.message))
-    for (const width of [1440, 1024, 820, 768, 681, 680, 600, 540, 390, 320]) {
+    for (const width of [1440, 1024, 820, 768, 681, 680, 600, 540, 411, 390, 320]) {
       await checkDesktop(page, width)
     }
     await checkGuide(page)
     assert.deepEqual(errors, [])
     console.log(
-      "Website: verified toolbar alignment and calendar interactions on both edges, the Files guide and all three extension demos."
+      "Website: verified track changes, likes, toolbar alignment and calendar interactions on both edges, the Files guide and all three extension demos."
     )
   } finally {
     await browser.close()

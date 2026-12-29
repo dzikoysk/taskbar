@@ -44,11 +44,14 @@ struct OAuthConnection<Options: View>: View {
             Text("Sign in at \(account.provider.authorizationURL.host() ?? "") · API \(account.provider.apiHost)")
             Text("Token endpoint  \(account.provider.tokenURL.absoluteString)").textSelection(.enabled)
             if !account.provider.scopes.isEmpty {
-                Text("Scopes  " + account.provider.scopes.joined(separator: ", ")).foregroundStyle(.secondary)
+                let scopes = connection?.scopes ?? account.provider.scopes
+                Text((connection == nil ? "Requested scopes  " : "Granted scopes  ") + scopes.joined(separator: ", "))
+                    .foregroundStyle(.secondary)
             }
             if let connection {
+                let missing = account.provider.scopes.filter { !connection.scopes.contains($0) }
                 HStack {
-                    Label("\(name) connected", systemImage: "checkmark.circle.fill")
+                    Label("\(name) connected", systemImage: missing.isEmpty ? "checkmark.circle.fill" : "exclamationmark.triangle")
                     Spacer()
                     if login != nil {
                         Button("Cancel", action: cancel)
@@ -59,12 +62,12 @@ struct OAuthConnection<Options: View>: View {
                         Button("Disconnect") { update(nil) }
                     }
                 }
-                options()
-                if !Set(account.provider.scopes).isSubset(of: connection.scopes) {
-                    Text(connection.clientID == nil
-                         ? "Disconnect and sign in to grant the remaining permissions."
-                         : "Reconnect to grant the remaining permissions.").foregroundStyle(.secondary)
+                if !missing.isEmpty {
+                    let action = connection.clientID == nil ? "Disconnect and sign in again" : "Reconnect"
+                    Text("\(action) to grant missing access: " + missing.joined(separator: ", "))
+                        .foregroundStyle(.orange)
                 }
+                options()
             } else {
                 if let instructions = account.provider.instructions {
                     Text(instructions).foregroundStyle(.secondary)

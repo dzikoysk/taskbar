@@ -204,7 +204,7 @@ open dist/Taskbar.app</code></pre></div>
         <ol>
           <li>Create a personal Web API app in the <a href="https://developer.spotify.com/dashboard">Spotify Developer Dashboard</a>. Spotify requires Premium for the app owner and limits <a href="https://developer.spotify.com/personal/documentation/web-api/concepts/access-tiers">personal access</a> to the owner and invited users.</li>
           <li>Save <code>io.taskbar.spotify://callback</code> as a redirect URI. Copy the Client ID into Taskbar. Keep the Client Secret private.</li>
-          <li>Click <strong>Connect Spotify</strong> and allow library access. If you connected before saved status was available, click <strong>Reconnect Spotify</strong> to grant read access.</li>
+          <li>Click <strong>Connect Spotify</strong> and allow library access.</li>
         </ol>
         <p>Taskbar checks whether the current track is in Liked Songs when the song changes. Click an empty heart to save it or a filled heart to remove it. If the check fails, click the warning icon to retry. <strong>Disconnect</strong> removes local credentials. To revoke access at Spotify, visit <a href="https://www.spotify.com/account/apps/">Manage apps</a>.</p>
         <p>Drag sources into priority order. Spotify comes first by default. Active sources take precedence over paused ones. Pin Spotify alone to hide all other sources, or unpin everything to allow all sources again.</p>

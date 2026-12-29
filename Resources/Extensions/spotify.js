@@ -19,6 +19,7 @@ function readTrack(info) {
   if (!sameTrack) {
     taskbar.state.set("saveError", null)
     taskbar.state.set("checked", null)
+    taskbar.state.set("saved", null)
   }
 
   const cover = typeof artwork === "string" && /^https:\/\/i\.scdn\.co\/image\/[a-f0-9]+$/i.test(artwork)
@@ -37,6 +38,14 @@ function saveButton(id) {
       id: "check:" + id,
       icon: error ? "exclamationmark.triangle" : "ellipsis",
       label: error || "Check Liked Songs"
+    }
+  }
+  // Older connections can save tracks but cannot tell us what is already liked.
+  if (!error && taskbar.state.get("checked") !== id) {
+    return {
+      id: "save:" + id,
+      icon: "plus.circle",
+      label: "Save to Liked Songs. Reconnect Spotify in Settings → Extensions to see saved status."
     }
   }
   return {
@@ -69,7 +78,7 @@ async function libraryRequest(id, action) {
     if (!result.ok) return "Could not update Liked Songs. Retry"
     const saved = check ? result.json()?.[0] : action === "save"
     if (typeof saved !== "boolean") return "Could not check Liked Songs. Retry"
-    if (check) taskbar.state.set("checked", id)
+    taskbar.state.set("checked", id)
     taskbar.state.set("saved", saved ? id : null)
     return null
   } catch {

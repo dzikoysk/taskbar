@@ -221,6 +221,10 @@ enum PluginAPIChecks {
         let other = "spotify:track:9876543210987654321098"
         let changed = await ExtensionWorker.run(.init(source: check, action: "event:" + metadata, grants: grants, oauth: readable, state: liked.state, payload: details.replacingOccurrences(of: uri, with: other)))
         precondition(changed.item?.media?.buttons?.first?.id == "check:" + other)
+        let nextLiked = await ExtensionWorker.run(.init(source: check.replacingOccurrences(of: uri, with: other),
+            action: "render", grants: grants, oauth: signed, state: changed.state))
+        precondition(nextLiked.item?.media?.buttons?.first?.id == "remove:" + other)
+        precondition(nextLiked.item?.media?.buttons?.first?.icon == "heart.fill")
         let limited = await ExtensionWorker.run(.init(source: """
             taskbar.oauth.request = async () => ({ status: 429, headers: { "retry-after": "60" } })
             """ + "\n" + source, action: "render", grants: grants, oauth: signed, state: pending.state))
@@ -229,7 +233,7 @@ enum PluginAPIChecks {
         precondition(blocked.item?.media?.buttons?.first?.id == "check:" + uri)
         precondition(blocked.item?.media?.buttons?.first?.icon == "exclamationmark.triangle")
         let withHeart = await ExtensionWorker.run(.init(source: mock, action: "render", grants: grants, oauth: connected, state: art.state))
-        precondition(withHeart.item?.media?.buttons?.first?.icon == "heart")
+        precondition(withHeart.item?.media?.buttons?.first?.icon == "plus.circle")
         let save = "ui:media:button:save:" + uri
         let failed = await ExtensionWorker.run(.init(source: mock, action: save, grants: grants, oauth: connected, state: withHeart.state))
         precondition(failed.item?.media?.buttons?.first?.icon == "exclamationmark.triangle")
@@ -249,7 +253,7 @@ enum PluginAPIChecks {
         precondition(disconnected.item?.media?.buttons == nil && disconnected.item?.media?.title == "Title")
         let reconnected = await ExtensionWorker.run(.init(source: mock, action: "render",
                                                           grants: grants, oauth: connected, state: disconnected.state))
-        precondition(reconnected.item?.media?.buttons?.first?.icon == "heart")
+        precondition(reconnected.item?.media?.buttons?.first?.icon == "plus.circle")
         let rejected = await ExtensionWorker.run(.init(source: source, action: "render",
             grants: grants.subtracting(["media:artwork:i.scdn.co"]), state: art.state))
         precondition(rejected.error != nil && rejected.item == nil)

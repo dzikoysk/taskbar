@@ -23,12 +23,12 @@
     "applicationCategory": "UtilitiesApplication",
     "description": "A native Mac taskbar with separate window buttons, a keyboard launcher and a panel on each display.",
     "screenshot": "preview.png",
-    "featureList": ["Apple Calendar and Google Calendar meeting reminders", "Customizable tray icons", "Per-app volume control", "Bluetooth microphone and output preferences", "Ungrouped window buttons", "Window previews", "Numbered keyboard shortcuts", "Presentation Mode", "Multi-monitor taskbars", "Keyboard app launcher", "Files with tabs, split panes and terminals", "Custom file and folder menus", "Finder integration", "JavaScript extensions for Taskbar and Files"]
+    "featureList": ["Spotify playback and Liked Songs", "Fast Minimize", "OAuth for extensions", "Apple Calendar and Google Calendar meeting reminders", "Customizable tray icons", "Per-app volume control", "Bluetooth microphone and output preferences", "Ungrouped window buttons", "Window previews", "Numbered keyboard shortcuts", "Presentation Mode", "Multi-monitor taskbars", "Keyboard app launcher", "Files with tabs, split panes and terminals", "Custom file and folder menus", "Finder integration", "JavaScript extensions for Taskbar and Files"]
   }
   </script>
   <link rel="icon" href="taskbar.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="style.css?v=11">
-  <script defer src="demo.js?v=10"></script>
+  <link rel="stylesheet" href="style.css?v=12">
+  <script defer src="demo.js?v=11"></script>
 </head>
 <body>
   <a class="skip" href="#main">Skip to content</a>
@@ -130,6 +130,14 @@
             <button type="button" data-window="terminal"><i class="console"></i><span>Terminal</span></button>
             <button type="button" data-window="notes"><i class="memo"></i><span>Notes</span></button>
           </div>
+          <div class="demo-player" role="group" aria-label="Spotify demo" hidden>
+            <span class="album" aria-hidden="true"></span>
+            <span class="song" aria-live="polite"></span>
+            <button type="button" aria-label="Previous track"><svg viewBox="0 0 16 16"><path d="M2 2h2v12H2zM14 2 4 8l10 6z"/></svg></button>
+            <button type="button" aria-label="Pause track"><svg viewBox="0 0 16 16"><path d="M4 2h3v12H4zM9 2h3v12H9z"/></svg></button>
+            <button type="button" aria-label="Next track"><svg viewBox="0 0 16 16"><path d="M12 2h2v12h-2zM2 2l10 6-10 6z"/></svg></button>
+            <button type="button" aria-label="Like track" aria-pressed="false"><svg viewBox="0 0 16 16"><path d="M8 14 2 8C-2 3 5-1 8 4c3-5 10-1 6 4Z"/></svg></button>
+          </div>
           <button type="button" id="open-files" aria-label="Files" title="Files" aria-controls="quick-files" aria-expanded="false">
             <svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><path d="M2 5q0-1 1-1h5l2 2h7q1 0 1 1v9H2zM2 8h16"/></svg>
           </button>
@@ -215,7 +223,7 @@
           <path d="M18 14l-7 6 7 6m16-12 7 6-7 6m-5-15-6 18" fill="none"/>
         </svg>
         <h2>JavaScript extensions</h2>
-        <p>Build a tray button, a panel or a Files action. Save your script to reload it. The Codex and Claude indicators use the same API.</p>
+        <p>Build a tray button, a panel or a Files action. Save your script to reload it. Spotify, Codex and Claude use the same API. Extensions can also connect accounts with OAuth.</p>
         <a href="guide.html#extensions">Create an extension →</a>
       </article>
       <article>
@@ -252,6 +260,7 @@
     <section id="audio" class="audio-feature" aria-labelledby="audio-title">
       <div>
         <h2 id="audio-title">Per-app volume mixer</h2>
+        <p>Skip tracks, pause playback and like songs from the <a href="guide.html#media">Spotify player</a> beside your windows.</p>
         <p>Turn down Spotify without lowering the volume of your call. Taskbar remembers the volume you set for each app.</p>
         <p>Listen through Bluetooth headphones and use your Mac’s built-in microphone. Star both in Devices to remember your choices.</p>
         <a href="guide.html#mixer">How the mixer works →</a>

@@ -726,3 +726,50 @@ for (const sample of samples) {
     }
   })
 }
+
+// The demo keeps likes per track and never contacts Spotify.
+function setupPlayer(player) {
+  const songs = [
+    { title: 'Mira · Low Tide', hue: 0, liked: false },
+    { title: 'Kite · Afterglow', hue: 105, liked: true },
+    { title: 'Arlo · Drift', hue: 220, liked: false }
+  ]
+  const [previous, playback, next, like] = player.querySelectorAll('button')
+  const title = player.querySelector('.song')
+  const cover = player.querySelector('.album')
+  const playbackIcon = playback.querySelector('path')
+  const pause = playbackIcon.getAttribute('d')
+  let index = 0
+  let playing = true
+
+  function render() {
+    const song = songs[index]
+    title.textContent = song.title
+    player.title = song.title
+    cover.style.filter = 'hue-rotate(' + song.hue + 'deg)'
+    playbackIcon.setAttribute('d', playing ? pause : 'M3 2l11 6-11 6Z')
+    playback.setAttribute('aria-label', playing ? 'Pause track' : 'Play track')
+    like.setAttribute('aria-pressed', String(song.liked))
+  }
+
+  function skip(delta) {
+    index = (index + delta + songs.length) % songs.length
+    playing = true
+    render()
+  }
+
+  previous.onclick = () => skip(-1)
+  next.onclick = () => skip(1)
+  playback.onclick = () => {
+    playing = !playing
+    render()
+  }
+  like.onclick = () => {
+    songs[index].liked = !songs[index].liked
+    render()
+  }
+  render()
+  player.hidden = false
+}
+
+setupPlayer(desktop.querySelector('.demo-player'))
