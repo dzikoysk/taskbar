@@ -23,7 +23,7 @@ Switch directly between windows of the same app. Enable Fast Minimize in Behavio
 - **Presentation Mode** shows only selected apps on the bar while you share your screen.
 - **Displays and Spaces** each show their own windows. Choose where pins, the clock and other controls appear.
 - **[Files](https://taskbar.dzikoysk.net/guide.html#files)** opens recent downloads on the bar. Expand it for tabs, split panes and terminals, or use Finder. [Customize right-click menus](https://taskbar.dzikoysk.net/guide.html#file-menus) separately for files and folders.
-- **JavaScript extensions** add controls to Taskbar and Files, provide media players and connect accounts with OAuth. Try the [Git, calendar and usage examples](Examples/Extensions).
+- **JavaScript extensions** add controls to Taskbar and Files, provide media players and connect accounts with OAuth. [Git in Files](https://taskbar.dzikoysk.net/guide.html#files-git) is built in. Try the [calendar and usage examples](Examples/Extensions).
 
 ## Installation
 

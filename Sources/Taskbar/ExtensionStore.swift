@@ -395,13 +395,16 @@ final class ExtensionStore: ObservableObject {
         for id in order where id.hasPrefix("local.") && !ids.contains(id) {
             uninstall(id)
         }
+        // Keep the original local Git example and its repository trust settings in charge.
+        let useBundledGit = localAvailable && !ids.contains("local.Git.taskbar/index.js")
         for file in files {
             let id = file.id
+            let enabledByDefault = id == "builtin.spotify" || (id == "builtin.git" && useBundledGit)
             if let plugin = plugins[id], plugin.source == file.source, file.error == nil || file.error == plugin.error { continue }
             cancel(id)
             if plugins[id]?.item?.published != nil { notifyConsumers(id) }
             plugins[id] = InstalledExtension(id: id, file: file.file, source: file.source,
-                enabled: (defaults.object(forKey: enabledKey(id)) as? Bool) ?? (id == "builtin.spotify"),
+                enabled: (defaults.object(forKey: enabledKey(id)) as? Bool) ?? enabledByDefault,
                 allDisplays: defaults.bool(forKey: "extension.displays." + id),
                 present: defaults.bool(forKey: "extension.present." + id), error: file.error)
         }

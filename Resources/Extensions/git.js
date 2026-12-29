@@ -1,4 +1,20 @@
-/// <reference path="../../../Resources/Extensions/taskbar.d.ts" />
+/// <reference path="./taskbar.d.ts" />
+
+// /usr/bin/git is a launcher that can offer to install Apple's developer tools.
+// Check the selected toolchain before using it, once per worker invocation.
+let available
+function hasGit() {
+  if (available !== undefined) return available
+  try {
+    const tools = taskbar.process.run("/usr/bin/xcode-select", ["-p"])
+    const path = tools.stdout.trim()
+    available = tools.status === 0 && path.startsWith("/") &&
+      taskbar.process.run("/bin/test", ["-x", path + "/usr/bin/git"]).status === 0
+  } catch {
+    available = false
+  }
+  return available
+}
 
 function run(dir, ...args) {
   return taskbar.process.run("/usr/bin/git", [
@@ -14,7 +30,7 @@ function run(dir, ...args) {
 }
 
 function repository(dir) {
-  if (!dir) return null
+  if (!dir || !hasGit()) return null
   const check = run(dir, "rev-parse", "--show-toplevel")
   if (check.status) return null
   const actual = check.stdout.replace(/\n$/, "")
@@ -152,7 +168,7 @@ function decorations(root, dir, changes) {
 taskbar.extension({
   name: "Git",
   description: "Show the branch automatically. Trust a repository in Files to see changes.",
-  permissions: ["storage", "files:context", "process:/usr/bin/git", "clipboard:write"],
+  permissions: ["storage", "files:context", "process:/usr/bin/xcode-select", "process:/bin/test", "process:/usr/bin/git", "clipboard:write"],
   settings: {
     repository: {
       type: "string",

@@ -63,7 +63,7 @@ binary="$app/Contents/MacOS/Taskbar"
 [[ "$(lipo -archs "$binary")" == arm64 ]]
 status="$(printf '{}' | "$binary" --claude-statusline)"
 [[ -z "$status" ]]
-for resource in runtime.js codex.js claude.js spotify.js starter.js taskbar.d.ts README.md; do
+for resource in runtime.js codex.js claude.js git.js spotify.js starter.js taskbar.d.ts README.md; do
     cmp "Resources/Extensions/$resource" "$app/Contents/Resources/Extensions/$resource"
 done
 fixture='{"source":"taskbar.extension({name:\"Test\",render(){return {text:\"Ready\"}}})","action":"render","storage":{},"settings":{},"id":"","grants":[],"secrets":{},"published":{},"state":{},"payload":"","windows":"[]","visible":false}'

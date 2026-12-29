@@ -188,7 +188,8 @@ open dist/Taskbar.app</code></pre></div>
         <p>Press <kbd>⌥⌘T</kbd> or click the terminal icon to show or hide a pane’s interactive zsh shell. It starts in that folder. In Recent or Pinned it uses the selection’s folder, the sole Recent source or your home folder. Switching tabs or hiding the terminal keeps programs running. Browsing elsewhere leaves the shell alone. Use <code>cd</code> to change directories or <code>exit</code> and then <strong>New Terminal</strong> to start in the current folder.</p>
         <p>Closing a pane, tab or the Files window ends its terminal sessions without a prompt. Installed command-line tools such as Claude Code and Codex use your usual shell configuration.</p>
         <h3 id="files-git">Git in Files</h3>
-        <p>Enable the <a href="#files-api">Git extension</a> and keep Taskbar running. The branch appears beside the path in the full Files window. Choose <strong>Trust Repository</strong> only for checkouts you trust. Git status can run filters configured by the repository.</p>
+        <p>Taskbar includes the Git extension and enables it by default. Keep Taskbar running and open a checkout in Files. If Apple’s Git tools are unavailable, Files works without Git controls. The branch appears beside the path in the full Files window. Choose <strong>Trust Repository</strong> only for checkouts you trust. Git status can run filters configured by the repository.</p>
+        <p>If you installed the original <code>Git.taskbar</code> example, Taskbar keeps your local copy and its settings. To switch, disable the local copy in <strong>Settings → Extensions</strong>, enable the built-in Git extension and trust your checkouts again.</p>
         <p>Files remembers trusted paths across restarts. Hover over a badge for staging details or folder counts. Click the branch to refresh. To revoke trust, right-click a row and choose <strong>Git → Forget Repository Trust</strong>. If Git is missing, check that <strong>Extension menus</strong> is visible for that item type in <a href="#file-menus">Context Menu</a>.</p>
       </section>
 
@@ -479,8 +480,6 @@ Edit index.js and declare the access you use. Explain how to test the result. Le
             <dd>Build a seven-column grid, browse months and open meeting links. Calendar access covers every calendar Taskbar can read.</dd>
             <dt><a href="https://github.com/dzikoysk/taskbar/blob/main/Examples/Extensions/Files.taskbar/index.js">Download browser ↗</a></dt>
             <dd>Watch Downloads, browse folders, preview files with Quick Look and pin files by dropping them onto the panel.</dd>
-            <dt><a href="https://github.com/dzikoysk/taskbar/blob/main/Examples/Extensions/Git.taskbar/index.js">Git in Files ↗</a></dt>
-            <dd>Files shows the branch automatically. Click Trust Repository below the path to remember that path across restarts and show file badges and change counts. To revoke trust, right-click a file and choose Git → Forget Repository Trust. In Files, click the branch to refresh status or right-click a file to copy its relative path. Enable the tray option to see the branch on Taskbar too.</dd>
             <dt><a href="https://github.com/dzikoysk/taskbar/blob/main/Examples/Extensions/Credits.taskbar/index.js">AI usage ↗</a></dt>
             <dd>Combine Codex usage with an OpenRouter balance. Enter the API key in <strong>Options</strong> and apply settings.</dd>
           </dl>
@@ -522,7 +521,7 @@ Edit index.js and declare the access you use. Explain how to test the result. Le
 })</code></pre></div>
           <p><code>taskbar.files.context()</code> returns the active folder, selection, tab and pane, or <code>null</code> when disconnected. Navigation and selection changes trigger <code>onEvent("browser")</code> and a fresh render. Use a file watch or refresh interval for changes on disk.</p>
           <p>Give every action a unique ID. Row menus pass the clicked path, which can differ from the selection. Toolbar and notice buttons pass <code>null</code>. A Files action can show the terminal but cannot type into it.</p>
-          <p>Use <code>toolbar.placement: "path"</code> for a branch label beside the folder, <code>decorations</code> for file badges and <code>notice</code> for a prompt. The <a href="https://github.com/dzikoysk/taskbar/tree/main/Examples/Extensions/Git.taskbar">Git example</a> also adds a preview and sidebar shortcut.</p>
+          <p>Use <code>toolbar.placement: "path"</code> for a branch label beside the folder, <code>decorations</code> for file badges and <code>notice</code> for a prompt. The <a href="https://github.com/dzikoysk/taskbar/blob/main/Resources/Extensions/git.js">bundled Git extension</a> also adds a preview and sidebar shortcut.</p>
           <h4>Send an authenticated request</h4>
           <p>This example reads your OpenRouter balance every five minutes. Set the key in <strong>Options</strong>. The script sends it in the Authorization header and displays the balance on the bar.</p>
           <div class="code javascript"><pre><code>taskbar.extension({

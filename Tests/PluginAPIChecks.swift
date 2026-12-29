@@ -337,7 +337,7 @@ enum PluginAPIChecks {
         start.state = active.state
         let idle = await ExtensionWorker.run(start)
         precondition(idle.item != nil && idle.item?.media == nil && idle.error == nil)
-        let git = try example("Git")
+        let git = try ExtensionResources.read("git.js")
         let browser = BrowserContext(directory: path, selection: path + "/helper.js", folder: false,
                                      tab: UUID(), pane: "left", split: true, tabs: 2)
         let terminalTool = """
@@ -364,7 +364,19 @@ enum PluginAPIChecks {
         try gitInit.run()
         gitInit.waitUntilExit()
         precondition(gitInit.terminationStatus == 0)
-        let gitGrants: Set<String> = ["files:context", "process:/usr/bin/git", "clipboard:write"]
+        let gitGrants: Set<String> = ["files:context", "process:/usr/bin/xcode-select", "process:/bin/test",
+                                      "process:/usr/bin/git", "clipboard:write"]
+        for status in [0, 1] {
+            let unavailable = """
+            taskbar.process.run = command => {
+              console.log(command)
+              return command === "/usr/bin/xcode-select" ? {status: \(status), stdout: "/missing"} : {status: 1}
+            }
+            """ + "\n" + git
+            let missing = await ExtensionWorker.run(.init(source: unavailable, action: "render", grants: gitGrants, browser: browser))
+            precondition(missing.error == nil && missing.item?.files == BrowserTools())
+            precondition(missing.log == (status == 0 ? ["/usr/bin/xcode-select", "/bin/test"] : ["/usr/bin/xcode-select"]))
+        }
         let automatic = await ExtensionWorker.run(.init(source: git, action: "render", grants: gitGrants, browser: browser))
         precondition(automatic.item?.files?.toolbar?.title == "check" && automatic.item?.files?.decorations == nil, "\(automatic)")
         precondition(automatic.item?.files?.toolbar?.placement == "path")
@@ -382,7 +394,7 @@ enum PluginAPIChecks {
         let status = await ExtensionWorker.run(.init(source: git, action: "event:browser", settings: args,
                                                     grants: gitGrants, browser: browser))
         precondition(status.item?.text == "check" && status.item?.files?.decorations?[path + "/helper.js"]?.text == "A", "\(status)")
-        var gitPlugin = InstalledExtension(id: "local.git", file: test, source: git, enabled: true, item: trusted.item)
+        var gitPlugin = InstalledExtension(id: "builtin.git", file: test, source: git, enabled: true, item: trusted.item)
         precondition(!gitPlugin.hasBarControl)
         gitPlugin.item = status.item
         precondition(gitPlugin.hasBarControl)

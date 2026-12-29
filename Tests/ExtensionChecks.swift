@@ -127,7 +127,9 @@ struct ExtensionChecks {
         }
         try await wait { manager.plugins[id]?.manifest != nil && manager.plugins["builtin.claude"]?.item != nil }
         try await wait { manager.plugins[projectID]?.manifest?.name == projectName }
-        precondition(manager.plugins[projectID]?.enabled == false && manager.plugins.count == 5)
+        precondition(manager.plugins[projectID]?.enabled == false && manager.plugins.count == 6)
+        try await wait { manager.plugins["builtin.git"]?.item != nil }
+        precondition(manager.plugins["builtin.git"]?.enabled == true && !manager.layoutControls.contains("builtin.git"))
         try await wait { AudioMixer.shared.watchesPlayback }
         let player = "builtin.spotify"
         try await wait { manager.plugins[player]?.events.count == 3 }
@@ -177,7 +179,7 @@ struct ExtensionChecks {
         try await wait { manager.plugins[projectID]?.item?.text == "Tick 1" }
         try example.replacingOccurrences(of: #""Count""#, with: #""Tasks""#).write(to: index, atomically: true, encoding: .utf8)
         try await wait { manager.plugins[projectID]?.item?.text == "Tasks 1" }
-        for protected in ["builtin.codex", "builtin.claude", "builtin.spotify", "unknown"] {
+        for protected in ["builtin.codex", "builtin.claude", "builtin.spotify", "builtin.git", "unknown"] {
             precondition((try? manager.removal(for: protected)) == nil)
         }
         let removal = try manager.removal(for: projectID)
@@ -310,11 +312,16 @@ struct ExtensionChecks {
         print("Media: verified named event delivery, shared player controls and disable.")
         manager.stop()
         try FileManager.default.removeItem(at: file)
+        let legacyGit = directory.appending(path: "Git.taskbar")
+        try FileManager.default.createDirectory(at: legacyGit, withIntermediateDirectories: false)
+        try starter.write(to: legacyGit.appending(path: "index.js"), atomically: true, encoding: .utf8)
         reopened.start()
         defer { reopened.stop() }
         try await wait { !reopened.order.contains(id) }
         try await wait { reopened.plugins["builtin.spotify"]?.manifest != nil }
         precondition(reopened.plugins["builtin.spotify"]?.enabled == false)
+        try await wait { reopened.plugins["local.Git.taskbar/index.js"]?.manifest != nil }
+        precondition(reopened.plugins["builtin.git"]?.enabled == false)
         reopened.setEnabled(true, id: "builtin.spotify")
         try await wait { reopened.plugins["builtin.spotify"]?.events.count == 3 }
         precondition(reopened.plugins["builtin.music"] == nil)
