@@ -92,6 +92,7 @@ taskbar.extension({
     scopes: ["user-library-modify", "user-library-read"],
     dashboardURL: "https://developer.spotify.com/dashboard",
     instructions: "For Liked Songs, create a personal Web API app with Spotify Premium. Playback works without signing in.",
+    preserveState: ["track", "active", "spotify"],
     enabledBy: "likes"
   },
   settings: {

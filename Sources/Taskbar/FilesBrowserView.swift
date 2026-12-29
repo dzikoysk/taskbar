@@ -280,7 +280,8 @@ struct FilesBrowserView: View {
                     try await Task.sleep(for: .milliseconds(200))
                     next = try await FileBrowser.search(directory, query: query, showHidden: request.hidden, sort: request.sort)
                 } else {
-                    next = try await FileBrowser.read(request.source, showHidden: request.hidden, sort: request.sort)
+                    next = try await FileBrowser.read(request.source, showHidden: request.hidden, sort: request.sort,
+                                                      revealing: files.pendingReveal)
                 }
                 try Task.checkCancellation()
                 let directories = request.source.directories.subtracting(next.inaccessible)

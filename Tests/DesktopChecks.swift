@@ -315,6 +315,10 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
         store.setPlayer(id, panel: panel)
         try require(store.taskWindows.isEmpty && store.playerWindow(getpid()) == window, "Lost widget window target")
         store.setPlayer(nil, panel: panel)
+        store.setTestWindows([window], applicationIDs: [getpid(): id, getpid() + 1: id])
+        store.setPlayer(id, panel: panel)
+        try require(store.taskWindows == [window], "Ambiguous player instance took over a window.")
+        store.setPlayer(nil, panel: panel)
         try require(store.taskWindows == [window], "Window button did not return")
         print("Media: verified window replacement, four title positions, stable widths and controls at 32 and 60 points.")
     }
@@ -1766,9 +1770,11 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
         try require(partial.restoredFocus == 1 && !partial.hasTargets(in: normal), "Confirmed focus remained pending.")
 
         var interrupted = DesktopRestore<Int>()
-        interrupted.record(1, appID: "editor", action: .hideApplication)
+        interrupted.record(1, appID: "editor", action: .hideApplication, focused: true, rank: 0)
         interrupted.record(2, appID: "browser")
         interrupted.submitted(1)
+        interrupted.forgetStack()
+        try require(interrupted.restoredFocus == nil && interrupted.restoredRanks.isEmpty, "Interrupted restore stole focus.")
         try require(!interrupted.cancelIfChanged(open: [1]), "Interrupted restore lost deferred targets.")
         var outstanding: [Int] = []
         interrupted.restore(in: normal) { window, _ in outstanding.append(window); return false }
@@ -1824,6 +1830,30 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
         slidesOnly.presentationIDs = ["slides"]
         focus.restore(in: slidesOnly) { _, _ in false }
         try require(focus.restoredFocus == nil, "Presentation Mode focused a deferred app.")
+
+        var hidden = DesktopRestore<Int>()
+        hidden.beginShowDesktop(open: [], minimized: [], hidden: [4]) { _ in "slides" }
+        try require(!hidden.hasTargets(in: normal), "Ordinary restore unhid an earlier minimized app.")
+        var restoredHidden = false
+        hidden.restore(in: slidesOnly) { id, action in
+            restoredHidden = id == 4 && action == .hideApplication
+            return false
+        }
+        try require(restoredHidden, "Presentation restore missed an earlier fast minimize.")
+        var progress = RestoreProgress()
+        var stalled = DesktopRestore<Int>()
+        for id in 1...12 { stalled.record(id, appID: "editor") }
+        var waits = 0
+        stalled.restore(in: normal) { _, _ in
+            if progress.canContact(40) {
+                waits += 1
+                progress.timedOut(40)
+            }
+            return true
+        }
+        try require(waits == 1 && progress.canContact(41) && stalled.hasTargets(in: normal)
+                    && !stalled.hasTargets(in: normal, matching: { _ in progress.canContact(40) }),
+                    "A stalled application held up other windows or lost pending retries.")
 
         var batch = DesktopRestore<Int>()
         var attempts: [Int: Int] = [:]

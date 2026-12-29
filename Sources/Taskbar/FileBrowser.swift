@@ -123,7 +123,7 @@ enum FileBrowser {
         return result
     }
 
-    @concurrent static func read(_ source: Source, showHidden: Bool, sort: Sort? = nil) async throws -> Listing {
+    @concurrent static func read(_ source: Source, showHidden: Bool, sort: Sort? = nil, revealing name: String? = nil) async throws -> Listing {
         var result = Listing()
         if case .references(let urls) = source {
             for url in urls {
@@ -139,8 +139,15 @@ enum FileBrowser {
         for directory in source.directories {
             try Task.checkCancellation()
             do {
-                let urls = try FileManager.default.contentsOfDirectory(at: directory,
+                var urls = try FileManager.default.contentsOfDirectory(at: directory,
                     includingPropertiesForKeys: Array(keys), options: showHidden ? [] : [.skipsHiddenFiles])
+                if !showHidden, case .folder = source, let name,
+                   !urls.contains(where: { $0.lastPathComponent == name }) {
+                    let requested = directory.appending(component: name)
+                    if requested.lastPathComponent == name, name != ".", name != "..", item(requested).available {
+                        urls.append(requested)
+                    }
+                }
                 for url in urls {
                     try Task.checkCancellation()
                     guard seen.insert(url.path).inserted else { continue }
@@ -273,7 +280,7 @@ final class FilesModel {
 
     // Wait for the refreshed listing before selecting a row or scrolling to it.
     private(set) var revealRevision = 0
-    @ObservationIgnored private var pendingReveal: String?
+    @ObservationIgnored private(set) var pendingReveal: String?
 
     func copyHere(_ urls: [URL], into directory: URL) async throws {
         guard let first = urls.first else { return }

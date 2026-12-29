@@ -16,7 +16,7 @@ struct MixerApplication: Identifiable {
         return MixerRoute(processes: processes.sorted(), output: output, uid: uid, rate: rate)
     }
 
-    @MainActor static func applicationURL(for pid: pid_t) -> URL? {
+    static func applicationURL(for pid: pid_t) -> URL? {
         guard pid > 0 else { return nil }
         let app = NSRunningApplication(processIdentifier: pid)
         // Chromium audio helpers can own a Core Audio stream without registering with AppKit.
@@ -37,14 +37,20 @@ struct MixerApplication: Identifiable {
         return URL(fileURLWithPath: FileManager.default.string(withFileSystemRepresentation: path, length: Int(length)))
     }
 
+    static func playingApp(_ object: AudioObjectID) -> (String, Bundle)? {
+        guard SoundOutput.ids(object, kAudioProcessPropertyIsRunningOutput) == [1],
+              let raw = SoundOutput.ids(object, kAudioProcessPropertyPID).first,
+              raw != UInt32(getpid()), let pid = pid_t(exactly: raw),
+              let url = applicationURL(for: pid), let bundle = Bundle(url: url),
+              let id = bundle.bundleIdentifier, id != Bundle.main.bundleIdentifier else { return nil }
+        return (id, bundle)
+    }
+
     @MainActor static func active() -> [Self] {
         var groups = [String: Self]()
-        for object in SoundOutput.ids(SoundOutput.system, kAudioHardwarePropertyProcessObjectList)
-            where SoundOutput.ids(object, kAudioProcessPropertyIsRunningOutput) == [1] {
-            guard let raw = SoundOutput.ids(object, kAudioProcessPropertyPID).first,
-                  raw != UInt32(getpid()), let pid = pid_t(exactly: raw),
-                  let bundleURL = applicationURL(for: pid), let bundle = Bundle(url: bundleURL),
-                  let id = bundle.bundleIdentifier, id != Bundle.main.bundleIdentifier else { continue }
+        for object in SoundOutput.ids(SoundOutput.system, kAudioHardwarePropertyProcessObjectList) {
+            guard let (id, bundle) = playingApp(object) else { continue }
+            let bundleURL = bundle.bundleURL
             if groups[id] == nil {
                 let name = bundle.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String
                     ?? bundleURL.deletingPathExtension().lastPathComponent
@@ -82,6 +88,51 @@ private final class AudioListener {
     }
 }
 
+// The player runs even with the mixer closed. Keep HAL calls and listener teardown off the UI thread.
+private actor PlaybackMonitor {
+    private let queue = DispatchSerialQueue(label: "io.taskbar.playback", qos: .utility)
+    nonisolated var unownedExecutor: UnownedSerialExecutor { queue.asUnownedSerialExecutor() }
+
+    func run(publish: @MainActor @Sendable (Set<String>) -> Void) async {
+        while !Task.isCancelled { await observe(publish: publish) }
+    }
+
+    private func observe(publish: @MainActor @Sendable (Set<String>) -> Void) async {
+        let (events, signal) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        var listeners = [AudioChange: AudioListener]()
+        var retry: Task<Void, Never>?
+        defer { retry?.cancel(); signal.finish() }
+        signal.yield()
+        for await _ in events {
+            if Task.isCancelled { break }
+            let processes = SoundOutput.ids(SoundOutput.system, kAudioHardwarePropertyProcessObjectList)
+            var wanted = Set(processes.map { AudioChange(object: $0, selector: kAudioProcessPropertyIsRunningOutput) })
+            wanted.insert(AudioChange(object: SoundOutput.system, selector: kAudioHardwarePropertyProcessObjectList))
+            wanted.insert(AudioChange(object: SoundOutput.system, selector: kAudioHardwarePropertyServiceRestarted))
+            listeners = listeners.filter { wanted.contains($0.key) }
+            let previous = listeners.count
+            for change in wanted where listeners[change] == nil {
+                listeners[change] = AudioListener(change) { @Sendable _, _ in
+                    if change.selector == kAudioHardwarePropertyServiceRestarted { signal.finish() }
+                    else { signal.yield() }
+                }
+            }
+            retry?.cancel()
+            if listeners.count < wanted.count {
+                retry = Task {
+                    try? await Task.sleep(for: .seconds(5))
+                    if !Task.isCancelled { signal.yield() }
+                }
+            }
+            let ids = Set(processes.compactMap { MixerApplication.playingApp($0)?.0 })
+            await publish(ids)
+            // A new process might have appeared before its list listener was installed.
+            if listeners.count > previous { signal.yield() }
+            try? await Task.sleep(for: .milliseconds(80))
+        }
+    }
+}
+
 @MainActor
 final class AudioMixer: ObservableObject {
     static let shared = AudioMixer()
@@ -99,10 +150,11 @@ final class AudioMixer: ObservableObject {
     private var timer: Timer?
     private var listeners: [AudioChange: AudioListener] = [:]
     private var pendingRefresh: Task<Void, Never>?
+    private var playback: Task<Void, Never>?
+    @Published private(set) var playing = Set<String>()
+    private(set) var watchesPlayback = false
     private var running = false
     private var open = false
-    private(set) var watchesPlayback = false
-    private var registrationRetries = 0
     private var switches = DeviceSwitches()
     private var listenerGeneration = 0
     private var recoveryRetry: Task<Void, Never>?
@@ -117,7 +169,24 @@ final class AudioMixer: ObservableObject {
     func watchPlayback(_ enabled: Bool) {
         guard watchesPlayback != enabled else { return }
         watchesPlayback = enabled
-        if running { refresh() }
+        updatePlayback()
+    }
+
+    private func updatePlayback() {
+        guard running, watchesPlayback, !open, levels.isEmpty else {
+            playback?.cancel()
+            playback = nil
+            let ids = running && watchesPlayback ? Set(applications.map(\.id)) : []
+            if playing != ids { playing = ids }
+            return
+        }
+        guard playback == nil else { return }
+        playback = Task { [weak self] in
+            await PlaybackMonitor().run { [weak self] ids in
+                guard !Task.isCancelled, let self, self.playing != ids else { return }
+                self.playing = ids
+            }
+        }
     }
 
     func refreshOutput() { output = SoundOutput.current() }
@@ -140,6 +209,7 @@ final class AudioMixer: ObservableObject {
 
     func stop() {
         running = false
+        updatePlayback()
         stopMonitoring()
         taps.removeAll()
         reservations.stop()
@@ -147,7 +217,6 @@ final class AudioMixer: ObservableObject {
 
     private func stopMonitoring() {
         listenerGeneration &+= 1
-        registrationRetries = 0
         recoveryRetry?.cancel()
         recoveryRetry = nil
         listeners.removeAll()
@@ -182,10 +251,10 @@ final class AudioMixer: ObservableObject {
         }
     }
 
-    private func enqueueRefresh(after delay: Duration = .milliseconds(80)) {
-        guard running, timer != nil || watchesPlayback, pendingRefresh == nil else { return }
+    private func enqueueRefresh() {
+        guard running, timer != nil, pendingRefresh == nil else { return }
         pendingRefresh = Task { [weak self] in
-            try? await Task.sleep(for: delay)
+            try? await Task.sleep(for: .milliseconds(80))
             guard !Task.isCancelled, let self else { return }
             self.pendingRefresh = nil
             self.refresh()
@@ -193,27 +262,23 @@ final class AudioMixer: ObservableObject {
     }
 
     private func updateMonitoring() {
+        updatePlayback()
         guard running else { return }
-        let mixerActive = open || rules != MixerRules() || !levels.isEmpty || !reservations.held.isEmpty
-        guard watchesPlayback || mixerActive else { stopMonitoring(); return }
-        var changes: Set = [AudioChange(object: SoundOutput.system, selector: kAudioHardwarePropertyServiceRestarted)]
-        if mixerActive {
-            for selector in [kAudioHardwarePropertyDevices, kAudioHardwarePropertyDefaultInputDevice,
-                             kAudioHardwarePropertyDefaultOutputDevice] {
-                changes.insert(AudioChange(object: SoundOutput.system, selector: selector))
-            }
-        }
+        let needed = open || rules != MixerRules() || !levels.isEmpty || !reservations.held.isEmpty
+        guard needed else { stopMonitoring(); return }
+        var changes = Set([kAudioHardwarePropertyServiceRestarted, kAudioHardwarePropertyDevices,
+                           kAudioHardwarePropertyDefaultInputDevice, kAudioHardwarePropertyDefaultOutputDevice].map {
+            AudioChange(object: SoundOutput.system, selector: $0)
+        })
         for device in devices where device.exclusive && rules.disabled.contains(device.id) {
             changes.insert(AudioChange(object: device.object, selector: kAudioDevicePropertyHogMode))
             changes.insert(AudioChange(object: device.object, selector: kAudioDevicePropertyDeviceIsRunningSomewhere))
         }
-        if watchesPlayback || open || !levels.isEmpty {
+        if open || !levels.isEmpty {
             changes.insert(AudioChange(object: SoundOutput.system, selector: kAudioHardwarePropertyProcessObjectList))
             for process in SoundOutput.ids(SoundOutput.system, kAudioHardwarePropertyProcessObjectList) {
                 changes.insert(AudioChange(object: process, selector: kAudioProcessPropertyIsRunningOutput))
-                if open || !levels.isEmpty {
-                    changes.insert(AudioChange(object: process, selector: kAudioProcessPropertyDevices, scope: AudioSide.output.scope))
-                }
+                changes.insert(AudioChange(object: process, selector: kAudioProcessPropertyDevices, scope: AudioSide.output.scope))
             }
         }
         listeners = listeners.filter { changes.contains($0.key) }
@@ -236,18 +301,6 @@ final class AudioMixer: ObservableObject {
         // Keep checking live tap health, failed registrations and device switch cooldowns.
         let settling = switches.settling(at: ProcessInfo.processInfo.systemUptime)
         let frequent = open || !taps.isEmpty || listeners.count < changes.count || settling
-        // Passive playback discovery needs only process notifications after registration.
-        if !mixerActive {
-            timer?.invalidate()
-            timer = nil
-            if listeners.count == changes.count {
-                registrationRetries = 0
-            } else if listeners.count == existing && registrationRetries < 3 {
-                registrationRetries += 1
-                enqueueRefresh(after: .milliseconds(250))
-            }
-            return
-        }
         let interval: TimeInterval = frequent ? 1 : 10
         guard timer?.timeInterval != interval else { return }
         timer?.invalidate()
@@ -277,7 +330,7 @@ final class AudioMixer: ObservableObject {
             reservations.sync(devices, rules: rules)
             if open { output = SoundOutput.current() }
         }
-        guard watchesPlayback || open || !levels.isEmpty else { return }
+        guard open || !levels.isEmpty else { return }
         applications = MixerApplication.active()
         let live = Set(applications.map(\.id))
         taps = taps.filter { live.contains($0.key) }

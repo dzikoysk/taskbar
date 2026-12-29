@@ -147,7 +147,7 @@ struct OAuthConnection<Options: View>: View {
                     try await OAuthAccounts.shared.disconnect(account)
                 }
                 connection = try await OAuthAccounts.shared.status(account)
-                store.resetSession(account.id)
+                store.resetSession(account.id, preserving: account.provider.preserveState ?? [])
             } catch { self.error = error.localizedDescription }
         }
     }

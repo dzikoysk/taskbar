@@ -26,7 +26,9 @@ struct InstalledExtension: Identifiable {
     var name: String { manifest?.name ?? file.deletingPathExtension().lastPathComponent }
     var providesMedia: Bool { manifest?.permissions.contains("media:provide") == true }
     var hasBarControl: Bool {
-        guard enabled, !providesMedia, let item else { return false }
+        guard enabled, !providesMedia else { return false }
+        if error != nil { return manifest != nil && !requiredAccess.contains("files:context") }
+        guard let item else { return false }
         return !item.icon.isEmpty || !item.text.isEmpty || item.inline?.isEmpty == false
     }
     var mediaSession: MediaSession? {
@@ -514,9 +516,10 @@ final class ExtensionStore: ObservableObject {
         return true
     }
 
-    func resetSession(_ id: String) {
+    func resetSession(_ id: String, preserving keys: [String] = []) {
         cancel(id)
-        plugins[id]?.state = [:]
+        let retained = plugins[id]?.state.filter { keys.contains($0.key) } ?? [:]
+        plugins[id]?.state = retained
         // A new subscription replays current audio activity into the cleared state.
         plugins[id]?.events = []
         updateObservers()

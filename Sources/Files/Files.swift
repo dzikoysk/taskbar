@@ -91,8 +91,10 @@ final class FilesApp: NSObject, NSApplicationDelegate {
     private func forwardToFinder(_ folders: [URL]) {
         forwarding = true
         Task {
-            for directory in folders {
-                guard await FileBrowser.inspect(directory).folder else { continue }
+            for url in folders {
+                let item = await FileBrowser.inspect(url)
+                guard item.available else { continue }
+                let directory = item.folder ? url : url.deletingLastPathComponent()
                 do { try await FilesLauncher.openDirectory(directory, useFiles: false) }
                 catch { NSApp.presentError(error) }
             }

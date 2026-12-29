@@ -10,6 +10,7 @@ struct OAuthProvider: Codable, Equatable, Sendable {
     var dashboardURL: URL?
     var instructions: String?
     var enabledBy: String?
+    var preserveState: [String]?
 
     func validate(fields: [String: ExtensionField]) throws {
         for url in [authorizationURL, tokenURL, dashboardURL].compactMap({ $0 }) {
@@ -182,6 +183,10 @@ struct OAuthAccess: Codable, Sendable {
 
 // Serialize refresh and disconnect so a late refresh cannot restore a removed account.
 actor OAuthAccounts {
+    // Keychain and the token exchange are synchronous. Never occupy a cooperative worker while waiting.
+    private let queue = DispatchSerialQueue(label: "io.taskbar.oauth", qos: .userInitiated)
+    nonisolated var unownedExecutor: UnownedSerialExecutor { queue.asUnownedSerialExecutor() }
+
     static let shared = OAuthAccounts()
     struct Connection {
         let clientID: String?

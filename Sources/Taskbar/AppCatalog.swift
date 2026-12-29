@@ -313,13 +313,14 @@ final class AppCatalog: ObservableObject {
 
     func dismissLaunchError() { launchError = nil }
 
-    private var pendingLaunch: Task<Void, Never>?
+    private var launching = Set<String>()
 
     func launch(_ app: ShelfApp, onSuccess: @escaping () -> Void) {
         guard visibility.includes(app.id), filesEnabled || app.id != FilesLauncher.identifier else { return }
         launchError = nil
-        pendingLaunch?.cancel()
-        pendingLaunch = Task {
+        guard launching.insert(app.id).inserted else { return }
+        Task {
+            defer { launching.remove(app.id) }
             do {
                 let switched = await WindowStore.activateRemoteWindow(of: app)
                 guard !Task.isCancelled, visibility.includes(app.id) else { return }

@@ -26,8 +26,8 @@ final class MediaEvents {
             let name = String(key.event.drop(while: { $0 != ":" }).dropFirst())
             guard !name.isEmpty else { continue }
             if key.event.hasPrefix("audio:") {
-                subscriptions[key] = mixer.$applications
-                    .map { apps in apps.contains { $0.id == name } }
+                subscriptions[key] = mixer.$playing
+                    .map { $0.contains(name) }
                     .removeDuplicates()
                     .receive(on: RunLoop.main)
                     .sink { active in deliver(key.plugin, key.event, active ? "true" : "false") }

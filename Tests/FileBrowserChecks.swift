@@ -65,7 +65,13 @@ enum FileBrowserChecks {
         viewer.open(await FileBrowser.inspect(other), reuseCurrent: false)
         precondition(viewer.tabs.count == 2 && viewer.current.active.revealRevision > 0)
 
-        _ = try await FileBrowser.create(".env", in: root, folder: false)
+        let hiddenFile = try await FileBrowser.create(".env", in: root, folder: false)
+        viewer.open(await FileBrowser.inspect(hiddenFile), reuseCurrent: true)
+        let pane = viewer.current.active
+        let hiddenListing = try await FileBrowser.read(pane.source, showHidden: false, revealing: pane.pendingReveal)
+        precondition(pane.takeReveal(in: hiddenListing.items, revision: pane.revealRevision)?.url == hiddenFile)
+        let normalListing = try await FileBrowser.read(pane.source, showHidden: false, revealing: pane.pendingReveal)
+        precondition(!normalListing.items.contains { $0.url == hiddenFile })
         _ = try await FileBrowser.create("unfinished.crdownload", in: root, folder: false)
         for bad in ["", "  ", ".", "..", "x/y", "../\u{301}file", "../escaped", "zero\0byte", item.lastPathComponent] {
             do {

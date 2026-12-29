@@ -126,6 +126,7 @@ final class WindowStore: ObservableObject {
     private var minimizeTimeout: Task<Void, Never>?
     private typealias Restores = [WindowSpaces.ID: DesktopRestore<WindowIdentity>]
     private var desktopWindows: Restores = [:]
+    private var fastHidden = [pid_t: WindowIdentity]()
     @Published private(set) var spaces = WindowSpaces.unavailable {
         didSet {
             guard !spaces.active.isEmpty, spaces != .fallback else { return }
@@ -205,7 +206,11 @@ final class WindowStore: ObservableObject {
         ] {
             workspace.publisher(for: name)
                 .receive(on: DispatchQueue.main)
-                .sink { [weak self] _ in
+                .sink { [weak self] note in
+                    if name == NSWorkspace.didUnhideApplicationNotification || name == NSWorkspace.didTerminateApplicationNotification,
+                       let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication {
+                        self?.fastHidden[app.processIdentifier] = nil
+                    }
                     if name == NSWorkspace.didActivateApplicationNotification {
                         self?.checkSpaces()
                     } else if name == NSWorkspace.didLaunchApplicationNotification ||
@@ -370,7 +375,7 @@ final class WindowStore: ObservableObject {
     }
 
     func toggle(_ window: ShelfWindow, rememberPreview: @escaping (ShelfWindow) async -> Void) {
-        cancelPendingToggle()
+        beginWindowAction()
         if let key = inventory.identity(for: window.id), spaces.fullScreen.contains(key.space) {
             raise(window)
             return
@@ -389,6 +394,11 @@ final class WindowStore: ObservableObject {
             guard !Task.isCancelled else { return }
             self?.finishPreparingToMinimize(window)
         }
+    }
+
+    private func beginWindowAction() {
+        if changingDesktop { invalidateDesktop() }
+        else { cancelPendingToggle() }
     }
 
     private func cancelPendingToggle() {
@@ -446,12 +456,12 @@ final class WindowStore: ObservableObject {
     }
 
     func raise(_ window: ShelfWindow) {
-        cancelPendingToggle()
+        beginWindowAction()
         act(on: window, toggleMinimize: false)
     }
 
     func quit(_ window: ShelfWindow) {
-        cancelPendingToggle()
+        beginWindowAction()
         guard hasWindow(window.id), let identity = inventory.identity(for: window.id),
               let application = NSRunningApplication(processIdentifier: identity.pid),
               !application.isTerminated else { return }
@@ -484,8 +494,9 @@ final class WindowStore: ObservableObject {
 
     private func changeDesktop(restoring: Bool) {
         guard isTrusted else { changingDesktop = false; pendingDesktopToggle = nil; return }
+        let progress = RestoreProgress()
         let savedWindows = desktopWindows
-        actions.async { [weak self, visibility, spaces, displays] in
+        actions.async { [weak self, visibility, spaces, displays, fastHidden] in
             var remaining = savedWindows
             // A manual restore can beat the next background scan.
             let apps = Self.runningApps()
@@ -501,7 +512,10 @@ final class WindowStore: ObservableObject {
                 remaining[space]?.cancelIfChanged(open: scan.confirmedOpen[space] ?? [])
             }
             if restoring && spaces.hasTargets(remaining, in: visibility) {
-                self?.restoreDesktop(remaining, spaces: spaces, displays: displays, visibility: visibility, retries: 4)
+                var attempt = progress
+                for pid in scan.unreachable { attempt.timedOut(pid) }
+                self?.restoreDesktop(remaining, spaces: spaces, displays: displays, visibility: visibility,
+                                     retries: 4, progress: attempt)
                 return
             }
             let focused = scan.windows.first(where: \.isFocused)?.identity
@@ -517,7 +531,12 @@ final class WindowStore: ObservableObject {
                 let local = scan.windows.filter { $0.space == space }
                 let minimized = local.filter(\.isMinimized).map(\.identity)
                 let visible = local.filter { !$0.isMinimized }.map(\.identity)
-                remaining[space, default: DesktopRestore()].beginShowDesktop(open: Set(visible), minimized: minimized) { ids[$0.pid] }
+                let hidden = fastHidden.values.filter {
+                    $0.space == space && NSRunningApplication(processIdentifier: $0.pid)?.isHidden == true
+                }
+                remaining[space, default: DesktopRestore()].beginShowDesktop(
+                    open: Set(visible), minimized: minimized, hidden: hidden
+                ) { ids[$0.pid] }
             }
             let targets = Dictionary(grouping: open, by: { $0.identity.pid })
             let openFrames = targets.mapValues { $0.compactMap(\.frame) }
@@ -595,17 +614,21 @@ final class WindowStore: ObservableObject {
     }
 
     nonisolated private func restoreDesktop(_ saved: Restores, spaces: WindowSpaces, displays: [ShelfDisplay],
-                                             visibility: AppVisibility, retries: Int) {
+                                             visibility: AppVisibility, retries: Int, progress: RestoreProgress) {
+        var progress = progress
         var remaining = saved
         var requests: [(window: WindowIdentity, application: NSRunningApplication?)] = []
         var expected = Set<NativeWindow>()
         // Preserve the saved back-to-front order across both kinds of restore.
         // Leave numbered targets pending until WindowServer reports them on screen.
         spaces.restore(&remaining, in: visibility) { window, space, action in
-            guard !restoreCancelled.load(ordering: .relaxed) else { return true }
+            guard !restoreCancelled.load(ordering: .relaxed), progress.canContact(window.pid) else { return true }
             var value: CFTypeRef?
             let result = AXUIElementCopyAttributeValue(window.element, kAXMinimizedAttribute as CFString, &value)
-            if result == .cannotComplete { return NSRunningApplication(processIdentifier: window.pid)?.isTerminated == false }
+            if result == .cannotComplete {
+                progress.timedOut(window.pid)
+                return NSRunningApplication(processIdentifier: window.pid)?.isTerminated == false
+            }
             guard result == .success else { return false }
             if let id = window.nativeWindow {
                 guard let current = WindowSpaces.windowID(window.element) else { return true }
@@ -633,14 +656,16 @@ final class WindowStore: ObservableObject {
         var completed = Set<WindowIdentity>()
         for (window, app) in requests {
             guard !restoreCancelled.load(ordering: .relaxed) else { break }
+            guard progress.canContact(window.pid) else { continue }
             if let app {
                 guard !app.isTerminated else { continue }
                 _ = app.unhide()
             } else {
-                let success = Self.setMinimized(false, on: window)
+                let result = AXUIElementSetAttributeValue(window.element, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
+                if result == .cannotComplete { progress.timedOut(window.pid) }
                 if window.nativeWindow == nil {
                     needsDockDelay = true
-                    if success { completed.insert(window) }
+                    if result == .success { completed.insert(window) }
                 }
             }
             remaining[window.space]?.submitted(window)
@@ -654,18 +679,18 @@ final class WindowStore: ObservableObject {
                 remaining[space]?.confirm(in: visibility) { window, _ in completed.contains(window) }
             }
             let delay = DispatchTimeInterval.milliseconds(DesktopReadiness.dockDelayMilliseconds)
-            actions.asyncAfter(deadline: .now() + delay) { [weak self, remaining] in
+            actions.asyncAfter(deadline: .now() + delay) { [weak self, remaining, progress] in
                 self?.awaitDesktop(remaining, spaces: spaces, displays: displays, visibility: visibility,
-                                   retries: retries, readiness: readiness)
+                                   retries: retries, progress: progress, readiness: readiness)
             }
         } else {
             awaitDesktop(remaining, spaces: spaces, displays: displays, visibility: visibility,
-                         retries: retries, readiness: readiness)
+                         retries: retries, progress: progress, readiness: readiness)
         }
     }
 
     nonisolated private func awaitDesktop(_ saved: Restores, spaces: WindowSpaces, displays: [ShelfDisplay],
-                                         visibility: AppVisibility, retries: Int, readiness: DesktopReadiness) {
+                                         visibility: AppVisibility, retries: Int, progress: RestoreProgress, readiness: DesktopReadiness) {
         guard !restoreCancelled.load(ordering: .relaxed) else {
             completeDesktop(saved, spaces: spaces, restoring: false)
             return
@@ -676,7 +701,7 @@ final class WindowStore: ObservableObject {
         if !state.ready(visible), .now < state.deadline {
             actions.asyncAfter(deadline: .now() + state.sampleInterval) { [weak self, state] in
                 self?.awaitDesktop(saved, spaces: spaces, displays: displays, visibility: visibility,
-                                   retries: retries, readiness: state)
+                                   retries: retries, progress: progress, readiness: state)
             }
             return
         }
@@ -692,18 +717,21 @@ final class WindowStore: ObservableObject {
                 window.nativeWindow.map(confirmed.contains) ?? false
             }
         }
-        if retries > 0 && spaces.hasTargets(remaining, in: visibility) {
+        if retries > 0 && progress.mayRetry && spaces.active.contains(where: {
+            remaining[$0]?.hasTargets(in: visibility, matching: { progress.canContact($0.pid) }) == true
+        }) {
             actions.asyncAfter(deadline: .now() + .milliseconds(150)) { [weak self, remaining] in
-                self?.restoreDesktop(remaining, spaces: spaces, displays: displays, visibility: visibility, retries: retries - 1)
+                self?.restoreDesktop(remaining, spaces: spaces, displays: displays, visibility: visibility,
+                                     retries: retries - 1, progress: progress)
             }
             return
         }
         let batches = spaces.active.sorted().compactMap { remaining[$0] }
         let focused = batches.compactMap(\.restoredFocus).first
-        if displays.count > 1 {
+        if displays.count > 1 && progress.mayRefocus {
             restoreOtherDisplays(batches, focused: focused, displays: displays, rows: rows)
         }
-        if let focused, focused.nativeWindow.map(visible.contains) ?? true {
+        if let focused, progress.mayRefocus, progress.canContact(focused.pid), focused.nativeWindow.map(visible.contains) ?? true {
             restoreDesktopFocus(focused)
         }
         completeDesktop(remaining, spaces: spaces, restoring: true)
@@ -716,7 +744,10 @@ final class WindowStore: ObservableObject {
             if restoring && !self.restoreCancelled.load(ordering: .relaxed) {
                 for space in spaces.active { self.desktopWindows[space]?.finishRestore(in: self.visibility) }
             }
-            if self.restoreCancelled.load(ordering: .relaxed) { self.desktopWindows[0] = nil }
+            if self.restoreCancelled.load(ordering: .relaxed) {
+                for space in spaces.active { self.desktopWindows[space]?.forgetStack() }
+                self.desktopWindows[0] = nil
+            }
             self.isDesktopShown = self.hasRestore
             self.changingDesktop = false
             self.refresh()
@@ -856,7 +887,7 @@ final class WindowStore: ObservableObject {
     }
 
     func close(_ window: ShelfWindow) {
-        cancelPendingToggle()
+        beginWindowAction()
         guard hasWindow(window.id), let identity = inventory.identity(for: window.id) else { return }
         actionError = nil
         actions.async { [weak self, spaces] in
@@ -880,7 +911,8 @@ final class WindowStore: ObservableObject {
                     self?.refresh()
                     return
                 }
-                let verb = result.minimized ? "minimize" : "switch to"
+                if result.action == .hideApplication { self?.fastHidden[identity.pid] = identity }
+                let verb = result.action != nil ? "minimize" : "switch to"
                 self?.finishAction(result.succeeded, error: "Couldn’t \(verb) the window.")
             }
         }
@@ -897,7 +929,7 @@ final class WindowStore: ObservableObject {
 
     nonisolated private static func performAction(
         on identity: WindowIdentity, spaces: WindowSpaces, toggleMinimize: Bool, requireFocus: Bool
-    ) -> (succeeded: Bool, minimized: Bool)? {
+    ) -> (succeeded: Bool, action: DesktopAction?)? {
         guard let app = NSRunningApplication(processIdentifier: identity.pid), !app.isTerminated else { return nil }
 
         let element = identity.element
@@ -918,23 +950,23 @@ final class WindowStore: ObservableObject {
                        let rows = allWindowRows(), canHideApplication(identity, app: appElement, spaces: spaces, rows: rows) {
                         guard isTargetFocused(), isCurrent(identity, space: identity.space) else { return nil }
                         let result = hideApplication(appElement)
-                        if result == .success || app.isHidden { return (true, true) }
+                        if result == .success || app.isHidden { return (true, .hideApplication) }
                         guard isTargetFocused(), isCurrent(identity, space: identity.space) else { return nil }
                     }
-                    return (setMinimized(true, on: identity), true)
+                    return (setMinimized(true, on: identity), .minimizeWindow)
                 }
             }
-            return (true, false)
+            return (true, nil)
         }
 
         guard !requireFocus, isOnBar(identity, spaces: spaces) else { return nil }
         if app.isHidden { _ = app.unhide() }
-        if minimized == true, !setMinimized(false, on: identity) { return (false, false) }
-        if raiseWindow(element, in: app) == .success { return (true, false) }
+        if minimized == true, !setMinimized(false, on: identity) { return (false, nil) }
+        if raiseWindow(element, in: app) == .success { return (true, nil) }
         // Some dialogs become the focused window on activation but don't implement AXRaise.
-        if isTargetFocused() { return (true, false) }
+        if isTargetFocused() { return (true, nil) }
         Thread.sleep(forTimeInterval: 0.15)
-        return (isTargetFocused(), false)
+        return (isTargetFocused(), nil)
     }
 
     nonisolated private static func raiseWindow(_ element: AXUIElement, in app: NSRunningApplication) -> AXError {
@@ -1101,6 +1133,7 @@ final class WindowStore: ObservableObject {
             inventory.clear()
             sharedOrder = SharedWindowOrder()
             desktopWindows.removeAll()
+            fastHidden.removeAll()
             pendingDesktopToggle = nil
             isDesktopShown = false
             fitted.removeAll()
@@ -1292,6 +1325,7 @@ final class WindowStore: ObservableObject {
     private func updateButtons(_ inventoryWindows: [ShelfWindow]) {
         var hidden = Set<UInt64>()
         for bundle in Set(representedPlayers.values) {
+            guard appIDs.values.filter({ $0 == bundle }).count == 1 else { continue }
             let matches = inventoryWindows.filter { $0.isConfirmed && appIDs[$0.pid] == bundle }
             if matches.count == 1, let window = matches.first, window.onActiveSpace { hidden.insert(window.id) }
         }

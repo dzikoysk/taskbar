@@ -283,9 +283,15 @@ struct ExtensionChecks {
             userInfo: ["title": "Sample"], deliverImmediately: true)
         try await wait { manager.plugins[providerID]?.item?.media?.title == "Sample" }
         precondition(manager.mediaSources == [providerID])
+        var failed = manager.plugins[id]!
+        failed.item = nil
+        failed.error = "Temporary error"
+        precondition(failed.hasBarControl)
         precondition(manager.plugins[providerID]?.item?.media?.buttons?.first?.accent == true)
         manager.setPlayerOption(false, key: "star", id: providerID)
         try await wait { manager.plugins[providerID]?.item?.media?.buttons?.first?.accent == false }
+        manager.resetSession(providerID, preserving: ["track"])
+        try await wait { manager.plugins[providerID]?.state["active"] == "false" }
         precondition(manager.plugins[providerID]?.mediaSession?.track.title == "Sample")
         precondition(manager.plugins[providerID]?.mediaSession?.target == nil)
         precondition(AudioMixer.shared.watchesPlayback)

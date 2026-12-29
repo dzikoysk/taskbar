@@ -1,7 +1,26 @@
 import Foundation
+import CoreGraphics
 
 enum DesktopAction: Sendable {
     case minimizeWindow, hideApplication
+}
+
+// A hung app gets one timeout per desktop restore, regardless of its window count.
+struct RestoreProgress: Sendable {
+    private var stalled = Set<pid_t>()
+    private let started = ProcessInfo.processInfo.systemUptime
+
+    mutating func timedOut(_ pid: pid_t) { stalled.insert(pid) }
+    func canContact(_ pid: pid_t) -> Bool { !stalled.contains(pid) }
+    var mayRetry: Bool { ProcessInfo.processInfo.systemUptime - started < 1 }
+
+    var mayRefocus: Bool {
+        guard mayRetry else { return false }
+        let elapsed = ProcessInfo.processInfo.systemUptime - started
+        return [CGEventType.leftMouseDown, .rightMouseDown, .keyDown].allSatisfy {
+            CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: $0) >= elapsed
+        }
+    }
 }
 
 // Dock animations can list a window before its stack settles. For unhide,
@@ -61,16 +80,16 @@ struct DesktopRestore<Window: Hashable & Sendable>: Sendable {
         return originalFocus
     }
 
-    mutating func beginShowDesktop(open: Set<Window>, minimized: [Window], appID: (Window) -> String?) {
-        ranks.removeAll()
-        originalFocus = nil
+    mutating func beginShowDesktop(open: Set<Window>, minimized: [Window], hidden: [Window] = [], appID: (Window) -> String?) {
+        forgetStack()
         expectedOpen = open
         // Never downgrade a window deferred from an earlier Show Desktop.
         saved.removeAll { $0.presentationOnly }
         let deferred = Set(saved.map(\.window))
-        for window in minimized where !deferred.contains(window) {
+        for window in minimized + hidden where !deferred.contains(window) {
             guard let id = appID(window) else { continue }
-            saved.append(Target(window: window, appID: id, presentationOnly: true, action: .minimizeWindow))
+            saved.append(Target(window: window, appID: id, presentationOnly: true,
+                                action: hidden.contains(window) ? .hideApplication : .minimizeWindow))
         }
     }
 
@@ -116,8 +135,8 @@ struct DesktopRestore<Window: Hashable & Sendable>: Sendable {
         }
     }
 
-    func hasTargets(in visibility: AppVisibility) -> Bool {
-        saved.contains { $0.allowed(in: visibility) }
+    func hasTargets(in visibility: AppVisibility, matching: (Window) -> Bool = { _ in true }) -> Bool {
+        saved.contains { $0.allowed(in: visibility) && matching($0.window) }
     }
 
     mutating func restore(in visibility: AppVisibility, needsRetry: (Window, DesktopAction) -> Bool) {
@@ -131,9 +150,13 @@ struct DesktopRestore<Window: Hashable & Sendable>: Sendable {
         confirm(in: visibility) { !needsRetry($0, $1) }
     }
 
-    mutating func finishRestore(in visibility: AppVisibility) {
+    mutating func forgetStack() {
         ranks.removeAll()
         originalFocus = nil
+    }
+
+    mutating func finishRestore(in visibility: AppVisibility) {
+        forgetStack()
         saved.removeAll { $0.presentationOnly && !$0.allowed(in: visibility) }
     }
 }

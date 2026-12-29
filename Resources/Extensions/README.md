@@ -177,7 +177,7 @@ taskbar.extension({
 })
 ```
 
-Use a public client that accepts custom redirect schemes, authorization code with S256 PKCE, and form-encoded token requests. The first token response must include a bearer access token, `expires_in` in seconds and a refresh token. Refresh can reuse or rotate that token. Use HTTPS endpoints without query strings or fragments. Optional `dashboardURL` and `instructions` help users register a client. Set `enabledBy` to a boolean setting key to suspend access while it is off.
+Use a public client that accepts custom redirect schemes, authorization code with S256 PKCE, and form-encoded token requests. The first token response must include a bearer access token, `expires_in` in seconds and a refresh token. Refresh can reuse or rotate that token. Use HTTPS endpoints without query strings or fragments. Optional `dashboardURL` and `instructions` help users register a client. Set `enabledBy` to a boolean setting key to suspend access while it is off. Account changes clear session state by default. List only account-independent keys in `preserveState` to keep data such as the current player title across sign-ins.
 
 Taskbar declares `oauth:<apiHost>` and `network:<apiHost>` automatically. Check `taskbar.oauth.scopes` for granted permissions. The request method takes the same options as `taskbar.http.request` and adds Authorization for the exact HTTPS host on port 443. Redirects are blocked. The API does not expose token strings. Event callbacks and their immediate render receive connection status only. Return a near-future `refreshAt` for a separate render, as in [Spotify](spotify.js).
 

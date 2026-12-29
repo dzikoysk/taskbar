@@ -111,6 +111,8 @@ interface TaskbarOAuthProvider {
   authorizationURL: string
   tokenURL: string
   apiHost: string
+  /** Session keys independent of the signed-in user, retained when the account changes. */
+  preserveState?: string[]
   scopes: string[]
   /** Omit to let the user register their own client in Options. */
   clientID?: string
