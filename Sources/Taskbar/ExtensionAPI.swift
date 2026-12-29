@@ -9,6 +9,9 @@ struct ExtensionField: Codable, Equatable, Sendable {
     let options: [String]?
     let min: Double?
     let max: Double?
+    var help: String?
+    var enabledBy: String?
+    var gatesSecret: String?
 }
 
 struct ExtensionNode: Codable, Equatable, Sendable {

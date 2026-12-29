@@ -176,8 +176,10 @@ struct LayoutSettings: View {
                         Toggle("Show playback controls", isOn: options.$mediaShowPlayback)
                             .help("Show previous, play or pause, and next on the taskbar.")
                     }
-                    if store.mediaSources.contains(SpotifyAccount.plugin) {
-                        GridRow { SpotifyLikes(store: store) }
+                    ForEach(store.mediaProviders) { plugin in
+                        if let manifest = plugin.manifest, !manifest.playerFields.isEmpty {
+                            PlayerOptions(store: store, id: plugin.id, manifest: manifest)
+                        }
                     }
                 }
                 Toggle("Hide the player’s window button while its widget is visible", isOn: options.$mediaReplaceWindow)
@@ -299,6 +301,32 @@ struct LayoutSettings: View {
             }
         }
         .labelsHidden().toggleStyle(.switch).controlSize(.small)
+    }
+}
+
+private struct PlayerOptions: View {
+    @ObservedObject var store: ExtensionStore
+    let id: String
+    let manifest: ExtensionManifest
+
+    var body: some View {
+        let values = store.settings(id)
+        let keys = manifest.playerFields
+        ForEach(Array(stride(from: 0, to: keys.count, by: 2)), id: \.self) { start in
+            GridRow {
+                ForEach(keys[start...].prefix(2), id: \.self) { key in
+                    if let field = manifest.fields[key] {
+                        Toggle(field.label, isOn: Binding(
+                            get: { manifest.playerValue(key, settings: values) },
+                            set: { store.setPlayerOption($0, key: key, id: id) }
+                        ))
+                        .help(field.help ?? field.label)
+                        .disabled(field.enabledBy.map { !manifest.playerValue($0, settings: values) } ?? false)
+                        .gridCellColumns(key == keys[start] ? 2 : 1)
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -552,11 +580,21 @@ private struct ExtensionDetails: View {
                             }
                         }
                     }
-                    if plugin.id == SpotifyAccount.plugin {
-                        SpotifyConnection(store: store, enabled: plugin.enabled)
+                    if let manifest = plugin.manifest {
+                        let options = Grid(alignment: .leading, horizontalSpacing: 18) {
+                            PlayerOptions(store: store, id: plugin.id, manifest: manifest)
+                        }
+                        if let provider = manifest.oauth {
+                            let account = OAuthAccount(id: plugin.id, provider: provider)
+                            OAuthConnection(store: store, enabled: plugin.enabled, name: plugin.name, account: account) {
+                                options
+                            }.id(account.service)
+                        } else if !manifest.playerFields.isEmpty {
+                            options
+                        }
                     }
-                    if let manifest = plugin.manifest, !manifest.fields.isEmpty {
-                        ForEach(manifest.fields.keys.sorted(), id: \.self) { key in
+                    if let manifest = plugin.manifest, !manifest.regularFields.isEmpty {
+                        ForEach(manifest.regularFields, id: \.self) { key in
                             if let field = manifest.fields[key] {
                                 setting(field, key: key, fallback: field.fallback ?? "")
                             }

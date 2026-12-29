@@ -50,12 +50,6 @@ final class ExtensionStore: ObservableObject {
 
     @Published private(set) var plugins: [String: InstalledExtension] = [:]
     @Published private(set) var order: [String]
-    @Published var spotifyLikes: Bool {
-        didSet {
-            defaults.set(spotifyLikes, forKey: "spotifyLikes")
-            refresh(SpotifyAccount.plugin)
-        }
-    }
     @Published var message: String?
     let directory: URL
     private let defaults: UserDefaults
@@ -156,7 +150,14 @@ final class ExtensionStore: ObservableObject {
     init(directory: URL = ExtensionStore.directory, defaults: UserDefaults = .standard) {
         self.directory = directory
         self.defaults = defaults
-        spotifyLikes = defaults.object(forKey: "spotifyLikes") as? Bool ?? true
+        let key = "extension.settings.builtin.spotify"
+        var saved = defaults.dictionary(forKey: key) as? [String: String] ?? [:]
+        for (old, field) in [("spotifyLikes", "likes"), ("spotifyAccentLikes", "accentLikes")] {
+            if let value = defaults.object(forKey: old) as? Bool, saved[field] == nil {
+                saved[field] = String(value)
+                defaults.set(saved, forKey: key)
+            }
+        }
         order = defaults.stringArray(forKey: "barOrder") ?? Self.defaultOrder
         if !order.contains("files") {
             order.insert("files", at: order.firstIndex(of: "sound") ?? order.endIndex)
@@ -170,9 +171,8 @@ final class ExtensionStore: ObservableObject {
     var layoutControls: [String] {
         order.filter { Self.nativeNames[$0] != nil || plugins[$0]?.hasBarControl == true }
     }
-    var mediaSources: Set<String> {
-        Set(installed.filter { $0.enabled && $0.providesMedia }.map(\.id))
-    }
+    var mediaProviders: [InstalledExtension] { installed.filter { $0.enabled && $0.providesMedia } }
+    var mediaSources: Set<String> { Set(mediaProviders.map(\.id)) }
     var leading: [String] { Array(order.prefix(while: { $0 != "windows" })) }
     var trailing: [String] { Array(order.drop(while: { $0 != "windows" }).dropFirst()) }
 
@@ -486,26 +486,41 @@ final class ExtensionStore: ObservableObject {
         defaults.dictionary(forKey: "extension.settings." + id) as? [String: String] ?? [:]
     }
 
+    func setPlayerOption(_ value: Bool, key: String, id: String) {
+        guard plugins[id]?.manifest?.playerFields.contains(key) == true else { return }
+        var values = settings(id)
+        values[key] = String(value)
+        objectWillChange.send()
+        defaults.set(values, forKey: "extension.settings." + id)
+        refresh(id)
+    }
+
     func saveSettings(_ settings: [String: String], id: String) async -> Bool {
-        guard let fields = plugins[id]?.manifest?.fields else { return false }
+        guard let manifest = plugins[id]?.manifest else { return false }
         var values: [String: String] = [:]
         do {
             for (key, value) in settings {
-                guard let field = fields[key] else { continue }
+                guard let field = manifest.fields[key], !manifest.playerFields.contains(key) else { continue }
                 if field.type == "secret" {
                     try await ExtensionSecrets.write(value, id: id, key: key)
                 } else { values[key] = value }
             }
         } catch { message = error.localizedDescription; return false }
-        guard fields == plugins[id]?.manifest?.fields else { return false }
+        guard manifest == plugins[id]?.manifest else { return false }
+        let current = self.settings(id)
+        for key in manifest.playerFields { values[key] = current[key] }
         defaults.set(values, forKey: "extension.settings." + id)
+        resetSession(id)
+        return true
+    }
+
+    func resetSession(_ id: String) {
         cancel(id)
         plugins[id]?.state = [:]
         // A new subscription replays current audio activity into the cleared state.
         plugins[id]?.events = []
         updateObservers()
         refresh(id)
-        return true
     }
 
     func refresh(_ id: String) {
@@ -578,10 +593,17 @@ final class ExtensionStore: ObservableObject {
             request.visible = plugin.visible
             request.state = plugin.state
             request.grants = plugin.requiredAccess
-            if id == SpotifyAccount.plugin && !spotifyLikes {
-                request.grants.remove("secret:token")
-            }
             request.settings = settings(id).filter { plugin.manifest?.fields[$0.key]?.type != "secret" }
+            if let manifest = plugin.manifest, let provider = manifest.oauth, let key = provider.enabledBy,
+               !manifest.playerValue(key, settings: request.settings) {
+                request.grants.remove(provider.permission)
+            }
+            for grant in request.grants where grant.hasPrefix("secret:") {
+                let key = String(grant.dropFirst("secret:".count))
+                if plugin.manifest?.allowsSecret(key, settings: request.settings) == false {
+                    request.grants.remove(grant)
+                }
+            }
             if request.grants.contains("windows:read") { request.windows = windowSnapshot() }
             if request.grants.contains("files:context") {
                 request.browser = browserContext
@@ -592,7 +614,7 @@ final class ExtensionStore: ObservableObject {
         }
         let renderedRevision = browserRevision
         jobs[id] = Task { [weak self, request] in
-            let reply = await Self.invoke(request)
+            let reply = await Self.invoke(request, provider: plugin.manifest?.oauth)
             guard !Task.isCancelled, let self, var current = plugins[id] else { return }
             jobs[id] = nil
             current.error = reply.error
@@ -659,20 +681,16 @@ final class ExtensionStore: ObservableObject {
         }
     }
 
-    @concurrent private static func invoke(_ input: ExtensionRequest) async -> ExtensionReply {
+    @concurrent private static func invoke(_ input: ExtensionRequest, provider: OAuthProvider?) async -> ExtensionReply {
         var request = input
         do {
             for capability in request.grants where capability.hasPrefix("secret:") {
                 let key = String(capability.dropFirst("secret:".count))
-                if request.id == SpotifyAccount.plugin && key == "token" {
-                    let access = await SpotifyAccount.shared.access(for: request.action, hasTrack: request.state["spotify"] != nil)
-                    request.settings["spotifyConnected"] = String(access.connected)
-                    request.settings["spotifyRead"] = String(access.canRead)
-                    request.settings["spotifyLookup"] = String(request.action == "render")
-                    request.secrets[key] = access.token
-                } else {
-                    request.secrets[key] = try ExtensionSecrets.read(request.id, key)
-                }
+                request.secrets[key] = try ExtensionSecrets.read(request.id, key)
+            }
+            if let provider, request.grants.contains(provider.permission) {
+                let account = OAuthAccount(id: request.id, provider: provider)
+                request.oauth = await OAuthAccounts.shared.access(account, includeToken: !request.action.hasPrefix("event:"))
             }
         } catch { return ExtensionReply(error: error.localizedDescription) }
         guard !Task.isCancelled else { return ExtensionReply() }

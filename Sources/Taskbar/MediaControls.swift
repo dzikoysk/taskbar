@@ -224,30 +224,30 @@ struct MediaPlayerButton: View {
         let stacked = style.showTitle && style.hasButtons(session.track) && [.above, .below].contains(style.position)
         let attached = style.iconBesideTitle
         let controlsFirst = style.position == .right
-        // Center stacked controls on the text while reserving the group's full width in the tray.
-        let width = stacked && attached ? style.width.map { $0 + iconWidth + 2 * titlePadding } : nil
+        let width = attached ? style.width.map { $0 + iconWidth + 2 * titlePadding } : nil
         return HStack(spacing: 0) {
             if attached && controlsFirst { buttons(session, app, false) }
-            if !style.iconLast { icon(session, app) }
-            if stacked {
-                VStack(spacing: 0) {
-                    if style.position == .above { title(session, true) }
-                    buttons(session, app, true)
-                    if style.position == .below { title(session, true) }
+            HStack(spacing: 0) {
+                if !style.iconLast { icon(session, app) }
+                if stacked {
+                    VStack(spacing: 0) {
+                        if style.position == .above { title(session, true) }
+                        buttons(session, app, true)
+                        if style.position == .below { title(session, true) }
+                    }
+                    .environment(\.shelfButtonMetrics, nil)
+                    .offset(y: metrics.centerOffset)
+                } else {
+                    if !attached && controlsFirst { buttons(session, app, false) }
+                    title(session, false)
+                    if !attached && !controlsFirst { buttons(session, app, false) }
                 }
-                .fixedSize(horizontal: attached, vertical: false)
-                // Full-height hit targets would double the stack.
-                .environment(\.shelfButtonMetrics, nil)
-                .offset(y: metrics.centerOffset)
-            } else {
-                if !attached && controlsFirst { buttons(session, app, false) }
-                title(session, false)
-                if !attached && !controlsFirst { buttons(session, app, false) }
+                if style.iconLast { icon(session, app) }
             }
-            if style.iconLast { icon(session, app) }
+            .fixedSize(horizontal: attached, vertical: false)
+            .frame(minWidth: width)
             if attached && !stacked && !controlsFirst { buttons(session, app, false) }
         }
-        .frame(minWidth: width)
     }
 
     private func open(_ session: MediaSession, _ app: NSRunningApplication?) {
@@ -283,13 +283,11 @@ struct MediaPlayerButton: View {
 
     @ViewBuilder private func title(_ session: MediaSession, _ compact: Bool) -> some View {
         if style.showTitle {
-            let alignment: Alignment = !compact && style.iconBesideTitle ? (style.iconLast ? .trailing : .leading) : .center
             Text(verbatim: session.label(order: style.text))
                 .font(.system(size: metrics.points(compact ? 10 : 12)))
                 .lineLimit(1)
-                .frame(maxWidth: style.width ?? metrics.points(128), alignment: alignment)
-                .frame(width: compact && style.iconBesideTitle ? nil : style.width, height: metrics.buttonHeight / (compact ? 2 : 1),
-                       alignment: compact ? .center : .leading)
+                .frame(maxWidth: style.width ?? metrics.points(128))
+                .frame(width: style.iconBesideTitle ? nil : style.width, height: metrics.buttonHeight / (compact ? 2 : 1))
                 .padding(.horizontal, titlePadding)
                 .offset(y: compact ? 0 : metrics.centerOffset)
                 .allowsHitTesting(false)
@@ -313,9 +311,8 @@ struct MediaPlayerButton: View {
             }
             ForEach(session.track.buttons ?? []) { action in
                 Button { perform(session.id, "button:" + action.id) } label: {
-                    let liked = style.accentLikes && session.id == SpotifyAccount.plugin && action.icon == "heart.fill"
                     Image(systemName: NSImage(systemSymbolName: action.icon, accessibilityDescription: nil) == nil ? "ellipsis" : action.icon)
-                        .foregroundColor(liked ? palette.accent : nil)
+                        .foregroundColor(action.accent == true ? palette.accent : nil)
                         .font(.system(size: metrics.points(compact ? 9 : 11)))
                         .frame(width: metrics.points(23), height: metrics.buttonHeight / (compact ? 2 : 1))
                 }

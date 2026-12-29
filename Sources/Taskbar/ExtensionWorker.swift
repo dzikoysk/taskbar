@@ -8,12 +8,24 @@ struct ExtensionManifest: Codable, Equatable, Sendable {
     let name: String
     let description: String
     let author: String
-    let permissions: [String]
+    var permissions: [String]
+    var oauth: OAuthProvider?
     let seconds: Int
     let icon: String
     let clickable: Bool
     var mediaTarget: MediaTarget?
     var fields: [String: ExtensionField] = [:]
+    var playerFields: [String] = []
+
+    var regularFields: [String] { fields.keys.filter { !playerFields.contains($0) }.sorted() }
+
+    func playerValue(_ key: String, settings: [String: String]) -> Bool {
+        (settings[key] ?? fields[key]?.fallback) == "true"
+    }
+
+    func allowsSecret(_ secret: String, settings: [String: String]) -> Bool {
+        playerFields.allSatisfy { fields[$0]?.gatesSecret != secret || playerValue($0, settings: settings) }
+    }
 }
 
 struct ExtensionItem: Codable, Equatable, Sendable {
@@ -46,6 +58,7 @@ struct ExtensionRequest: Codable, Sendable {
     var id = ""
     var grants: Set<String> = []
     var secrets: [String: String] = [:]
+    var oauth: OAuthAccess?
     var published: [String: String] = [:]
     var state: [String: String] = [:]
     var payload = ""
@@ -267,7 +280,13 @@ final class ScriptBridge {
                         throw ScriptFailure("Invalid media target or missing playback permission.")
                     }
                 }
-                reply.manifest = result.value
+                var manifest = result.value
+                if let provider = manifest?.oauth {
+                    try provider.validate(fields: manifest?.fields ?? [:])
+                    manifest?.permissions.append(provider.permission)
+                    manifest?.permissions.append("network:" + provider.apiHost)
+                }
+                reply.manifest = manifest
                 reply.error = result.error
             } else if request.action == "hook" {
                 let result = try decoder.decode(Result<String>.self, from: data)
@@ -359,13 +378,21 @@ final class ScriptBridge {
                 return ["percent": current * 100 / max, "charging": values[kIOPSIsChargingKey] as? Bool ?? false] as [String: Any]
             }
             return NSNull()
-        case "http", "open":
+        case "oauthStatus":
+            guard let access = request.oauth else { return NSNull() }
+            return ["scopes": access.scopes, "available": access.token != nil] as [String: Any]
+        case "http", "oauth", "open":
             guard let url = URL(string: key), url.scheme == "https", let host = url.host, !host.isEmpty,
                   url.user == nil, url.password == nil else { throw ScriptFailure("Expected an HTTPS URL") }
-            if name == "http" {
+            if name != "open" {
                 reply.observed.insert("network:\(host.lowercased())")
                 guard args.count == 2 else { throw ScriptFailure("Missing HTTP options") }
-                let options = try JSONDecoder().decode(ExtensionHTTPOptions.self, from: Data(args[1].utf8))
+                var options = try JSONDecoder().decode(ExtensionHTTPOptions.self, from: Data(args[1].utf8))
+                if name == "oauth" {
+                    guard let access = request.oauth else { throw ScriptFailure("Connect in Extensions first.") }
+                    try require("oauth:" + access.host)
+                    try access.authorize(url, options: &options)
+                }
                 let response = try ExtensionHTTP.fetch(url, options: options)
                 return ["status": response.status, "headers": response.headers,
                         "body": String(decoding: response.data, as: UTF8.self)] as [String: Any]

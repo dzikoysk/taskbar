@@ -84,6 +84,8 @@ struct ExtensionChecks {
         let file = directory.appending(path: "test.js")
         try starter.write(to: file, atomically: true, encoding: .utf8)
         defaults.set(true, forKey: "showClaude")
+        defaults.set(false, forKey: "spotifyLikes")
+        defaults.set(true, forKey: "spotifyAccentLikes")
         let manager = ExtensionStore(directory: directory, defaults: defaults)
         precondition(manager.trailing.prefix(2) == ["media", "pins"])
         let legacy = ["launcher", "windows", "files", "pins", "sound", "clock"]
@@ -132,12 +134,13 @@ struct ExtensionChecks {
         precondition(manager.plugins[player]?.mediaTarget != nil)
         precondition(manager.mediaSources == [player])
         precondition(!manager.layoutControls.contains(player) && !manager.layoutControls.contains(projectID))
-        precondition(manager.spotifyLikes)
-        manager.spotifyLikes = false
-        precondition(!ExtensionStore(directory: directory, defaults: defaults).spotifyLikes)
+        let options = manager.settings(player)
+        precondition(options["likes"] == "false" && options["accentLikes"] == "true")
+        precondition(manager.plugins[player]?.manifest?.oauth?.enabledBy == "likes" && options["likes"] == "false")
+        manager.setPlayerOption(true, key: "likes", id: player)
+        let restored = ExtensionStore(directory: directory, defaults: defaults).settings(player)
+        precondition(restored["likes"] == "true" && restored["accentLikes"] == "true")
         precondition(manager.mediaSources == [player] && AudioMixer.shared.watchesPlayback)
-        manager.spotifyLikes = true
-        precondition(ExtensionStore(directory: directory, defaults: defaults).spotifyLikes)
         manager.setEnabled(false, id: player)
         precondition(manager.mediaSources.isEmpty && !AudioMixer.shared.watchesPlayback)
         precondition(manager.plugins[player]?.mediaTarget == nil && manager.plugins[player]?.item == nil)
@@ -242,6 +245,10 @@ struct ExtensionChecks {
         let provider = """
         taskbar.extension({
           name: "Test player",
+          settings: {
+            caption: "Test",
+            star: {type:"boolean", player:true, default:false, label:"Star"}
+          },
           permissions: ["media:provide", "events:notification:\(note)", "events:audio:net.taskbar.fixture"],
           setup() {
             taskbar.events.subscribe("notification:\(note)")
@@ -255,7 +262,8 @@ struct ExtensionChecks {
           onAction(id) { taskbar.state.set("paused", id === "media:playPause") },
           render() {
             const title = taskbar.state.get("track")
-            return { media: title ? {title, playing: !taskbar.state.get("paused"), controls: ["playPause"]} : null }
+            const buttons = [{id:"star", icon:"star", label:"Star", accent:taskbar.settings.star}]
+            return { media: title ? {title, buttons, playing: !taskbar.state.get("paused"), controls: ["playPause"]} : null }
           }
         })
         """
@@ -265,13 +273,19 @@ struct ExtensionChecks {
         manager.setEnabled(true, id: providerID, approving: ["media:provide", "events:notification:" + note, "events:audio:net.taskbar.fixture"])
         try await wait { manager.plugins[providerID]?.events.contains("notification:" + note) == true }
         try await wait { manager.plugins[providerID]?.state["active"] == "false" }
-        let savedSettings = await manager.saveSettings([:], id: providerID)
+        precondition(manager.plugins[providerID]?.manifest?.regularFields == ["caption"])
+        manager.setPlayerOption(true, key: "star", id: providerID)
+        let savedSettings = await manager.saveSettings(["caption":"Music", "star":"false"], id: providerID)
+        precondition(manager.settings(providerID) == ["caption":"Music", "star":"true"])
         precondition(savedSettings)
         try await wait { manager.plugins[providerID]?.state["active"] == "false" }
         DistributedNotificationCenter.default().postNotificationName(Notification.Name(note), object: nil,
             userInfo: ["title": "Sample"], deliverImmediately: true)
         try await wait { manager.plugins[providerID]?.item?.media?.title == "Sample" }
         precondition(manager.mediaSources == [providerID])
+        precondition(manager.plugins[providerID]?.item?.media?.buttons?.first?.accent == true)
+        manager.setPlayerOption(false, key: "star", id: providerID)
+        try await wait { manager.plugins[providerID]?.item?.media?.buttons?.first?.accent == false }
         precondition(manager.plugins[providerID]?.mediaSession?.track.title == "Sample")
         precondition(manager.plugins[providerID]?.mediaSession?.target == nil)
         precondition(AudioMixer.shared.watchesPlayback)

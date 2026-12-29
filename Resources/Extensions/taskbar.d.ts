@@ -84,7 +84,7 @@ interface TaskbarTrack {
   title?: string
   artist?: string
   artwork?: string // HTTPS JPEG or PNG. Declare media:artwork:<host>.
-  buttons?: {id: string; icon: string; label: string}[] // Up to four SF Symbols. onAction("media:button:" + id, null)
+  buttons?: {id: string; icon: string; label: string; accent?: boolean}[] // Up to four SF Symbols. onAction("media:button:" + id, null)
   controls?: ("open" | "previous" | "playPause" | "next")[] // onAction("media:" + control, null)
 }
 interface TaskbarItem {
@@ -103,8 +103,22 @@ interface TaskbarItem {
 }
 type TaskbarField = string | ({label?: string} & (
   {type: "string"; default?: string} | {type: "number"; default: number; min?: number; max?: number} |
-  {type: "secret"} | {type: "boolean"; default: boolean} | {type: "select"; default: string; options: string[]}
+  {type: "secret"} | {type: "select"; default: string; options: string[]} |
+  {type: "boolean"; default: boolean; player?: boolean; help?: string; enabledBy?: string; gatesSecret?: string}
 ))
+/** Public OAuth client using authorization code + PKCE. Taskbar supplies the redirect URI. */
+interface TaskbarOAuthProvider {
+  authorizationURL: string
+  tokenURL: string
+  apiHost: string
+  scopes: string[]
+  /** Omit to let the user register their own client in Options. */
+  clientID?: string
+  dashboardURL?: string
+  instructions?: string
+  /** A boolean setting that controls access without disconnecting the account. */
+  enabledBy?: string
+}
 interface TaskbarRequest {
   method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE"
   headers?: Record<string, string>
@@ -166,6 +180,7 @@ declare const taskbar: {
     author?: string
     icon?: string
     permissions?: string[]
+    oauth?: TaskbarOAuthProvider
     refresh?: string // 1s to 24h, default 1m
     settings?: Record<string, TaskbarField>
     setup?(): TaskbarResult<void> // before each event, interaction or render
@@ -189,6 +204,14 @@ declare const taskbar: {
   /** @deprecated Use published(id) for data from any enabled provider. */
   usage: Record<string, () => TaskbarUsage | null>
   events: {subscribe(event: TaskbarSubscription): void} // events:<event>, e.g. events:shortcut:ctrl+alt+g
+  oauth: {
+    readonly connected: boolean
+    readonly scopes: string[]
+    /** False during event delivery. Schedule a render with refreshAt to make a request. */
+    readonly available: boolean
+    /** HTTPS to apiHost only. Taskbar adds the bearer header. */
+    request: TaskbarHTTP
+  }
   http: { request: TaskbarHTTP; get: TaskbarHTTP; post: TaskbarHTTP; put: TaskbarHTTP; patch: TaskbarHTTP; delete: TaskbarHTTP }
   fetchJSON<T = any>(url: string, options?: TaskbarRequest): Promise<T> // network:example.com, HTTPS, 1 MB, no redirects
   openURL(url: string): void // open:example.com, HTTPS, interaction only

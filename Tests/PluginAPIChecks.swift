@@ -2,17 +2,24 @@ import Foundation
 
 enum PluginAPIChecks {
     private static func checkSpotifyLogin() throws {
-        let login = SpotifyAuthorization(clientID: "test")
+        let provider = OAuthProvider(authorizationURL: URL(string: "https://accounts.spotify.com/authorize")!,
+            tokenURL: URL(string: "https://accounts.spotify.com/api/token")!, apiHost: "api.spotify.com",
+            scopes: ["user-library-modify", "user-library-read"])
+        let account = OAuthAccount(id: "builtin.spotify", provider: provider)
+        precondition(account.service == "spotify.oauth" && account.redirect == "io.taskbar.spotify://callback")
+        let local = OAuthAccount(id: "local.example.js", provider: provider)
+        precondition(local.service != account.service && local.scheme != account.scheme)
+        let login = OAuthAuthorization(account: account, clientID: "test")
         let params = URLComponents(url: login.url, resolvingAgainstBaseURL: false)!.queryItems!
         let query = Dictionary(uniqueKeysWithValues: params.map { ($0.name, $0.value!) })
         precondition(query["code_challenge_method"] == "S256" && query["code_challenge"]?.count == 43)
         precondition(query["scope"] == "user-library-modify user-library-read" && !login.url.absoluteString.contains(login.verifier))
-        let redirect = SpotifyAuthorization.redirect
+        let redirect = account.redirect
         let state = login.state
         let valid = URL(string: "\(redirect)?code=a%2Bb&state=\(state)")!
         let exchange = try login.exchange(valid)
         precondition(exchange["code_verifier"] == login.verifier && exchange["code"] == "a+b")
-        precondition(SpotifyAuthorization.form(exchange).contains("code=a%2Bb"))
+        precondition(OAuthAuthorization.form(exchange).contains("code=a%2Bb"))
         for response in ["\(valid.absoluteString)#", "\(redirect)/?state=\(state)&code=a%2Bb",
                          "IO.TASKBAR.SPOTIFY://CALLBACK/?code=a%2Bb&state=\(state)#"] {
             let normalized = try login.exchange(URL(string: response)!)
@@ -26,24 +33,95 @@ enum PluginAPIChecks {
                          "\(redirect)?state=\(state)&state=wrong&code=a"] {
             precondition((try? login.exchange(URL(string: response)!)) == nil)
         }
-        typealias Credentials = SpotifyAuthorization.Credentials
+        typealias Credentials = OAuthAuthorization.Credentials
         let first = Data(#"{"access_token":"a","refresh_token":"b","expires_in":3600,"scope":"user-library-modify"}"#.utf8)
-        let session = try Credentials(clientID: "test", data: first)
+        let session = try Credentials(account: account, clientID: "test", data: first)
         precondition(session.renewal["refresh_token"] == "b" && session.expires > Date())
         let renewed = Data(#"{"access_token":"c","expires_in":3600}"#.utf8)
-        let next = try Credentials(clientID: "test", data: renewed, previous: session)
-        precondition(session.canRead == false && next.canRead == false)
+        let next = try Credentials(account: account, clientID: "test", data: renewed, previous: session)
+        precondition(session.scopes == ["user-library-modify"] && next.scopes == session.scopes)
         let both = Data(#"{"access_token":"a","refresh_token":"b","expires_in":3600,"scope":"user-library-read user-library-modify"}"#.utf8)
-        let reader = try Credentials(clientID: "test", data: both)
-        let refreshed = try Credentials(clientID: "test", data: renewed, previous: reader)
-        precondition(reader.canRead == true && refreshed.canRead == true)
+        let reader = try Credentials(account: account, clientID: "test", data: both)
+        let refreshed = try Credentials(account: account, clientID: "test", data: renewed, previous: reader)
+        precondition(reader.scopes?.count == 2 && refreshed.scopes == reader.scopes)
         let legacy = Data(#"{"clientID":"test","access":"a","refresh":"b","expires":100}"#.utf8)
         let existing = try JSONDecoder().decode(Credentials.self, from: legacy)
-        precondition(existing.canRead == nil)
+        precondition(existing.granted(for: account) == ["user-library-modify"])
         precondition(next.refresh == "b" && next.access == "c")
-        precondition((try? Credentials(clientID: "test", data: renewed)) == nil)
+        precondition((try? Credentials(account: account, clientID: "test", data: renewed)) == nil)
         let denied = Data(#"{"access_token":"a","refresh_token":"b","expires_in":3600,"scope":"user-read-private"}"#.utf8)
-        precondition((try? Credentials(clientID: "test", data: denied)) == nil)
+        precondition((try? Credentials(account: account, clientID: "test", data: denied)) == nil)
+    }
+
+    private static func checkOAuthProvider() async throws {
+        let source = """
+        taskbar.extension({
+          name: "Reader",
+          oauth: {
+            authorizationURL: "https://login.example.org/authorize",
+            tokenURL: "https://login.example.org/token",
+            apiHost: "api.example.org",
+            scopes: ["read"],
+            clientID: "reader+desktop"
+          },
+          render() {
+            return {text: taskbar.oauth.connected ? taskbar.oauth.scopes.join(" ") : "Offline"}
+          }
+        })
+        """
+        let inspect = await ExtensionWorker.run(.init(source: source, action: "inspect"))
+        guard let manifest = inspect.manifest, let provider = manifest.oauth else { fatalError("Missing OAuth") }
+        precondition(Set(manifest.permissions) == ["oauth:api.example.org", "network:api.example.org"])
+        for invalid in ["http://login.example.org/token", "https://name@login.example.org/token",
+                        "https://login.example.org/token?x=1", "https://login.example.org/token#fragment"] {
+            let bad = source.replacingOccurrences(of: provider.tokenURL.absoluteString, with: invalid)
+            let result = await ExtensionWorker.run(.init(source: bad, action: "inspect"))
+            precondition(result.manifest == nil && result.error != nil)
+        }
+        let account = OAuthAccount(id: "local.reader.js", provider: provider)
+        let login = OAuthAuthorization(account: account, clientID: provider.clientID!)
+        precondition(login.url.absoluteString.contains("reader%2Bdesktop"))
+        var other = provider
+        other.clientID = "another"
+        precondition(account.service != OAuthAccount(id: account.id, provider: other).service)
+        let accounts = OAuthAccounts { endpoint, options in
+            precondition(endpoint == provider.tokenURL && options.method == "POST")
+            let body = options.body ?? ""
+            let response: String
+            if body.contains("grant_type=authorization_code") {
+                precondition(body.contains("code_verifier=" + login.verifier))
+                response = #"{"access_token":"initial","refresh_token":"first","expires_in":10,"scope":"read"}"#
+            } else {
+                precondition(body.contains("grant_type=refresh_token") && body.contains("refresh_token=first"))
+                response = #"{"access_token":"fixture","refresh_token":"second","expires_in":3600}"#
+            }
+            return ExtensionResponse(status: 200, headers: [:], data: Data(response.utf8))
+        }
+        let callback = URL(string: account.redirect + "?code=sample&state=" + login.state)!
+        try await accounts.connect(login, callback: callback)
+        let event = await accounts.access(account, includeToken: false)
+        precondition(event?.scopes == ["read"] && event?.token == nil)
+        guard let access = await accounts.access(account, includeToken: true) else { fatalError("Missing connection") }
+        let stored = try ExtensionSecrets.read(account.service, "account")
+        precondition(stored?.contains("second") == true && access.token == "fixture")
+        try await accounts.disconnect(account)
+        let disconnected = try await OAuthAccounts().status(account)
+        precondition(disconnected == nil)
+        print("OAuth: verified simulated sign-in, deferred refresh, rotation and disconnect.")
+        let ready = await ExtensionWorker.run(.init(source: source, action: "render",
+            grants: [provider.permission], oauth: access))
+        precondition(ready.item?.text == "read")
+        var options = ExtensionHTTPOptions()
+        for bad in ["https://api.example.org.other.com", "https://api.example.org:8443",
+                    "https://other@api.example.org", "http://api.example.org"] {
+            precondition((try? access.authorize(URL(string: bad)!, options: &options)) == nil)
+        }
+        let url = URL(string: "https://api.example.org/items")!
+        options.headers = ["authorization": "override"]
+        precondition((try? access.authorize(url, options: &options)) == nil)
+        options.headers = ["Accept": "application/json"]
+        try access.authorize(url, options: &options)
+        precondition(options.headers == ["Accept": "application/json", "Authorization": "Bearer fixture"])
     }
 
     private static func checkDesktopPlayers() async throws {
@@ -55,12 +133,15 @@ enum PluginAPIChecks {
             fatalError("Missing player manifest: \(inspection)")
         }
         precondition(target.bundleID == bundle && target.code == 0x73706679)
+        precondition(manifest.playerFields == ["likes", "accentLikes"] && manifest.regularFields.isEmpty)
+        precondition(manifest.fields["accentLikes"]?.enabledBy == "likes")
+        precondition(manifest.oauth?.enabledBy == "likes")
         let audio = "audio:" + bundle
         let metadata = "notification:" + notification
         let exit = "exit:" + bundle
         let grants = Set(manifest.permissions)
         precondition(grants == ["media:provide", target.permission, "events:" + audio, "events:" + metadata,
-                                "events:" + exit, "media:artwork:i.scdn.co", "network:api.spotify.com", "secret:token"])
+                                "events:" + exit, "media:artwork:i.scdn.co", "network:api.spotify.com", "oauth:api.spotify.com"])
         let initial = await ExtensionWorker.run(.init(source: source, action: "render", grants: grants))
         precondition(initial.events == [audio, metadata, exit] && initial.item?.media == nil)
         func event(_ name: String, _ payload: String, after prior: ExtensionReply) async -> ExtensionReply {
@@ -79,87 +160,95 @@ enum PluginAPIChecks {
         let art = await event(metadata, details, after: active)
         precondition(art.item?.media?.artwork == cover && art.item?.media?.buttons == nil)
         let mock = """
-        taskbar.http.request = async (url, opts) => ({
+        taskbar.oauth.request = async (url, opts) => ({
           ok: url === "https://api.spotify.com/v1/me/library?uris=" + encodeURIComponent("\(uri)") &&
               opts.method === (taskbar.state.get("saved") ? "delete" : "put") &&
-              opts.headers.Authorization === "Bearer fake"
+              opts.headers == null
         })
         """ + "\n" + source
-        let connected = ["spotifyConnected": "true"]
-        let readable = ["spotifyConnected": "true", "spotifyRead": "true"]
-        let lookup = readable.merging(["spotifyLookup": "true"]) { _, value in value }
+        let connected = OAuthAccess(host: "api.spotify.com", scopes: ["user-library-modify"], token: nil)
+        let readable = OAuthAccess(host: "api.spotify.com", scopes: manifest.oauth!.scopes, token: nil)
+        let signed = OAuthAccess(host: "api.spotify.com", scopes: readable.scopes, token: "fake")
+        let writable = OAuthAccess(host: "api.spotify.com", scopes: connected.scopes, token: "fake")
         let check = """
-        taskbar.http.request = async (url, opts) => ({
-          ok: opts.method === "get" && opts.headers.Authorization === "Bearer fake" &&
+        taskbar.oauth.request = async (url, opts) => ({
+          ok: opts.method === "get" && opts.headers == null &&
               url === "https://api.spotify.com/v1/me/library/contains?uris=" + encodeURIComponent("\(uri)"),
           json: () => [true]
         })
         """ + "\n" + source
-        let pending = await ExtensionWorker.run(.init(source: check, action: "event:" + metadata, settings: readable,
-            grants: grants, state: active.state, payload: details))
+        let pending = await ExtensionWorker.run(.init(source: check, action: "event:" + metadata, grants: grants, oauth: readable, state: active.state, payload: details))
         precondition(pending.item?.media?.buttons?.first?.id == "check:" + uri && pending.item?.refreshAt != nil)
-        let liked = await ExtensionWorker.run(.init(source: check, action: "render", settings: lookup,
-            grants: grants, secrets: ["token":"fake"], state: pending.state))
+        let readOnly = OAuthAccess(host: signed.host, scopes: ["user-library-read"], token: "fake")
+        let restricted = await ExtensionWorker.run(.init(source: check, action: "render", grants: grants,
+            oauth: readOnly, state: pending.state))
+        precondition(restricted.error == nil && restricted.item?.media?.buttons == nil)
+        let failure = """
+        taskbar.oauth.request = async () => {
+          console.log("request")
+          return {status: 500}
+        }
+        """ + "\n" + source
+        let once = await ExtensionWorker.run(.init(source: failure, action: "ui:media:button:check:" + uri,
+            grants: grants, oauth: signed, state: pending.state))
+        precondition(once.log == ["request"])
+        let liked = await ExtensionWorker.run(.init(source: check, action: "render", grants: grants, oauth: signed, state: pending.state))
         precondition(liked.item?.media?.buttons?.first?.id == "remove:" + uri)
-        let hidden = await ExtensionWorker.run(.init(source: check, action: "ui:media:button:remove:" + uri,
-            grants: grants.subtracting(["secret:token"]), state: liked.state))
+        precondition(liked.item?.media?.buttons?.first?.accent == false)
+        var customized: [String: String] = [:]
+        customized["accentLikes"] = "true"
+        let tinted = await ExtensionWorker.run(.init(source: check, action: "render", settings: customized,
+            grants: grants, oauth: readable, state: liked.state))
+        precondition(tinted.item?.media?.buttons?.first?.accent == true)
+        customized["likes"] = "false"
+        let hidden = await ExtensionWorker.run(.init(source: check, action: "ui:media:button:remove:" + uri, settings: customized,
+            grants: grants.subtracting(["oauth:api.spotify.com"]), state: liked.state))
         precondition(hidden.error == nil && hidden.item?.media?.title == "Title" && hidden.item?.media?.buttons == nil)
-        precondition(!hidden.observed.contains("secret:token") && !hidden.observed.contains("network:api.spotify.com"))
-        let restored = await ExtensionWorker.run(.init(source: check, action: "render", settings: lookup,
-            grants: grants, secrets: ["token":"fake"], state: hidden.state))
+        precondition(!hidden.observed.contains("oauth:api.spotify.com") && !hidden.observed.contains("network:api.spotify.com"))
+        let restored = await ExtensionWorker.run(.init(source: check, action: "render", grants: grants, oauth: signed, state: hidden.state))
         precondition(restored.item?.media?.buttons?.first?.icon == "heart.fill")
-        let cached = await ExtensionWorker.run(.init(source: check, action: "render", settings: lookup,
-            grants: grants, state: liked.state))
+        let cached = await ExtensionWorker.run(.init(source: check, action: "render", grants: grants, oauth: readable, state: liked.state))
         precondition(cached.item?.media?.buttons?.first?.icon == "heart.fill")
         let unliked = await ExtensionWorker.run(.init(source: check.replacingOccurrences(of: "() => [true]", with: "() => [false]"),
-            action: "render", settings: lookup, grants: grants, secrets: ["token":"fake"], state: pending.state))
+            action: "render", grants: grants, oauth: signed, state: pending.state))
         precondition(unliked.item?.media?.buttons?.first?.id == "save:" + uri)
-        let unknown = await ExtensionWorker.run(.init(source: check, action: "render", settings: lookup,
-            grants: grants, state: pending.state))
+        let unknown = await ExtensionWorker.run(.init(source: check, action: "render", grants: grants, oauth: readable, state: pending.state))
         precondition(unknown.item?.media?.buttons?.first?.id == "check:" + uri)
         precondition(unknown.item?.media?.buttons?.first?.icon == "exclamationmark.triangle")
         let retried = await ExtensionWorker.run(.init(source: check, action: "ui:media:button:check:" + uri,
-            settings: readable, grants: grants, secrets: ["token":"fake"], state: unknown.state))
+            grants: grants, oauth: signed, state: unknown.state))
         precondition(retried.item?.media?.buttons?.first?.icon == "heart.fill")
         let other = "spotify:track:9876543210987654321098"
-        let changed = await ExtensionWorker.run(.init(source: check, action: "event:" + metadata, settings: readable,
-            grants: grants, state: liked.state, payload: details.replacingOccurrences(of: uri, with: other)))
+        let changed = await ExtensionWorker.run(.init(source: check, action: "event:" + metadata, grants: grants, oauth: readable, state: liked.state, payload: details.replacingOccurrences(of: uri, with: other)))
         precondition(changed.item?.media?.buttons?.first?.id == "check:" + other)
         let limited = await ExtensionWorker.run(.init(source: """
-            taskbar.http.request = async () => ({ status: 429, headers: { "retry-after": "60" } })
-            """ + "\n" + source, action: "render", settings: lookup, grants: grants,
-            secrets: ["token":"fake"], state: pending.state))
+            taskbar.oauth.request = async () => ({ status: 429, headers: { "retry-after": "60" } })
+            """ + "\n" + source, action: "render", grants: grants, oauth: signed, state: pending.state))
         let blocked = await ExtensionWorker.run(.init(source: check, action: "ui:media:button:check:" + uri,
-            settings: readable, grants: grants, secrets: ["token":"fake"], state: limited.state))
+            grants: grants, oauth: signed, state: limited.state))
         precondition(blocked.item?.media?.buttons?.first?.id == "check:" + uri)
         precondition(blocked.item?.media?.buttons?.first?.icon == "exclamationmark.triangle")
-        let withHeart = await ExtensionWorker.run(.init(source: mock, action: "render", settings: connected,
-                                                        grants: grants, state: art.state))
+        let withHeart = await ExtensionWorker.run(.init(source: mock, action: "render", grants: grants, oauth: connected, state: art.state))
         precondition(withHeart.item?.media?.buttons?.first?.icon == "heart")
         let save = "ui:media:button:save:" + uri
-        let failed = await ExtensionWorker.run(.init(source: mock, action: save, settings: connected,
-                                                    grants: grants, state: withHeart.state))
+        let failed = await ExtensionWorker.run(.init(source: mock, action: save, grants: grants, oauth: connected, state: withHeart.state))
         precondition(failed.item?.media?.buttons?.first?.icon == "exclamationmark.triangle")
-        let saved = await ExtensionWorker.run(.init(source: mock, action: save, settings: connected,
-                                                    grants: grants, secrets: ["token":"fake"], state: failed.state))
+        let saved = await ExtensionWorker.run(.init(source: mock, action: save, grants: grants, oauth: writable, state: failed.state))
         precondition(saved.item?.media?.buttons?.first?.icon == "heart.fill")
         let remove = "ui:media:button:remove:" + uri
         precondition(saved.item?.media?.buttons?.first?.id == "remove:" + uri)
-        let stale = await ExtensionWorker.run(.init(source: mock, action: save, settings: connected,
-                                                    grants: grants, secrets: ["token":"fake"], state: saved.state))
+        let stale = await ExtensionWorker.run(.init(source: mock, action: save, grants: grants, oauth: writable, state: saved.state))
         precondition(stale.item?.media?.buttons?.first?.icon == "heart.fill")
-        let retry = await ExtensionWorker.run(.init(source: mock, action: remove, settings: connected,
-                                                    grants: grants, secrets: ["token":"expired"], state: saved.state))
+        let retry = await ExtensionWorker.run(.init(source: mock, action: remove, grants: grants, oauth: connected, state: saved.state))
         precondition(retry.item?.media?.buttons?.first?.icon == "exclamationmark.triangle")
         precondition(retry.item?.media?.buttons?.first?.id == "remove:" + uri)
-        let removed = await ExtensionWorker.run(.init(source: mock, action: remove, settings: connected,
-                                                      grants: grants, secrets: ["token":"fake"], state: retry.state))
+        let removed = await ExtensionWorker.run(.init(source: mock, action: remove, grants: grants, oauth: writable, state: retry.state))
         precondition(removed.item?.media?.buttons?.first?.icon == "heart")
         precondition(removed.item?.media?.buttons?.first?.id == "save:" + uri)
         let disconnected = await ExtensionWorker.run(.init(source: mock, action: "render", grants: grants, state: saved.state))
         precondition(disconnected.item?.media?.buttons == nil && disconnected.item?.media?.title == "Title")
-        let reconnected = await ExtensionWorker.run(.init(source: mock, action: "render", settings: connected,
-                                                          grants: grants, state: disconnected.state))
+        let reconnected = await ExtensionWorker.run(.init(source: mock, action: "render",
+                                                          grants: grants, oauth: connected, state: disconnected.state))
         precondition(reconnected.item?.media?.buttons?.first?.icon == "heart")
         let rejected = await ExtensionWorker.run(.init(source: source, action: "render",
             grants: grants.subtracting(["media:artwork:i.scdn.co"]), state: art.state))
@@ -192,6 +281,7 @@ enum PluginAPIChecks {
 
     static func run() async throws {
         try checkSpotifyLogin()
+        try await checkOAuthProvider()
         try await checkDesktopPlayers()
         func example(_ name: String) throws -> String {
             try String(contentsOfFile: "Examples/Extensions/\(name).taskbar/index.js", encoding: .utf8)

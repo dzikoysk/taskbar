@@ -100,6 +100,22 @@ Return `{ media: null }` when stopped. A paused track uses `playing: false`. Tit
 
 Add up to four custom buttons with unique IDs, SF Symbol names and accessible labels. A click calls `onAction("media:button:save", null)` for the example above, including when you use a desktop target. For a track-specific action, include the track ID in the button ID and check it against the current track when handling the click.
 
+Media providers can put boolean settings in both **Layout → Media player** and their own **Options**. These switches apply immediately and preserve playback state. Set `accent: true` on a media button to use the taskbar accent color.
+
+```js
+// Pass this object as settings in taskbar.extension().
+const settings = {
+  showStar: { type: "boolean", player: true, label: "Show star", default: true },
+  tintStar: { type: "boolean", player: true, label: "Accent favorites", default: false, enabledBy: "showStar" }
+}
+// In render(), after building the track
+if (taskbar.settings.showStar) {
+  track.buttons = [{ id: "star", icon: "star", label: "Favorite", accent: taskbar.settings.tintStar }]
+}
+```
+
+Use `help` for a tooltip. `enabledBy` names an earlier player switch and disables editing while that switch is off. Check the parent setting in your script too. To withhold a secret when a switch is off, set `gatesSecret` to its key and declare `secret:<key>` in permissions. Use `oauth.enabledBy` for a connected account.
+
 For cover art, declare `media:artwork:images.example.com` and set `media.artwork` to an HTTPS URL on that exact host. Taskbar loads JPEG or PNG files up to 1 MB without redirects while album covers are enabled (the default). Keep the normal icon as a fallback. For desktop players like [Spotify](spotify.js) that expose the Apple event properties `current track` (`pTrk`) and `artwork url` (`aUrl`), pass `artworkHost` to `desktopPlayer` and declare the same host permission. When no direct URL is supplied, Taskbar queries the running player for the cover. The script never receives the result.
 
 ### Extend Files
@@ -137,6 +153,35 @@ taskbar.extension({
 - A `notice` appears below the path. Supply text and two actions, including a dismiss action. Handle each ID in `onAction` and omit the notice in later renders when dismissed.
 - Use `location` for a sidebar folder, `decorations` for short row labels keyed by absolute path with optional `color` and `tooltip`, `preview` for four lines above the normal inspector and `titleSuffix` for the window title. The first title suffix in extension order wins. Keep the whole render under 128 KB. Combined Files contributions share 1 MB.
 - The Git example in `Examples/Extensions/Git.taskbar` shows the branch automatically. Click **Trust Repository** in Files to save the exact checkout path in local plugin storage. This includes any future checkout at that path. Right-click a row and choose **Git → Forget Repository Trust** to revoke it. **Dismiss** lasts until the session ends. The optional sidebar checkout stays trusted until you clear its path in Options. Click the branch to refresh. Right-click a row to copy the branch or a relative path. The count includes deleted entries. Green A marks added or untracked files, orange M marks modifications, blue R marks renames and red ! marks conflicts. A folder dot prioritizes conflicts, then modifications, renames and additions. Hover a badge for staging details or folder counts. Only configure repositories you trust. Git can execute filters defined in your configuration.
+
+### Connect an OAuth account
+
+Declare one OAuth provider per extension. Taskbar adds **Connect**, **Reconnect** and **Disconnect** in **Settings → Extensions → Options**. Copy the redirect URI shown there into the provider’s desktop app registration. Omit `clientID` if users register their own apps. Never include a client secret.
+
+```js
+taskbar.extension({
+  name: "Reader",
+  oauth: {
+    authorizationURL: "https://login.example.org/authorize",
+    tokenURL: "https://login.example.org/token",
+    apiHost: "api.example.org",
+    scopes: ["read"],
+    clientID: "public-desktop-client"
+  },
+  async render() {
+    if (!taskbar.oauth.connected) return { text: "Connect in Options" }
+    if (!taskbar.oauth.available) return { text: "Reconnect in Options" }
+    const response = await taskbar.oauth.request("https://api.example.org/unread")
+    return { text: response.ok ? String(response.json().count) : "Unavailable" }
+  }
+})
+```
+
+Use a public client that accepts custom redirect schemes, authorization code with S256 PKCE, and form-encoded token requests. The first token response must include a bearer access token, `expires_in` in seconds and a refresh token. Refresh can reuse or rotate that token. Use HTTPS endpoints without query strings or fragments. Optional `dashboardURL` and `instructions` help users register a client. Set `enabledBy` to a boolean setting key to suspend access while it is off.
+
+Taskbar declares `oauth:<apiHost>` and `network:<apiHost>` automatically. Check `taskbar.oauth.scopes` for granted permissions. The request method takes the same options as `taskbar.http.request` and adds Authorization for the exact HTTPS host on port 443. Redirects are blocked. The API does not expose token strings. Event callbacks and their immediate render receive connection status only. Return a near-future `refreshAt` for a separate render, as in [Spotify](spotify.js).
+
+Disconnect before removing or renaming an extension or changing provider details. The extension path, endpoints, API host, declared client ID and scopes identify the account in Keychain. Disconnect removes local credentials. Revoke access separately with the provider.
 
 ### Access and credentials
 

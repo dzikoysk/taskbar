@@ -25,15 +25,14 @@
     return reply.value ?? null
   }
   const parse = (s, fallback = null) => (s == null ? fallback : JSON.parse(s))
-  const http = {
-    async request(url, options = {}) {
-      const response = invoke("http", url, JSON.stringify(options))
-      response.ok = response.status >= 200 && response.status < 300
-      response.json = () => JSON.parse(response.body)
-      response.text = () => response.body
-      return response
-    }
+  const request = operation => async (url, options = {}) => {
+    const response = invoke(operation, url, JSON.stringify(options))
+    response.ok = response.status >= 200 && response.status < 300
+    response.json = () => JSON.parse(response.body)
+    response.text = () => response.body
+    return response
   }
+  const http = { request: request("http") }
   for (const method of ["get", "post", "put", "patch", "delete"])
     http[method] = (url, options) => http.request(url, { ...options, method })
   const process = {
@@ -191,6 +190,12 @@
     state,
     ui,
     http,
+    oauth: {
+      get connected() { return invoke("oauthStatus") != null },
+      get scopes() { return invoke("oauthStatus")?.scopes ?? [] },
+      get available() { return invoke("oauthStatus")?.available ?? false },
+      request: request("oauth")
+    },
     process,
     jsonrpc,
     visible,
@@ -256,6 +261,7 @@
     const seconds = Number(match[1]) * { s: 1, m: 60, h: 3600 }[match[2]]
     if (seconds < 1 || seconds > 86400) throw new Error("Refresh must be between 1s and 24h")
     const fields = Object.create(null)
+    const playerFields = []
     for (const [key, spec] of Object.entries(plugin.settings || {})) {
       const field = typeof spec === "string" ? { type: "string", default: spec } : spec
       if (!["string", "secret", "number", "boolean", "select"].includes(field.type))
@@ -266,6 +272,18 @@
         options: field.options,
         min: field.min,
         max: field.max
+      }
+      if (field.player === true) {
+        if (field.type !== "boolean" || !permissions.includes("media:provide"))
+          throw new Error("Player settings require a boolean field and media:provide")
+        if (field.enabledBy && !playerFields.includes(field.enabledBy))
+          throw new Error("enabledBy must name an earlier player setting")
+        if (field.gatesSecret && !permissions.includes("secret:" + field.gatesSecret))
+          throw new Error("Declare secret:" + field.gatesSecret + " before gating it")
+        playerFields.push(key)
+        fields[key].help = field.help
+        fields[key].enabledBy = field.enabledBy
+        fields[key].gatesSecret = field.gatesSecret
       }
       if (field.type === "secret") {
         permissions.push("secret:" + key)
@@ -297,7 +315,9 @@
         permissions: [...new Set(permissions)],
         seconds,
         fields,
+        playerFields,
         icon,
+        oauth: plugin.oauth,
         mediaTarget: plugin.mediaTarget,
         clickable: typeof plugin.onClick === "function"
       }

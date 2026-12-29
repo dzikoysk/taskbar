@@ -38,7 +38,7 @@ swiftc \
 
 swiftc -swift-version 6 -target arm64-apple-macosx26.0 \
     -module-cache-path "$root/.build/window-checks-cache" \
-    -D TASKBAR_EXTENSION_CHECK Sources/Taskbar/{FilesExtensions,FilesLauncher,FileBrowser,FileChanges,SoundOutput,MixerDevices,MixerTap,AudioMixer,MediaSources,MediaEvents}.swift Sources/Taskbar/Extension{API,Bridge,Guide,Hook,Process,Spotify,Store,System,Worker}.swift Tests/UsageChecks.swift Tests/PluginAPIChecks.swift \
+    -D TASKBAR_EXTENSION_CHECK Sources/Taskbar/{FilesExtensions,FilesLauncher,FileBrowser,FileChanges,SoundOutput,MixerDevices,MixerTap,AudioMixer,MediaSources,MediaEvents}.swift Sources/Taskbar/Extension{API,Bridge,Guide,Hook,Process,OAuth,Store,System,Worker}.swift Tests/UsageChecks.swift Tests/PluginAPIChecks.swift \
     Tests/ExtensionChecks.swift -o "$checks/extension-checks"
 "$checks/extension-checks"
 

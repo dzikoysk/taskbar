@@ -19,6 +19,7 @@ struct ProviderTrack: Codable, Equatable, Sendable {
         let id: String
         let icon: String
         let label: String
+        var accent: Bool?
     }
     enum Control: String, Codable, Sendable { case open, previous, playPause, next }
     var title: String?
@@ -62,7 +63,6 @@ struct PlayerStyle {
     var attachIcon = false
     var showPlayback = true
     var monochrome = false
-    var accentLikes = false
 
     func hasButtons(_ track: ProviderTrack) -> Bool {
         (showPlayback && track.hasPlaybackControls) || track.buttons?.isEmpty == false

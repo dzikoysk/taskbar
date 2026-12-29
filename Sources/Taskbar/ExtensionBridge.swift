@@ -6,7 +6,7 @@ extension ScriptBridge {
         request.action == "click" || request.action.hasPrefix("menu:") || request.action.hasPrefix("ui:")
     }
 
-    private func require(_ permission: String) throws {
+    func require(_ permission: String) throws {
         guard request.grants.contains(permission) else { throw ScriptFailure("Access denied: \(permission)") }
         reply.observed.insert(permission)
     }

@@ -130,7 +130,6 @@ struct BarOptions: DynamicProperty {
     @AppStorage("mediaTitleWidth") var mediaTitleWidth = 128
     @AppStorage("mediaAttachIcon") var mediaAttachIcon = true
     @AppStorage("mediaShowPlayback") var mediaShowPlayback = true
-    @AppStorage("spotifyAccentLikes") var accentLikes = false
     @AppStorage("mediaCover") var mediaCover = true
     @AppStorage("mediaReplaceWindow") var mediaReplaceWindow = false
     var canReplacePlayerWindow: Bool { mediaShowTitle || mediaIcon != .hidden }
@@ -140,7 +139,7 @@ struct BarOptions: DynamicProperty {
                     width: mediaFixedWidth ? CGFloat(max(60, min(400, mediaTitleWidth))) : nil,
                     iconLast: mediaIconLast, showIcon: mediaIcon != .hidden,
                     cover: mediaCover, attachIcon: mediaAttachIcon, showPlayback: mediaShowPlayback,
-                    monochrome: mediaIcon == .monochrome, accentLikes: accentLikes)
+                    monochrome: mediaIcon == .monochrome)
     }
     var sound = ControlPlacement("showSound")
     var clock = ControlPlacement("showClock")

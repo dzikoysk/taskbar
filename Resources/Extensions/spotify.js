@@ -26,7 +26,7 @@ function readTrack(info) {
 }
 
 function needsCheck(id) {
-  return taskbar.settings.spotifyRead === "true" && taskbar.state.get("checked") !== id
+  return taskbar.oauth.scopes.includes("user-library-read") && taskbar.state.get("checked") !== id
 }
 
 function saveButton(id) {
@@ -42,6 +42,7 @@ function saveButton(id) {
   return {
     id: (saved ? "remove:" : "save:") + id,
     icon: error ? "exclamationmark.triangle" : saved ? "heart.fill" : "heart",
+    accent: !error && saved && taskbar.settings.accentLikes,
     label: error || (saved ? "Remove from Liked Songs" : "Save to Spotify")
   }
 }
@@ -49,16 +50,14 @@ function saveButton(id) {
 async function libraryRequest(id, action) {
   const limited = "Spotify is busy. Retry later."
   if (taskbar.state.get("retryAfter") > Date.now()) return limited
-  const token = taskbar.secrets.token
-  if (!token) return "Could not refresh Spotify access. Retry or reconnect in Extensions."
+  if (!taskbar.oauth.available) return "Could not refresh Spotify access. Retry or reconnect in Extensions."
 
   const check = action === "check"
   const path = check ? "/contains" : ""
   const method = check ? "get" : action === "remove" ? "delete" : "put"
   try {
-    const result = await taskbar.http.request("https://api.spotify.com/v1/me/library" + path + "?uris=" + encodeURIComponent(id), {
+    const result = await taskbar.oauth.request("https://api.spotify.com/v1/me/library" + path + "?uris=" + encodeURIComponent(id), {
       method,
-      headers: { Authorization: "Bearer " + token },
       timeout: check ? 2 : 5
     })
     if (result.status === 429) {
@@ -78,11 +77,37 @@ async function libraryRequest(id, action) {
   }
 }
 
+function likesEnabled() {
+  return taskbar.settings.likes && taskbar.oauth.scopes.includes("user-library-modify")
+}
+
+let automaticLookup = true
+
 taskbar.extension({
   ...player,
-  permissions: [...player.permissions, "media:artwork:" + artworkHost, "network:api.spotify.com", "secret:token"],
+  oauth: {
+    authorizationURL: "https://accounts.spotify.com/authorize",
+    tokenURL: "https://accounts.spotify.com/api/token",
+    apiHost: "api.spotify.com",
+    scopes: ["user-library-modify", "user-library-read"],
+    dashboardURL: "https://developer.spotify.com/dashboard",
+    instructions: "For Liked Songs, create a personal Web API app with Spotify Premium. Playback works without signing in.",
+    enabledBy: "likes"
+  },
+  settings: {
+    likes: {
+      type: "boolean", player: true, default: true,
+      label: "Show Spotify likes", help: "Show the heart and check Liked Songs when Spotify is connected."
+    },
+    accentLikes: {
+      type: "boolean", player: true, default: false, enabledBy: "likes",
+      label: "Accent liked songs", help: "Use the Taskbar accent color for the filled heart."
+    }
+  },
+  permissions: [...player.permissions, "media:artwork:" + artworkHost],
 
   onEvent(event, data) {
+    automaticLookup = false
     player.onEvent(event, data)
     if (event !== "notification:" + notification || !data) return
     const state = data["Player State"]
@@ -94,7 +119,7 @@ taskbar.extension({
 
   async render() {
     const view = player.render()
-    const connected = taskbar.settings.spotifyConnected === "true"
+    const connected = likesEnabled()
     if (!connected || !view.media) {
       taskbar.state.set("checked", null)
       taskbar.state.set("saved", null)
@@ -110,7 +135,7 @@ taskbar.extension({
     if (connected && track?.id) {
       // Publish playback first. The scheduled render checks the settled track.
       if (needsCheck(track.id)) {
-        if (taskbar.settings.spotifyLookup === "true") {
+        if (automaticLookup) {
           taskbar.state.set("saveError", await libraryRequest(track.id, "check"))
         } else if (!taskbar.state.get("saveError")) {
           view.refreshAt = Math.min(view.refreshAt ?? Infinity, Date.now() + 1000)
@@ -122,7 +147,8 @@ taskbar.extension({
   },
 
   async onAction(action) {
-    if (taskbar.settings.spotifyConnected !== "true") return
+    automaticLookup = false
+    if (!likesEnabled()) return
     const id = taskbar.state.get("spotify")?.id
     if (!id || action !== "media:button:" + saveButton(id).id) return
     const operation = action.split(":")[2]

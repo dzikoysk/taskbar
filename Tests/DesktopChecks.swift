@@ -225,7 +225,7 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
     private func checkSpotifyCallback() async throws {
         for expected in [URL(string: "io.taskbar.spotify://callback?code=test"), nil] {
             let result: URL? = await withCheckedContinuation { continuation in
-                let callback = SpotifyLogin.callback { url in
+                let callback = OAuthLogin.callback { url in
                     MainActor.preconditionIsolated()
                     continuation.resume(returning: url)
                 }

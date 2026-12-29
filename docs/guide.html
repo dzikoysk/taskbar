@@ -474,7 +474,7 @@ Edit index.js and declare the access you use. Explain how to test the result. Le
           <p>Copy a <code>.taskbar</code> folder from <a href="https://github.com/dzikoysk/taskbar/tree/main/Examples/Extensions">Examples/Extensions</a> into your extensions directory. Check the API against your installed version before enabling it.</p>
           <dl>
             <dt><a href="https://github.com/dzikoysk/taskbar/blob/main/Examples/Extensions/VLC.taskbar/index.js">VLC media source ↗</a></dt>
-            <dd>Use <code>media:provide</code> to return a track to the shared player. Listen for app audio activity or a named distributed notification, then handle playback actions in <code>onAction</code>. See the <a href="https://github.com/dzikoysk/taskbar/blob/main/Resources/Extensions/README.md#provide-a-media-source">provider guide</a>.</dd>
+            <dd>Use <code>media:provide</code> to return a track to the shared player. Set <code>player: true</code> on a boolean setting to add it to the player layout. Use <code>accent: true</code> on a button to match the taskbar accent. Listen for app audio activity or a named distributed notification, then handle playback actions in <code>onAction</code>. See the <a href="https://github.com/dzikoysk/taskbar/blob/main/Resources/Extensions/README.md#provide-a-media-source">provider guide</a>.</dd>
             <dt><a href="https://github.com/dzikoysk/taskbar/blob/main/Examples/Extensions/Calendar.taskbar/index.js">Month &amp; agenda ↗</a></dt>
             <dd>Build a seven-column grid, browse months and open meeting links. Calendar access covers every calendar Taskbar can read.</dd>
             <dt><a href="https://github.com/dzikoysk/taskbar/blob/main/Examples/Extensions/Files.taskbar/index.js">Download browser ↗</a></dt>
@@ -484,6 +484,7 @@ Edit index.js and declare the access you use. Explain how to test the result. Le
             <dt><a href="https://github.com/dzikoysk/taskbar/blob/main/Examples/Extensions/Credits.taskbar/index.js">AI usage ↗</a></dt>
             <dd>Combine Codex usage with an OpenRouter balance. Enter the API key in <strong>Options</strong> and apply settings.</dd>
           </dl>
+          <p>Extensions can add a <strong>Connect</strong> button in Options with an <a href="https://github.com/dzikoysk/taskbar/blob/main/Resources/Extensions/README.md#connect-an-oauth-account">OAuth provider</a>. Taskbar handles sign-in and refresh. Use <code>taskbar.oauth.request()</code> for authenticated calls to the declared API host.</p>
           <p>The <a href="https://github.com/dzikoysk/taskbar/blob/main/Resources/Extensions/spotify.js">Spotify</a> script uses <code>taskbar.media.desktopPlayer()</code> to connect a desktop app to the player and window previews.</p>
           <p>The bundled <a href="https://github.com/dzikoysk/taskbar/blob/main/Resources/Extensions/codex.js">Codex</a> and <a href="https://github.com/dzikoysk/taskbar/blob/main/Resources/Extensions/claude.js">Claude</a> scripts show how to read a CLI, watch files and receive JSON through a hook.</p>
         </div>
