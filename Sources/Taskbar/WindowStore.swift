@@ -17,6 +17,25 @@ private struct WindowIdentity: WindowIdentifier, Sendable {
     var number: CGWindowID?
     var space: WindowSpaces.ID = 0
 
+    func isOnActiveSpace() -> Bool {
+        let now = WindowSpaces.current()
+        guard now.active.contains(space) else { return false }
+        if now == .fallback { return true }
+        guard let id = WindowSpaces.windowID(element) else { return false }
+        return WindowSpaces.spaces(for: id).contains(space)
+    }
+
+    func canSetMinimized() -> Bool {
+        var settable = DarwinBoolean(false)
+        return AXUIElementIsAttributeSettable(element, kAXMinimizedAttribute as CFString, &settable) == .success
+            && settable.boolValue
+    }
+
+    func setMinimized(_ minimized: Bool) -> AXError {
+        let value: CFBoolean = minimized ? kCFBooleanTrue : kCFBooleanFalse
+        return AXUIElementSetAttributeValue(element, kAXMinimizedAttribute as CFString, value)
+    }
+
     static func == (left: Self, right: Self) -> Bool {
         left.pid == right.pid && CFEqual(left.element, right.element)
     }
@@ -469,7 +488,7 @@ final class WindowStore: ObservableObject {
         else { return false }
         let spaces = WindowSpaces.current()
         guard !spaces.known.isSubset(of: spaces.active),
-              let rows = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], 0) as? [[String: Any]]
+              let rows = allWindowRows()
         else { return false }
 
         // An app’s Accessibility list can omit windows on other Spaces.
@@ -485,11 +504,8 @@ final class WindowStore: ObservableObject {
         let target = windows?.first { WindowSpaces.windowID($0) == id }
         guard !Task.isCancelled, !running.isTerminated else { return false }
         if running.isHidden { _ = running.unhide() }
-        if let target {
-            _ = AXUIElementSetAttributeValue(target, kAXMainAttribute as CFString, kCFBooleanTrue)
-        }
-        _ = running.activate()
-        if let target { _ = AXUIElementPerformAction(target, kAXRaiseAction as CFString) }
+        if let target { _ = raiseWindow(target, in: running) }
+        else { _ = running.activate() }
 
         // Wait only on an explicit launch. Fall back to the usual launch if macOS stays put.
         for _ in 0..<12 {
@@ -638,15 +654,13 @@ final class WindowStore: ObservableObject {
     ) -> (DesktopAction, AXError)? {
         func stillOpen() -> Bool {
             Self.attribute(window.element, kAXMinimizedAttribute) == false &&
-                Self.isCurrent(window, space: window.space) && !restoreCancelled.load(ordering: .relaxed)
+                window.isOnActiveSpace() && !restoreCancelled.load(ordering: .relaxed)
         }
 
         guard !restoreCancelled.load(ordering: .relaxed) else { return nil }
         if let rows {
             let app = AXUIElementCreateApplication(window.pid)
-            var settable = DarwinBoolean(false)
-            if AXUIElementIsAttributeSettable(window.element, kAXMinimizedAttribute as CFString, &settable) == .success,
-               settable.boolValue, Self.canHideApplication(window, app: app, spaces: spaces, rows: rows) {
+            if window.canSetMinimized(), Self.canHideApplication(window, app: app, spaces: spaces, rows: rows) {
                 guard stillOpen(), let running = NSRunningApplication(processIdentifier: window.pid),
                       !running.isHidden else { return nil }
                 let status = Self.hideApplication(app)
@@ -658,7 +672,7 @@ final class WindowStore: ObservableObject {
             }
         }
         guard stillOpen() else { return nil }
-        return (.minimizeWindow, AXUIElementSetAttributeValue(window.element, kAXMinimizedAttribute as CFString, kCFBooleanTrue))
+        return (.minimizeWindow, window.setMinimized(true))
     }
 
     nonisolated private func restoreDesktop(_ saved: Restores, spaces: WindowSpaces, displays: [ShelfDisplay],
@@ -709,7 +723,7 @@ final class WindowStore: ObservableObject {
                 guard !app.isTerminated else { continue }
                 _ = app.unhide()
             } else {
-                let result = AXUIElementSetAttributeValue(window.element, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
+                let result = window.setMinimized(false)
                 if result == .cannotComplete { progress.timedOut(window.pid) }
                 if window.nativeWindow == nil {
                     needsDockDelay = true
@@ -821,7 +835,7 @@ final class WindowStore: ObservableObject {
         for stack in stacks.values {
             guard !stack.contains(where: { $0.window == focused }),
                   let top = stack.min(by: { $0.rank < $1.rank }), stack.first?.window != top.window,
-                  Self.isCurrent(top.window, space: top.window.space),
+                  top.window.isOnActiveSpace(),
                   !restoreCancelled.load(ordering: .relaxed) else { continue }
             _ = AXUIElementPerformAction(top.window.element, kAXRaiseAction as CFString)
         }
@@ -832,19 +846,11 @@ final class WindowStore: ObservableObject {
               let app = NSRunningApplication(processIdentifier: window.pid), !app.isHidden,
               Self.attribute(window.element, kAXMinimizedAttribute) == false,
               window.number == nil || WindowSpaces.windowID(window.element) == window.number,
-              Self.isCurrent(window, space: window.space), !restoreCancelled.load(ordering: .relaxed) else { return }
+              window.isOnActiveSpace(), !restoreCancelled.load(ordering: .relaxed) else { return }
         if app.isActive, let current: AXUIElement = Self.attribute(AXUIElementCreateApplication(window.pid), kAXFocusedWindowAttribute),
            CFEqual(current, window.element) { return }
         guard !restoreCancelled.load(ordering: .relaxed) else { return }
         _ = Self.raiseWindow(window.element, in: app)
-    }
-
-    nonisolated private static func isCurrent(_ window: WindowIdentity, space: WindowSpaces.ID) -> Bool {
-        let now = WindowSpaces.current()
-        guard now.active.contains(space) else { return false }
-        if now == .fallback { return true }
-        guard let id = WindowSpaces.windowID(window.element) else { return false }
-        return WindowSpaces.spaces(for: id).contains(space)
     }
 
     nonisolated private static func visibleWindows() -> [(pid: pid_t, id: CGWindowID, frame: CGRect)] {
@@ -988,21 +994,20 @@ final class WindowStore: ObservableObject {
               !app.isTerminated, !app.isHidden else { return }
         let focused: AXUIElement? = Self.attribute(AXUIElementCreateApplication(identity.pid), kAXFocusedWindowAttribute)
         if app.isActive, let focused, CFEqual(focused, identity.element) { return }
-        var success = status == .success
         // Retry only while the original app or the target still owns focus.
         func canActivate() -> Bool {
             if app.isActive { return true }
             guard let previousApp else { return false }
             return NSWorkspace.shared.frontmostApplication?.processIdentifier == previousApp
         }
-        if success, canActivate(), spaces.active.contains(identity.space), let focused,
+        var succeeded = status == .success
+        if succeeded, canActivate(), spaces.active.contains(identity.space), let focused,
            Self.attribute(focused, kAXSubroleAttribute) == kAXStandardWindowSubrole,
            Self.attribute(identity.element, kAXMinimizedAttribute) == false,
-           Self.isCurrent(identity, space: identity.space), canActivate(), current() {
-            success = Self.raiseWindow(identity.element, in: app) == .success
+           identity.isOnActiveSpace(), canActivate(), current() {
+            succeeded = Self.raiseWindow(identity.element, in: app) == .success
         }
-        let succeeded = success
-        Task { @MainActor [weak self] in
+        Task { @MainActor [weak self, succeeded] in
             guard let self, self.actionGeneration.load(ordering: .relaxed) == generation else { return }
             self.finishAction(succeeded, error: "Couldn’t switch to the window.")
         }
@@ -1010,7 +1015,7 @@ final class WindowStore: ObservableObject {
 
     // Explicit button actions can reach a linked Space. Bulk operations stay on the physical desktop.
     nonisolated private static func isOnBar(_ identity: WindowIdentity, spaces: WindowSpaces) -> Bool {
-        if spaces.active.contains(identity.space) { return isCurrent(identity, space: identity.space) }
+        if spaces.active.contains(identity.space) { return identity.isOnActiveSpace() }
         let now = WindowSpaces.current().linkingFullScreen(from: spaces)
         guard now.active == spaces.active, now.buttonSpaces.contains(identity.space),
               let id = WindowSpaces.windowID(identity.element) else { return false }
@@ -1031,28 +1036,21 @@ final class WindowStore: ObservableObject {
             return focused.map { CFEqual($0, element) } == true
         }
         if spaces.active.contains(identity.space), minimized == false && isTargetFocused() {
-            if toggleMinimize {
-                var settable = DarwinBoolean(false)
-                if AXUIElementIsAttributeSettable(element, kAXMinimizedAttribute as CFString, &settable) == .success,
-                   settable.boolValue {
-                    guard isCurrent(identity, space: identity.space) else { return .refresh }
-                    if UserDefaults.standard.bool(forKey: FastMinimize.key),
-                       let rows = allWindowRows(), canHideApplication(identity, app: appElement, spaces: spaces, rows: rows) {
-                        guard isTargetFocused(), isCurrent(identity, space: identity.space) else { return .refresh }
-                        let result = hideApplication(appElement)
-                        if result == .success || app.isHidden { return .hidden }
-                        guard isTargetFocused(), isCurrent(identity, space: identity.space) else { return .refresh }
-                    }
-                    return setMinimized(true, on: identity) ? .refresh : .minimizeFailed
-                }
+            guard toggleMinimize, identity.canSetMinimized(), identity.isOnActiveSpace() else { return .refresh }
+            if UserDefaults.standard.bool(forKey: FastMinimize.key),
+               let rows = allWindowRows(), canHideApplication(identity, app: appElement, spaces: spaces, rows: rows) {
+                guard isTargetFocused(), identity.isOnActiveSpace() else { return .refresh }
+                let result = hideApplication(appElement)
+                if result == .success || app.isHidden { return .hidden }
+                guard isTargetFocused(), identity.isOnActiveSpace() else { return .refresh }
             }
-            return .refresh
+            return identity.setMinimized(true) == .success ? .refresh : .minimizeFailed
         }
 
         guard isOnBar(identity, spaces: spaces), click.mayRefocus else { return .refresh }
         let previousApp = NSWorkspace.shared.frontmostApplication?.processIdentifier
         if app.isHidden { _ = app.unhide() }
-        if minimized == true, !setMinimized(false, on: identity) { return .restoreFailed }
+        if minimized == true, identity.setMinimized(false) != .success { return .restoreFailed }
         return .raised(raiseWindow(element, in: app), previousApp: previousApp)
     }
 
@@ -1093,11 +1091,6 @@ final class WindowStore: ObservableObject {
             ids.insert(id)
         }
         return FastMinimize.canHide(target: target, accessibility: windows.map(WindowSpaces.windowID), desktopWindows: ids)
-    }
-
-    nonisolated private static func setMinimized(_ minimized: Bool, on identity: WindowIdentity) -> Bool {
-        let value: CFBoolean = minimized ? kCFBooleanTrue : kCFBooleanFalse
-        return AXUIElementSetAttributeValue(identity.element, kAXMinimizedAttribute as CFString, value) == .success
     }
 
     private func finishAction(_ succeeded: Bool, error: String) {
@@ -1171,15 +1164,18 @@ final class WindowStore: ObservableObject {
     private func addObserver(_ pid: pid_t) {
         var result: AXObserver?
         guard AXObserverCreate(pid, { _, element, event, _ in
-            let geometry = event as String == kAXWindowMovedNotification || event as String == kAXWindowResizedNotification
-            if geometry || event as String == kAXTitleChangedNotification || event as String == kAXUIElementDestroyedNotification {
-                var owner: pid_t = 0
-                guard AXUIElementGetPid(element, &owner) == .success else { return }
-                let name = geometry ? windowGeometryChanged : (event as String == kAXTitleChangedNotification ? windowTitleChanged : windowActivity)
-                NotificationCenter.default.post(name: name, object: WindowIdentity(pid: owner, element: element))
-            } else {
+            let name: Notification.Name
+            switch event as String {
+            case kAXWindowMovedNotification, kAXWindowResizedNotification: name = windowGeometryChanged
+            case kAXTitleChangedNotification: name = windowTitleChanged
+            case kAXUIElementDestroyedNotification: name = windowActivity
+            default:
                 NotificationCenter.default.post(name: windowActivity, object: nil)
+                return
             }
+            var owner: pid_t = 0
+            guard AXUIElementGetPid(element, &owner) == .success else { return }
+            NotificationCenter.default.post(name: name, object: WindowIdentity(pid: owner, element: element))
         }, &result) == .success, let observer = result else { return }
         activityObservers[pid] = observer
         CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .commonModes)
