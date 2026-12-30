@@ -47,7 +47,7 @@ private struct ScanResult {
     var surviving: Set<NativeWindow> = []
 }
 
-private struct WindowFit: Equatable {
+private struct WindowFit: Equatable, Sendable {
     let identity: WindowIdentity
     let frame: CGRect
     let target: CGRect
@@ -322,6 +322,7 @@ final class WindowStore: ObservableObject {
     }
 
     func stop() {
+        lastWindowFit = nil
         cancelPendingToggle()
         observeWindowActivity(in: [])
         refreshTimer?.invalidate()
@@ -1239,10 +1240,20 @@ final class WindowStore: ObservableObject {
         guard fit != lastWindowFit else { return }
         lastWindowFit = fit
         fitted[focused.identity] = (original, target)
+        applyFit(fit, retries: 2)
+    }
+
+    private func applyFit(_ fit: WindowFit, retries: Int) {
         actions.async { [weak self] in
-            guard Self.applyWindowFit(fit) == .cannotComplete else { return }
+            let result = Self.applyWindowFit(fit)
+            guard retries > 0, result == .success || result == .cannotComplete else { return }
+            // Zoom can overwrite an accepted AX resize. Recheck off the main thread
+            // after the animation, only while the same fit is still pending.
             Task { @MainActor in
-                if self?.lastWindowFit == fit { self?.lastWindowFit = nil }
+                try? await Task.sleep(for: .milliseconds(retries == 2 ? 220 : 450))
+                guard let self, self.lastWindowFit == fit, self.layout == fit.layout,
+                      self.isTrusted, !self.changingDesktop else { return }
+                self.applyFit(fit, retries: retries - 1)
             }
         }
     }
@@ -1253,8 +1264,10 @@ final class WindowStore: ObservableObject {
         let app = AXUIElementCreateApplication(fit.identity.pid)
         let focused: AXUIElement? = attribute(app, kAXFocusedWindowAttribute)
         guard let focused, CFEqual(focused, window),
-              NSRunningApplication(processIdentifier: fit.identity.pid)?.isActive == true,
-              windowFrame(window) == fit.frame else { return .cannotComplete }
+              NSRunningApplication(processIdentifier: fit.identity.pid)?.isActive == true else { return .cannotComplete }
+        guard let frame = windowFrame(window) else { return .cannotComplete }
+        // Never undo a manual resize or reapply an already successful adjustment.
+        guard frame == fit.frame else { return .attributeUnsupported }
 
         let subrole: String? = attribute(window, kAXSubroleAttribute)
         let fullscreen: Bool? = attribute(window, "AXFullScreen")

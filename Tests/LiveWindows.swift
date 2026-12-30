@@ -21,6 +21,10 @@ final class LiveWindows: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         guard let screen = NSScreen.screens.first else { exit(1) }
         let visible = screen.visibleFrame
+        if CommandLine.arguments.contains("--zoom") {
+            Task { await checkZoom(visible) }
+            return
+        }
         if CommandLine.arguments.contains("--space") {
             Task { await checkFullScreen(screen) }
             return
@@ -63,6 +67,60 @@ final class LiveWindows: NSObject, NSApplicationDelegate, NSWindowDelegate {
             }
             NSApp.terminate(nil)
         }
+    }
+
+    // Simulate an app completing title-bar zoom after accepting the first AX resize.
+    private func checkZoom(_ visible: CGRect) async {
+        let window = NSWindow(contentRect: visible.insetBy(dx: 160, dy: 120),
+                              styleMask: [.titled, .resizable, .closable], backing: .buffered, defer: false)
+        window.title = "Zoom recovery QA"
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate()
+        try? await Task.sleep(for: .milliseconds(500))
+        func waitForFit(_ frame: CGRect) async -> CGRect {
+            for _ in 0..<400 {
+                try? await Task.sleep(for: .milliseconds(10))
+                if window.frame.height <= frame.height - 24 { return window.frame }
+            }
+            log("No fit for \(frame), actual \(window.frame), key = \(window.isKeyWindow)")
+            exit(2)
+        }
+        // Different widths exercise independent fits without changing display settings.
+        for overwrites in 1...2 {
+            let frame = visible.insetBy(dx: CGFloat(overwrites - 1) * 40, dy: 0)
+            window.setFrame(frame, display: true)
+            let corrected = await waitForFit(frame)
+            for _ in 0..<overwrites {
+                window.setFrame(frame, display: true)
+                let recovered = await waitForFit(frame)
+                guard recovered == corrected else { exit(1) }
+            }
+            log("Recovered after \(overwrites) overwrites: \(frame.height) → \(corrected.height)")
+        }
+
+        let manual = visible.insetBy(dx: 120, dy: 140)
+        window.setFrame(visible, display: true)
+        _ = await waitForFit(visible)
+        window.setFrame(manual, display: true)
+        try? await Task.sleep(for: .seconds(1))
+        guard window.frame == manual else { log("Manual resize overwritten"); exit(1) }
+        log("Manual resize preserved")
+
+        window.setFrame(visible, display: true)
+        _ = await waitForFit(visible)
+        var attempts = 1
+        window.setFrame(visible, display: true)
+        for _ in 0..<180 {
+            try? await Task.sleep(for: .milliseconds(10))
+            if window.frame.height < visible.height {
+                attempts += 1
+                window.setFrame(visible, display: true)
+            }
+        }
+        log("Repeated refusal: \(attempts) resize attempts")
+        guard window.isKeyWindow, attempts == 3 else { exit(1) }
+        passed = true
+        NSApp.terminate(nil)
     }
 
     private func checkFullScreen(_ screen: NSScreen) async {
