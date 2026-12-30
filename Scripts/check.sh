@@ -51,6 +51,13 @@ if [[ "${1:-}" == --desktop ]]; then
         -I "$bin/Modules" "$bin/libFilesTerminal.a" Sources/Taskbar/{FileBrowser,FileChanges,ShelfComponents}.swift \
         Sources/Files/{Workspace,TerminalPanel}.swift Tests/TerminalChecks.swift -o "$checks/terminal"
     "$checks/terminal"
+    # The media player resolves running apps by bundle identifier.
+    desktop="$checks/DesktopChecks.app/Contents"
+    mkdir -p "$desktop/MacOS" "$desktop/Resources"
+    plutil -create xml1 "$desktop/Info.plist"
+    plutil -insert CFBundleExecutable -string DesktopChecks "$desktop/Info.plist"
+    plutil -insert CFBundleIdentifier -string io.taskbar.desktopchecks "$desktop/Info.plist"
+    cp -R Resources/Extensions Resources/TrayIcons "$desktop/Resources/"
     swiftc \
         -swift-version 6 \
         -D TASKBAR_DESKTOP_CHECK \
@@ -58,8 +65,10 @@ if [[ "${1:-}" == --desktop ]]; then
         -module-cache-path "$root/.build/window-checks-cache" \
         Sources/Taskbar/*.swift \
         Tests/DesktopChecks.swift \
-        -o "$checks/desktop-checks"
-    "$checks/desktop-checks"
+        -o "$desktop/MacOS/DesktopChecks"
+    codesign -s - "$checks/DesktopChecks.app"
+    "$desktop/MacOS/DesktopChecks" --window-actions
+    "$desktop/MacOS/DesktopChecks"
 
     probe="$checks/RestartProbe.app/Contents"
     mkdir -p "$probe/MacOS"

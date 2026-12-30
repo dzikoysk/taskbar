@@ -76,9 +76,9 @@ struct ShelfView: View {
     let show: (ShelfPopup) -> Void
     let dismissPopup: () -> Void
     let hoverWindow: (ShelfWindow, Bool) -> Void
-    let toggleWindow: (ShelfWindow) -> Void
+    let toggleWindow: @MainActor (ShelfWindow) -> Void
     let toggleDesktop: () -> Void
-    let launchShortcut: (ShelfApp) -> Void
+    let launchShortcut: @MainActor (ShelfApp) -> Void
 
     var body: some View {
         GeometryReader { bounds in

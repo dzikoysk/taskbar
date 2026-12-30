@@ -68,17 +68,32 @@ final class WindowStore: ObservableObject {
         updateButtons(windows)
     }
 
-
-    func togglePlayer(_ app: NSRunningApplication, toggle: (ShelfWindow) -> Void, reopen: (ShelfApp) -> Void) {
-        let matches = windows.filter { $0.pid == app.processIdentifier && $0.onActiveSpace }
-        if let window = matches.first(where: \.isFocused) ?? matches.first(where: { !$0.isMinimized }) ?? matches.first {
+    func togglePlayer(_ app: NSRunningApplication, toggle: @escaping @MainActor (ShelfWindow) -> Void,
+                      reopen: @escaping @MainActor (ShelfApp) -> Void) {
+        beginWindowAction()
+        let pid = app.processIdentifier
+        let matches = windows.filter { $0.pid == pid && $0.onActiveSpace }
+        guard let window = matches.first(where: \.isFocused) ?? matches.first(where: { !$0.isMinimized }) ?? matches.first else {
+            if let url = app.bundleURL { reopen(ShelfApp(url: url)) }
+            else { app.unhide(); app.activate() }
+            return
+        }
+        // A red-button close can beat the next inventory scan. Hidden apps can also report an empty AX list.
+        guard matches.count == 1, window.nativeWindow != nil, !app.isHidden, let url = app.bundleURL else {
             toggle(window)
-        } else if let url = app.bundleURL {
-            // Activating a running player cannot recreate its last closed window.
-            reopen(ShelfApp(url: url))
-        } else {
-            app.unhide()
-            app.activate()
+            return
+        }
+        let generation = actionGeneration.load(ordering: .relaxed)
+        let click = RestoreProgress()
+        actions.async { [weak self] in
+            let live: [AXUIElement]? = Self.attribute(AXUIElementCreateApplication(pid), kAXWindowsAttribute)
+            let closed = live?.isEmpty == true
+            Task { @MainActor in
+                guard let self, self.actionGeneration.load(ordering: .relaxed) == generation,
+                      !app.isTerminated, click.mayRefocus else { return }
+                if closed && !app.isHidden { reopen(ShelfApp(url: url)) }
+                else { toggle(window) }
+            }
         }
     }
 
@@ -98,13 +113,30 @@ final class WindowStore: ObservableObject {
         isTrusted = true
         windows = fixtures
     }
+
+    func scanTestWindows() -> [ShelfWindow] {
+        let scan = Self.scan([AppSnapshot(pid: getpid(), isFrontmost: NSApp.isActive)], displays: [])
+        spaces = scan.spaces
+        inventory.reconcile(scan.windows, spaces: spaces, unreachable: [], at: 0, running: [getpid()])
+        windows = inventory.windows(names: [getpid(): "Test"], displays: displays)
+        if !displays.isEmpty {
+            isTrusted = true
+            fitFocusedWindow(scan.windows)
+        }
+        return windows
+    }
     #endif
 
     private let spaceReader = DispatchQueue(label: "io.taskbar.spaces", qos: .userInitiated)
     private var spaceProbe: UInt64 = 0
     private var pendingSpaceChange = false
     private let scanner = DispatchQueue(label: "io.taskbar.window-scan", qos: .userInitiated)
-    private let actions = DispatchQueue(label: "io.taskbar.window-actions", qos: .userInitiated)
+    private let actions: DispatchQueue
+
+    init(actions: DispatchQueue = DispatchQueue(label: "io.taskbar.window-actions", qos: .userInitiated)) {
+        self.actions = actions
+    }
+
     @Published private(set) var visualsPaused = false
     private var screensAsleep = false
     private var sessionInactive = false
@@ -132,6 +164,7 @@ final class WindowStore: ObservableObject {
     // Remember the unmodified frame only while a window still matches our adjustment.
     private var fitted: [WindowIdentity: (original: CGRect, target: CGRect)] = [:]
     private var lastWindowFit: WindowFit?
+    private nonisolated let actionGeneration = Atomic<UInt64>(0)
     private var pendingToggle: Task<Void, Never>?
     private var minimizeTimeout: Task<Void, Never>?
     private typealias Restores = [WindowSpaces.ID: DesktopRestore<WindowIdentity>]
@@ -391,19 +424,20 @@ final class WindowStore: ObservableObject {
             raise(window)
             return
         }
-        guard window.isFocused, BarOptions.previewsEnabled, CGPreflightScreenCaptureAccess() else {
+        guard window.isFocused else {
             act(on: window, toggleMinimize: true)
             return
         }
+        let click = RestoreProgress()
         pendingToggle = Task { [weak self] in
             await rememberPreview(window)
             guard !Task.isCancelled else { return }
-            self?.finishPreparingToMinimize(window)
+            self?.finishPreparingToMinimize(window, click: click)
         }
         minimizeTimeout = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(90))
             guard !Task.isCancelled else { return }
-            self?.finishPreparingToMinimize(window)
+            self?.finishPreparingToMinimize(window, click: click)
         }
     }
 
@@ -413,15 +447,18 @@ final class WindowStore: ObservableObject {
     }
 
     private func cancelPendingToggle() {
+        actionGeneration.wrappingAdd(1, ordering: .relaxed)
         pendingToggle?.cancel()
         pendingToggle = nil
         minimizeTimeout?.cancel()
         minimizeTimeout = nil
     }
 
-    private func finishPreparingToMinimize(_ window: ShelfWindow) {
+    private func finishPreparingToMinimize(_ window: ShelfWindow, click: RestoreProgress) {
         cancelPendingToggle()
-        act(on: window, toggleMinimize: true, requireFocus: true)
+        // A preview can outlive the focus snapshot. Honor the click unless the user moved on.
+        guard click.mayRefocus else { return }
+        act(on: window, toggleMinimize: true, click: click)
     }
 
     @concurrent static func activateRemoteWindow(of shortcut: ShelfApp) async -> Bool {
@@ -912,20 +949,62 @@ final class WindowStore: ObservableObject {
         }
     }
 
-    private func act(on window: ShelfWindow, toggleMinimize: Bool, requireFocus: Bool = false) {
+    private enum WindowActionResult {
+        case refresh, hidden, minimizeFailed, raised(AXError, previousApp: pid_t?), restoreFailed
+    }
+
+    private func act(on window: ShelfWindow, toggleMinimize: Bool, click: RestoreProgress = RestoreProgress()) {
         guard hasWindow(window.id), let identity = inventory.identity(for: window.id) else { return }
         actionError = nil
+        let generation = actionGeneration.load(ordering: .relaxed)
         actions.async { [weak self, spaces] in
-            let result = Self.performAction(on: identity, spaces: spaces, toggleMinimize: toggleMinimize, requireFocus: requireFocus)
-            Task { @MainActor in
-                guard let result else {
-                    self?.refresh()
-                    return
+            guard self?.actionGeneration.load(ordering: .relaxed) == generation else { return }
+            let result = Self.performAction(on: identity, spaces: spaces, toggleMinimize: toggleMinimize, click: click)
+            if case let .raised(status, previousApp) = result {
+                self?.actions.asyncAfter(deadline: .now() + .milliseconds(150)) { [weak self] in
+                    self?.checkRaise(identity, status: status, previousApp: previousApp, spaces: spaces,
+                                     click: click, generation: generation)
                 }
-                if result.action == .hideApplication { self?.fastHidden[identity.pid] = identity }
-                let verb = result.action != nil ? "minimize" : "switch to"
-                self?.finishAction(result.succeeded, error: "Couldn’t \(verb) the window.")
             }
+            Task { @MainActor in
+                guard let self else { return }
+                if case .hidden = result { self.fastHidden[identity.pid] = identity }
+                guard self.actionGeneration.load(ordering: .relaxed) == generation else { return }
+                switch result {
+                case .minimizeFailed: self.finishAction(false, error: "Couldn’t minimize the window.")
+                case .restoreFailed: self.finishAction(false, error: "Couldn’t switch to the window.")
+                default: self.refresh()
+                }
+            }
+        }
+    }
+
+    // Activation can put a sibling back in front after AXRaise succeeds.
+    nonisolated private func checkRaise(_ identity: WindowIdentity, status: AXError, previousApp: pid_t?,
+                                       spaces: WindowSpaces,
+                                       click: RestoreProgress, generation: UInt64) {
+        func current() -> Bool { actionGeneration.load(ordering: .relaxed) == generation && click.mayRefocus }
+        guard current(), let app = NSRunningApplication(processIdentifier: identity.pid),
+              !app.isTerminated, !app.isHidden else { return }
+        let focused: AXUIElement? = Self.attribute(AXUIElementCreateApplication(identity.pid), kAXFocusedWindowAttribute)
+        if app.isActive, let focused, CFEqual(focused, identity.element) { return }
+        var success = status == .success
+        // Retry only while the original app or the target still owns focus.
+        func canActivate() -> Bool {
+            if app.isActive { return true }
+            guard let previousApp else { return false }
+            return NSWorkspace.shared.frontmostApplication?.processIdentifier == previousApp
+        }
+        if success, canActivate(), spaces.active.contains(identity.space), let focused,
+           Self.attribute(focused, kAXSubroleAttribute) == kAXStandardWindowSubrole,
+           Self.attribute(identity.element, kAXMinimizedAttribute) == false,
+           Self.isCurrent(identity, space: identity.space), canActivate(), current() {
+            success = Self.raiseWindow(identity.element, in: app) == .success
+        }
+        let succeeded = success
+        Task { @MainActor [weak self] in
+            guard let self, self.actionGeneration.load(ordering: .relaxed) == generation else { return }
+            self.finishAction(succeeded, error: "Couldn’t switch to the window.")
         }
     }
 
@@ -939,15 +1018,15 @@ final class WindowStore: ObservableObject {
     }
 
     nonisolated private static func performAction(
-        on identity: WindowIdentity, spaces: WindowSpaces, toggleMinimize: Bool, requireFocus: Bool
-    ) -> (succeeded: Bool, action: DesktopAction?)? {
-        guard let app = NSRunningApplication(processIdentifier: identity.pid), !app.isTerminated else { return nil }
+        on identity: WindowIdentity, spaces: WindowSpaces, toggleMinimize: Bool, click: RestoreProgress
+    ) -> WindowActionResult {
+        guard let app = NSRunningApplication(processIdentifier: identity.pid), !app.isTerminated else { return .refresh }
 
         let element = identity.element
         let appElement = AXUIElementCreateApplication(identity.pid)
         let minimized: Bool? = attribute(element, kAXMinimizedAttribute)
         func isTargetFocused() -> Bool {
-            guard app.isActive else { return false }
+            guard app.isActive, !app.isHidden else { return false }
             let focused: AXUIElement? = attribute(appElement, kAXFocusedWindowAttribute)
             return focused.map { CFEqual($0, element) } == true
         }
@@ -956,28 +1035,25 @@ final class WindowStore: ObservableObject {
                 var settable = DarwinBoolean(false)
                 if AXUIElementIsAttributeSettable(element, kAXMinimizedAttribute as CFString, &settable) == .success,
                    settable.boolValue {
-                    guard isCurrent(identity, space: identity.space) else { return nil }
+                    guard isCurrent(identity, space: identity.space) else { return .refresh }
                     if UserDefaults.standard.bool(forKey: FastMinimize.key),
                        let rows = allWindowRows(), canHideApplication(identity, app: appElement, spaces: spaces, rows: rows) {
-                        guard isTargetFocused(), isCurrent(identity, space: identity.space) else { return nil }
+                        guard isTargetFocused(), isCurrent(identity, space: identity.space) else { return .refresh }
                         let result = hideApplication(appElement)
-                        if result == .success || app.isHidden { return (true, .hideApplication) }
-                        guard isTargetFocused(), isCurrent(identity, space: identity.space) else { return nil }
+                        if result == .success || app.isHidden { return .hidden }
+                        guard isTargetFocused(), isCurrent(identity, space: identity.space) else { return .refresh }
                     }
-                    return (setMinimized(true, on: identity), .minimizeWindow)
+                    return setMinimized(true, on: identity) ? .refresh : .minimizeFailed
                 }
             }
-            return (true, nil)
+            return .refresh
         }
 
-        guard !requireFocus, isOnBar(identity, spaces: spaces) else { return nil }
+        guard isOnBar(identity, spaces: spaces), click.mayRefocus else { return .refresh }
+        let previousApp = NSWorkspace.shared.frontmostApplication?.processIdentifier
         if app.isHidden { _ = app.unhide() }
-        if minimized == true, !setMinimized(false, on: identity) { return (false, nil) }
-        if raiseWindow(element, in: app) == .success { return (true, nil) }
-        // Some dialogs become the focused window on activation but don't implement AXRaise.
-        if isTargetFocused() { return (true, nil) }
-        Thread.sleep(forTimeInterval: 0.15)
-        return (isTargetFocused(), nil)
+        if minimized == true, !setMinimized(false, on: identity) { return .restoreFailed }
+        return .raised(raiseWindow(element, in: app), previousApp: previousApp)
     }
 
     nonisolated private static func raiseWindow(_ element: AXUIElement, in app: NSRunningApplication) -> AXError {
@@ -1136,7 +1212,7 @@ final class WindowStore: ObservableObject {
     }
 
     private func refresh() {
-        guard !visualsPaused else { return }
+        guard refreshTimer != nil, !visualsPaused else { return }
         let trusted = AXIsProcessTrusted()
         if isTrusted != trusted { isTrusted = trusted }
         guard trusted else {
@@ -1256,10 +1332,17 @@ final class WindowStore: ObservableObject {
     private func applyFit(_ fit: WindowFit, retries: Int) {
         actions.async { [weak self] in
             let result = Self.applyWindowFit(fit)
-            guard retries > 0, result == .success || result == .cannotComplete else { return }
+            guard result == .success || result == .cannotComplete || result == nil else { return }
             // Zoom can overwrite an accepted AX resize. Recheck off the main thread
             // after the animation, only while the same fit is still pending.
             Task { @MainActor in
+                if result == nil || retries == 0 {
+                    // A confirmed fit can be overwritten later. Let a timed-out app recover
+                    // on a future scan, but don't loop if it continually rejects the size.
+                    if result == .cannotComplete { try? await Task.sleep(for: .seconds(WindowPolling.idleInterval)) }
+                    if result != .success, self?.lastWindowFit == fit { self?.lastWindowFit = nil }
+                    return
+                }
                 try? await Task.sleep(for: .milliseconds(retries == 2 ? 220 : 450))
                 guard let self, self.lastWindowFit == fit, self.layout == fit.layout,
                       self.isTrusted, !self.changingDesktop else { return }
@@ -1268,7 +1351,7 @@ final class WindowStore: ObservableObject {
         }
     }
 
-    nonisolated private static func applyWindowFit(_ fit: WindowFit) -> AXError {
+    nonisolated private static func applyWindowFit(_ fit: WindowFit) -> AXError? {
         guard BarOptions.fitEnabled, fit.layout == BarLayout(defaults: .standard) else { return .attributeUnsupported }
         let window = fit.identity.element
         let app = AXUIElementCreateApplication(fit.identity.pid)
@@ -1277,7 +1360,7 @@ final class WindowStore: ObservableObject {
               NSRunningApplication(processIdentifier: fit.identity.pid)?.isActive == true else { return .cannotComplete }
         guard let frame = windowFrame(window) else { return .cannotComplete }
         // Never undo a manual resize or reapply an already successful adjustment.
-        guard frame == fit.frame else { return .attributeUnsupported }
+        guard frame == fit.frame else { return nil }
 
         let subrole: String? = attribute(window, kAXSubroleAttribute)
         let fullscreen: Bool? = attribute(window, "AXFullScreen")

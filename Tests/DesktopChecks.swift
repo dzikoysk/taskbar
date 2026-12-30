@@ -66,7 +66,7 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
         let application = NSApplication.shared
         let checks = DesktopChecks()
         application.delegate = checks
-        application.setActivationPolicy(.accessory)
+        application.setActivationPolicy(CommandLine.arguments.contains("--window-actions") ? .regular : .accessory)
         withExtendedLifetime(checks) { application.run() }
     }
 
@@ -890,8 +890,144 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
         try require(passed && focused == [1, 12, 1, 2], "Incorrect input routing or filter timeout recovery.")
     }
 
+    private func checkWindowActions() async throws {
+        // Self-directed AX calls run AppKit synchronously on the caller's thread.
+        let actions = WindowStore(actions: .main)
+        func make(_ title: String) -> NSWindow {
+            let window = NSWindow(contentRect: NSRect(x: 220, y: 220, width: 260, height: 120),
+                                  styleMask: [.titled, .miniaturizable, .closable, .resizable], backing: .buffered, defer: false)
+            window.title = title
+            window.isReleasedWhenClosed = false
+            window.makeKeyAndOrderFront(nil)
+            return window
+        }
+        let other = make("Sibling")
+        let target = make("Target")
+        defer {
+            actions.stop()
+            target.close()
+            other.close()
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        let deadline = ContinuousClock.now + .seconds(2)
+        while !target.isKeyWindow && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        func snapshot() throws -> ShelfWindow {
+            guard let item = actions.scanTestWindows().first(where: { $0.title == target.title }), item.isFocused else {
+                throw Failure("Target window did not start focused")
+            }
+            return item
+        }
+
+        let stale = try snapshot()
+        let shown = ShelfWindow(id: stale.id, pid: stale.pid, appName: stale.appName, title: stale.title,
+                                frame: stale.frame, displayID: 1, isMinimized: false, isFocused: true)
+        actions.setTestWindows([shown])
+        let defaults = UserDefaults(suiteName: panelSuite)!
+        defaults.set(["windows"], forKey: "barOrder")
+        let shelf = ShelfView(agenda: CalendarAgenda(defaults: defaults), files: controller.files,
+                              store: actions, catalog: catalog, extensions: ExtensionStore(defaults: defaults),
+                              shortcuts: controller.shortcuts, displayID: 1, openSettings: {}, show: { _ in },
+                              dismissPopup: {}, hoverWindow: { _, _ in }, toggleWindow: { window in
+            actions.toggle(window) { _ in try? await Task.sleep(for: .milliseconds(250)) }
+        }, toggleDesktop: {}, launchShortcut: { _ in })
+        let panel = NSPanel(contentRect: NSRect(x: 220, y: 170, width: 400, height: 28),
+                            styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        let host = NSHostingView(rootView: shelf.modifier(ShelfSurface()).defaultAppStorage(defaults))
+        host.sizingOptions = []
+        panel.contentView = host
+        panel.orderFrontRegardless()
+        defer { panel.orderOut(nil) }
+        func clickTarget() async throws {
+            let start = ProcessInfo.processInfo.systemUptime
+            try await click(panel, fromRight: 350, y: 14)
+            try await Task.sleep(for: .milliseconds(450))
+            let elapsed = ProcessInfo.processInfo.systemUptime - start
+            for event in [CGEventType.leftMouseDown, .rightMouseDown, .keyDown] {
+                if CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: event) < elapsed {
+                    throw Failure("New input interrupted the synthetic click. Run the desktop checks while idle.")
+                }
+            }
+            try require(NSApp.isActive, "Click fixture lost application focus")
+        }
+        // Keep the same stale button throughout all three clicks.
+        other.makeKeyAndOrderFront(nil)
+        try await clickTarget()
+        try require(target.isKeyWindow, "Stale focus swallowed a switch")
+        try await clickTarget()
+        try require(target.isMiniaturized, "Preview timeout did not minimize exactly once")
+        try await clickTarget()
+        try require(target.isKeyWindow && !target.isMiniaturized, "Stale focus swallowed a restore")
+        panel.orderOut(nil)
+        panel.contentView = nil
+
+        let first = try snapshot()
+        other.makeKeyAndOrderFront(nil)
+        actions.raise(first)
+        try await Task.sleep(for: .milliseconds(45))
+        try require(target.isKeyWindow, "Explicit raise did not focus the target")
+        other.makeKeyAndOrderFront(nil)
+        try await Task.sleep(for: .milliseconds(260))
+        try require(target.isKeyWindow, "Sibling displaced the target after a successful raise")
+
+        let next = try snapshot()
+        other.makeKeyAndOrderFront(nil)
+        actions.raise(next)
+        try await Task.sleep(for: .milliseconds(45))
+        guard let sibling = actions.scanTestWindows().first(where: { $0.title == other.title }) else {
+            throw Failure("Missing sibling window")
+        }
+        actions.raise(sibling)
+        try await Task.sleep(for: .milliseconds(300))
+        try require(other.isKeyWindow && !target.isMiniaturized, "Earlier focus repair overrode a newer selection")
+        actions.raise(next)
+        try await Task.sleep(for: .milliseconds(45))
+        target.close()
+        try await Task.sleep(for: .milliseconds(260))
+        try require(!target.isVisible && other.isKeyWindow, "Focus repair reopened a closed window")
+        // Use the fixture's own frame as a display so the installed Taskbar won't fit it.
+        guard let frame = actions.scanTestWindows().first(where: { $0.title == other.title })?.frame else {
+            throw Failure("No display frame for zoom check")
+        }
+        let original = other.frame
+        actions.setDisplays([ShelfDisplay(id: 1, bounds: frame, isPrimary: true)], layout: BarLayout(defaults: .standard))
+        func waitForFit() async throws -> NSRect {
+            let deadline = ContinuousClock.now + .seconds(1)
+            while other.frame == original && ContinuousClock.now < deadline {
+                try require(other.isKeyWindow, "Zoom fixture lost keyboard focus")
+                _ = actions.scanTestWindows()
+                try await Task.sleep(for: .milliseconds(30))
+            }
+            return other.frame
+        }
+        let fitted = try await waitForFit()
+        try require(fitted.height < original.height, "Initial fit failed")
+        try await Task.sleep(for: .milliseconds(320))
+        other.setFrame(original, display: true)
+        let corrected = try await waitForFit()
+        try require(corrected == fitted, "A late zoom overwrite remained latched")
+
+        var playerActions: [String] = []
+        func clickPlayer() async throws {
+            actions.togglePlayer(.current, toggle: { _ in playerActions.append("toggle") },
+                                 reopen: { _ in playerActions.append("reopen") })
+            try await Task.sleep(for: .milliseconds(150))
+        }
+        try await clickPlayer()
+        try require(playerActions == ["toggle"], "Live player window was reopened")
+        other.close()
+        try await clickPlayer()
+        try require(playerActions == ["toggle", "reopen"], "Stale player window swallowed a reopen: \(playerActions)")
+        print("Windows: verified stale focus, preview timeout, restore, displaced focus, newer selection, zoom and player close.")
+    }
+
     private func run() async throws {
         defer { UserDefaults.standard.removePersistentDomain(forName: panelSuite) }
+        if CommandLine.arguments.contains("--window-actions") {
+            try await checkWindowActions()
+            return
+        }
         try checkLoginItem()
         try await checkTrayLogos()
         try checkMediaLayout()
@@ -1129,9 +1265,13 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
         try require(window.isKeyWindow, "Settings did not take focus on first open")
         for id in displayIDs.reversed() {
             controller.showSettings(on: id)
-            try await Task.sleep(for: .milliseconds(150))
-            try require(window.screen.flatMap(Self.displayID) == id && window.isKeyWindow,
-                        "Settings did not follow the requesting display")
+            // AppKit reports the screen change and key-window transition separately.
+            let deadline = ContinuousClock.now + .seconds(1)
+            while (window.screen.flatMap(Self.displayID) != id || !window.isKeyWindow) && ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            try require(window.screen.flatMap(Self.displayID) == id, "Settings did not follow the requesting display")
+            try require(window.isKeyWindow, "Settings lost keyboard focus when switching displays")
         }
         try require(NSApp.windows.filter { $0.title == "Taskbar Settings" }.count == 1, "Duplicate Settings windows")
         window.setFrameOrigin(CGPoint(x: window.frame.minX + 10, y: window.frame.minY))

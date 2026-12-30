@@ -98,6 +98,13 @@ final class LiveWindows: NSObject, NSApplicationDelegate, NSWindowDelegate {
             log("Recovered after \(overwrites) overwrites: \(frame.height) → \(corrected.height)")
         }
 
+        window.setFrame(visible, display: true)
+        let initial = await waitForFit(visible)
+        try? await Task.sleep(for: .milliseconds(320))
+        window.setFrame(visible, display: true)
+        guard await waitForFit(visible) == initial else { exit(1) }
+        log("Recovered after a delayed overwrite")
+
         let manual = visible.insetBy(dx: 120, dy: 140)
         window.setFrame(visible, display: true)
         _ = await waitForFit(visible)
