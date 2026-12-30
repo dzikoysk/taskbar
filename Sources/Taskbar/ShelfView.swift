@@ -76,7 +76,7 @@ struct ShelfView: View {
     let show: (ShelfPopup) -> Void
     let dismissPopup: () -> Void
     let hoverWindow: (ShelfWindow, Bool) -> Void
-    let toggleWindow: @MainActor (ShelfWindow) -> Void
+    let toggleWindow: @MainActor (ShelfWindow, RestoreProgress) -> Void
     let toggleDesktop: () -> Void
     let launchShortcut: @MainActor (ShelfApp) -> Void
 
@@ -259,7 +259,7 @@ struct ShelfView: View {
         let fullScreenIcon = Image(systemName: "arrow.up.left.and.arrow.down.right")
         return Button {
             dismissPopup()
-            toggleWindow(window)
+            toggleWindow(window, RestoreProgress())
         } label: {
             HStack(spacing: metrics.points(7)) {
                 HStack(spacing: metrics.points(7)) {

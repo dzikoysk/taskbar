@@ -298,9 +298,9 @@ final class ScreenPanels: NSObject, NSWindowDelegate {
                             self.previews.leave(window.id, from: panel)
                         }
                     },
-                    toggleWindow: { [weak self] window in
+                    toggleWindow: { [weak self] window, click in
                         guard let self else { return }
-                        self.store.toggle(window) { [weak self] window in
+                        self.store.toggle(window, click: click) { [weak self] window in
                             guard let self else { return }
                             await self.previews.prepareToMinimize(window)
                         }

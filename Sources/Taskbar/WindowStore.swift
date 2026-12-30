@@ -87,9 +87,10 @@ final class WindowStore: ObservableObject {
         updateButtons(windows)
     }
 
-    func togglePlayer(_ app: NSRunningApplication, toggle: @escaping @MainActor (ShelfWindow) -> Void,
+    func togglePlayer(_ app: NSRunningApplication, toggle: @escaping @MainActor (ShelfWindow, RestoreProgress) -> Void,
                       reopen: @escaping @MainActor (ShelfApp) -> Void) {
         beginWindowAction()
+        let click = RestoreProgress()
         let pid = app.processIdentifier
         let matches = windows.filter { $0.pid == pid && $0.onActiveSpace }
         guard let window = matches.first(where: \.isFocused) ?? matches.first(where: { !$0.isMinimized }) ?? matches.first else {
@@ -99,19 +100,18 @@ final class WindowStore: ObservableObject {
         }
         // A red-button close can beat the next inventory scan. Hidden apps can also report an empty AX list.
         guard matches.count == 1, window.nativeWindow != nil, !app.isHidden, let url = app.bundleURL else {
-            toggle(window)
+            toggle(window, click)
             return
         }
         let generation = actionGeneration.load(ordering: .relaxed)
-        let click = RestoreProgress()
         actions.async { [weak self] in
             let live: [AXUIElement]? = Self.attribute(AXUIElementCreateApplication(pid), kAXWindowsAttribute)
             let closed = live?.isEmpty == true
             Task { @MainActor in
                 guard let self, self.actionGeneration.load(ordering: .relaxed) == generation,
-                      !app.isTerminated, click.mayRefocus else { return }
+                      !app.isTerminated, click.hasNoNewInput else { return }
                 if closed && !app.isHidden { reopen(ShelfApp(url: url)) }
-                else { toggle(window) }
+                else { toggle(window, click) }
             }
         }
     }
@@ -437,17 +437,16 @@ final class WindowStore: ObservableObject {
         return icon
     }
 
-    func toggle(_ window: ShelfWindow, rememberPreview: @escaping (ShelfWindow) async -> Void) {
+    func toggle(_ window: ShelfWindow, click: RestoreProgress, rememberPreview: @escaping (ShelfWindow) async -> Void) {
         beginWindowAction()
         if let key = inventory.identity(for: window.id), spaces.fullScreen.contains(key.space) {
-            raise(window)
+            act(on: window, toggleMinimize: false, click: click)
             return
         }
         guard window.isFocused else {
-            act(on: window, toggleMinimize: true)
+            act(on: window, toggleMinimize: true, click: click)
             return
         }
-        let click = RestoreProgress()
         pendingToggle = Task { [weak self] in
             await rememberPreview(window)
             guard !Task.isCancelled else { return }
@@ -476,7 +475,7 @@ final class WindowStore: ObservableObject {
     private func finishPreparingToMinimize(_ window: ShelfWindow, click: RestoreProgress) {
         cancelPendingToggle()
         // A preview can outlive the focus snapshot. Honor the click unless the user moved on.
-        guard click.mayRefocus else { return }
+        guard click.hasNoNewInput else { return }
         act(on: window, toggleMinimize: true, click: click)
     }
 
@@ -1036,7 +1035,8 @@ final class WindowStore: ObservableObject {
             return focused.map { CFEqual($0, element) } == true
         }
         if spaces.active.contains(identity.space), minimized == false && isTargetFocused() {
-            guard toggleMinimize, identity.canSetMinimized(), identity.isOnActiveSpace() else { return .refresh }
+            guard toggleMinimize, identity.canSetMinimized(),
+                  identity.isOnActiveSpace(), click.hasNoNewInput else { return .refresh }
             if UserDefaults.standard.bool(forKey: FastMinimize.key),
                let rows = allWindowRows(), canHideApplication(identity, app: appElement, spaces: spaces, rows: rows) {
                 guard isTargetFocused(), identity.isOnActiveSpace() else { return .refresh }
@@ -1047,7 +1047,7 @@ final class WindowStore: ObservableObject {
             return identity.setMinimized(true) == .success ? .refresh : .minimizeFailed
         }
 
-        guard isOnBar(identity, spaces: spaces), click.mayRefocus else { return .refresh }
+        guard isOnBar(identity, spaces: spaces), click.hasNoNewInput else { return .refresh }
         let previousApp = NSWorkspace.shared.frontmostApplication?.processIdentifier
         if app.isHidden { _ = app.unhide() }
         if minimized == true, identity.setMinimized(false) != .success { return .restoreFailed }

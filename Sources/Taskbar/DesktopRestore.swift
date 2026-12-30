@@ -14,8 +14,10 @@ struct RestoreProgress: Sendable {
     func canContact(_ pid: pid_t) -> Bool { !stalled.contains(pid) }
     var mayRetry: Bool { ProcessInfo.processInfo.systemUptime - started < 1 }
 
-    var mayRefocus: Bool {
-        guard mayRetry else { return false }
+    var mayRefocus: Bool { mayRetry && hasNoNewInput }
+
+    // Queueing time limits retries, not the user's initial request.
+    var hasNoNewInput: Bool {
         let elapsed = ProcessInfo.processInfo.systemUptime - started
         return [CGEventType.leftMouseDown, .rightMouseDown, .keyDown].allSatisfy {
             CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: $0) >= elapsed

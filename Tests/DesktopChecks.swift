@@ -316,7 +316,7 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
         var toggled: [ShelfWindow] = []
         var reopened: [String] = []
         func clickPlayer() {
-            store.togglePlayer(app, toggle: { toggled.append($0) }, reopen: { reopened.append($0.id) })
+            store.togglePlayer(app, toggle: { window, _ in toggled.append(window) }, reopen: { reopened.append($0.id) })
         }
         clickPlayer()
         try require(store.taskWindows.isEmpty && toggled == [window] && reopened.isEmpty, "Lost widget window target")
@@ -892,7 +892,8 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
 
     private func checkWindowActions() async throws {
         // Self-directed AX calls run AppKit synchronously on the caller's thread.
-        let actions = WindowStore(actions: .main)
+        let queue = DispatchQueue(label: "io.taskbar.test.window-actions", target: .main)
+        let actions = WindowStore(actions: queue)
         func make(_ title: String) -> NSWindow {
             let window = NSWindow(contentRect: NSRect(x: 220, y: 220, width: 260, height: 120),
                                   styleMask: [.titled, .miniaturizable, .closable, .resizable], backing: .buffered, defer: false)
@@ -921,6 +922,19 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
         }
 
         let stale = try snapshot()
+        other.makeKeyAndOrderFront(nil)
+        let pending = RestoreProgress()
+        func withBacklog(_ request: () -> Void) async throws {
+            queue.suspend()
+            defer { queue.resume() }
+            request()
+            try await Task.sleep(for: .milliseconds(1250))
+        }
+        try await withBacklog { actions.raise(stale) }
+        try await Task.sleep(for: .milliseconds(320))
+        try require(pending.hasNoNewInput, "New input interrupted the queued window switch")
+        try require(!pending.mayRefocus && target.isKeyWindow, "Retry deadline swallowed the initial switch")
+
         let shown = ShelfWindow(id: stale.id, pid: stale.pid, appName: stale.appName, title: stale.title,
                                 frame: stale.frame, displayID: 1, isMinimized: false, isFocused: true)
         actions.setTestWindows([shown])
@@ -929,8 +943,8 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
         let shelf = ShelfView(agenda: CalendarAgenda(defaults: defaults), files: controller.files,
                               store: actions, catalog: catalog, extensions: ExtensionStore(defaults: defaults),
                               shortcuts: controller.shortcuts, displayID: 1, openSettings: {}, show: { _ in },
-                              dismissPopup: {}, hoverWindow: { _, _ in }, toggleWindow: { window in
-            actions.toggle(window) { _ in try? await Task.sleep(for: .milliseconds(250)) }
+                              dismissPopup: {}, hoverWindow: { _, _ in }, toggleWindow: { window, click in
+            actions.toggle(window, click: click) { _ in try? await Task.sleep(for: .milliseconds(250)) }
         }, toggleDesktop: {}, launchShortcut: { _ in })
         let panel = NSPanel(contentRect: NSRect(x: 220, y: 170, width: 400, height: 28),
                             styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
@@ -1009,15 +1023,17 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
         try require(corrected == fitted, "A late zoom overwrite remained latched")
 
         var playerActions: [String] = []
-        func clickPlayer() async throws {
-            actions.togglePlayer(.current, toggle: { _ in playerActions.append("toggle") },
-                                 reopen: { _ in playerActions.append("reopen") })
-            try await Task.sleep(for: .milliseconds(150))
+        func clickPlayer() {
+            actions.togglePlayer(.current, toggle: { _, click in
+                playerActions.append(click.mayRetry ? "fresh" : "toggle")
+            }, reopen: { _ in playerActions.append("reopen") })
         }
-        try await clickPlayer()
+        try await withBacklog { clickPlayer() }
+        try await Task.sleep(for: .milliseconds(150))
         try require(playerActions == ["toggle"], "Live player window was reopened")
         other.close()
-        try await clickPlayer()
+        clickPlayer()
+        try await Task.sleep(for: .milliseconds(150))
         try require(playerActions == ["toggle", "reopen"], "Stale player window swallowed a reopen: \(playerActions)")
         print("Windows: verified stale focus, preview timeout, restore, displaced focus, newer selection, zoom and player close.")
     }
@@ -1567,7 +1583,7 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
             let shelf = ShelfView(agenda: CalendarAgenda(defaults: defaults), files: controller.files, store: fixtures, catalog: apps, extensions: extensions,
                                   shortcuts: controller.shortcuts, displayID: display, openSettings: {},
                                   show: { popups.append($0) }, dismissPopup: {}, hoverWindow: { _, _ in },
-                                  toggleWindow: { hits.append($0.id) }, toggleDesktop: {},
+                                  toggleWindow: { window, _ in hits.append(window.id) }, toggleDesktop: {},
                                   launchShortcut: { pins.append($0.id) })
             let frame = layout.controls(in: layout.frame(in: screen.visibleFrame))
             let scale = frame.height / 28
