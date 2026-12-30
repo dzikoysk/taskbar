@@ -23,12 +23,12 @@
     "applicationCategory": "UtilitiesApplication",
     "description": "A native Mac taskbar with separate window buttons, a keyboard launcher and a panel on each display.",
     "screenshot": "preview.png",
-    "featureList": ["Spotify playback and Liked Songs", "Fast Minimize", "OAuth for extensions", "Apple Calendar and Google Calendar meeting reminders", "Customizable tray icons", "Per-app volume control", "Bluetooth microphone and output preferences", "Ungrouped window buttons", "Window previews", "Numbered keyboard shortcuts", "Presentation Mode", "Multi-monitor taskbars", "Keyboard app launcher", "Files with tabs, split panes and terminals", "Custom file and folder menus", "Finder integration", "JavaScript extensions for Taskbar and Files"]
+    "featureList": ["Spotify playback and Liked Songs", "Fast Minimize", "OAuth for extensions", "Apple Calendar and Google Calendar meeting reminders", "Customizable tray icons", "Per-app volume control", "Bluetooth microphone and output preferences", "Ungrouped window buttons", "Window previews", "Numbered keyboard shortcuts", "Presentation Mode", "Multi-monitor taskbars", "Keyboard app launcher", "Files with tabs, split panes and terminals", "Git branches and file status in Files", "Custom file and folder menus", "Finder integration", "JavaScript extensions for Taskbar and Files"]
   }
   </script>
   <link rel="icon" href="taskbar.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="style.css?v=12">
-  <script defer src="demo.js?v=11"></script>
+  <link rel="stylesheet" href="style.css?v=13">
+  <script defer src="demo.js?v=12"></script>
 </head>
 <body>
   <a class="skip" href="#main">Skip to content</a>
@@ -58,15 +58,11 @@
               <div class="titlebar">Terminal</div>
               <div class="prompt"><span>~/Projects</span> $ ls<br>Atlas&nbsp; Cascade&nbsp; Coast&nbsp; Studio<br><br><span>~/Projects</span> $ <b></b></div>
             </section>
-            <section class="window note" id="notes" aria-label="Notes" hidden>
-              <div class="titlebar">Notes</div>
-              <div class="paper"><strong>Weekend plans</strong><br>✓ Pack camera<br>✓ Check ferry times<br>○ Walk to the lighthouse</div>
-            </section>
             <section class="window files-window" data-folder="Downloads" id="downloads" aria-label="Downloads" hidden>
               <div class="file-list">
                 <div><i class="folder"></i>Archive<span>Yesterday</span><span>—</span></div>
                 <div><i class="photo"></i>Coast.png<span>12:18</span><span>31 kB</span></div>
-                <div><i class="file"></i>Notes.txt<span>10:45</span><span>62 bytes</span></div>
+                <div><i class="file"></i>Packing.txt<span>10:45</span><span>62 bytes</span></div>
                 <div><i class="file"></i>Palette.json<span>Yesterday</span><span>9 kB</span></div>
                 <div><i class="file"></i>Poster.pdf<span>18 Dec</span><span>2 MB</span></div>
                 <div><i class="file"></i>Studio.zip<span>15 Dec</span><span>16 MB</span></div>
@@ -78,7 +74,7 @@
                 <div><i class="folder"></i>Cascade<span>11:27</span><span>—</span></div>
                 <div><i class="folder"></i>Coast<span>10:45</span><span>—</span></div>
                 <div><i class="folder"></i>Studio<span>Yesterday</span><span>—</span></div>
-                <div><i class="file"></i>Notes.txt<span>Yesterday</span><span>62 bytes</span></div>
+                <div><i class="file"></i>Packing.txt<span>Yesterday</span><span>62 bytes</span></div>
                 <div><i class="file"></i>README.md<span>15 Dec</span><span>1 kB</span></div>
               </div>
             </section>
@@ -88,7 +84,7 @@
             <div class="file-list"><div>Name (3) ˄<span>Modified</span><span>Size</span></div>
               <strong>Today</strong>
               <div><i class="photo"></i>Coast.png<span>12:18</span><span>31 kB</span></div>
-              <div><i class="file"></i>Notes.txt<span>10:45</span><span>62 bytes</span></div>
+              <div><i class="file"></i>Packing.txt<span>10:45</span><span>62 bytes</span></div>
               <strong>Earlier</strong>
               <div><i class="file"></i>README.md<span>Yesterday</span><span>1 kB</span></div>
             </div>
@@ -128,7 +124,6 @@
             <button type="button" data-window="projects" aria-pressed="true"><i class="files-icon"></i><span>Projects — Files</span></button>
             <button type="button" data-window="downloads"><i class="files-icon"></i><span>Downloads — Files</span></button>
             <button type="button" data-window="terminal"><i class="console"></i><span>Terminal</span></button>
-            <button type="button" data-window="notes"><i class="memo"></i><span>Notes</span></button>
           </div>
           <div class="demo-player" role="group" aria-label="Spotify demo" hidden>
             <span class="album" aria-hidden="true"></span>
@@ -223,7 +218,7 @@
           <path d="M18 14l-7 6 7 6m16-12 7 6-7 6m-5-15-6 18" fill="none"/>
         </svg>
         <h2>JavaScript extensions</h2>
-        <p>Build a tray button, a panel or a Files action. Save your script to reload it. Spotify, Codex and Claude use the same API. Extensions can also connect accounts with OAuth.</p>
+        <p>Build a tray button, a panel or a Files action. Save your script to reload it. Spotify, Git, Codex and Claude use the same API. Extensions can also connect accounts with OAuth.</p>
         <a href="guide.html#extensions">Create an extension →</a>
       </article>
       <article>
@@ -275,7 +270,7 @@
     <section id="files" class="files-feature" aria-labelledby="files-title">
       <div>
         <h2 id="files-title">Files, right on the bar</h2>
-        <p>Drag a download into a chat, then grab the next one from the same popup. Expand it for tabs, split panes and a terminal in each pane.</p>
+        <p>Drag a download into a chat, then grab the next one from the same popup. Expand it for tabs, split panes and terminals. See your <a href="guide.html#files-git">Git branch and changed files</a> as you browse.</p>
         <p>Choose your favorite apps for <a href="guide.html#file-menus">Open With</a> and give folders their own right-click menu. The bundled <a href="guide.html#files-git">Git extension</a> adds the branch and file badges shown here.</p>
         <a href="guide.html#files">Browse files and folders →</a>
       </div>

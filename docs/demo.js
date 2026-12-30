@@ -499,13 +499,13 @@ const playbackRate = 2
 const scenes = [
   [1100, 'Each folder has its own button', () => pointAt(buttons[1])],
   [1700, 'Switch directly to Downloads', () => activate('downloads')],
-  [850, 'Hover to preview a window', () => pointAt(buttons[3])],
-  [1900, 'Peek at Notes without switching', () => showPreview(buttons[3])],
-  [1600, 'Click to bring Notes forward', () => activate('notes')],
-  [1500, 'Click again to minimize it', () => activate('notes', true)],
+  [850, 'Hover to preview a window', () => pointAt(buttons[2])],
+  [1900, 'Peek at Terminal without switching', () => showPreview(buttons[2])],
+  [1600, 'Click to bring Terminal forward', () => activate('terminal')],
+  [1500, 'Click again to minimize it', () => activate('terminal', true)],
   [
     1800,
-    'Press ⌘3 to focus the third window',
+    'Press ⌘3 to restore Terminal',
     () => {
       pointer.setAttribute('hidden', '')
       activate('terminal')

@@ -61,10 +61,7 @@ footer .brand { margin-right:auto; font-size:18px }
 .prompt b { display:inline-block; width:.6em; height:1em; background:#eee; vertical-align:middle }
 #projects { transform:translate(-56%,-46%) }
 #downloads { transform:translate(-46%,-54%) }
-#notes { transform:translate(-60%,-49%) }
-.paper { padding:18px 26px; line-height:1.8; background:#fffae9 }
-.paper strong { font-size:17px }
-.folder,.file,.photo,.console,.memo { display:inline-block; position:relative; font-style:normal; flex:none }
+.folder,.file,.photo,.console { display:inline-block; position:relative; font-style:normal; flex:none }
 .folder { font-size:clamp(48px,4vw,62px); width:1em; height:.73em; border-radius:.07em; background:linear-gradient(#8fdcff,#38a8ef); box-shadow:inset 0 .025em #c5efff,0 -.07em #278ccb,0 .025em .04em #16345029 }
 .folder::before { content:""; position:absolute; left:0; top:-.13em; width:.45em; height:.09em; background:#258ac9; border-radius:.04em .04em 0 0 }
 .file { width:32px; height:42px; border:1px solid #bbb; background:repeating-linear-gradient(#fff 0 5px,#e6eaef 5px 6px); border-radius:3px }
@@ -75,10 +72,8 @@ footer .brand { margin-right:auto; font-size:18px }
 #drawer button { height:33px }
 .strip button:hover,#drawer button:hover { background:color-mix(in srgb,var(--on-bar) 10%,transparent) }
 .strip button:focus-visible,#drawer button:focus-visible { outline:2px solid var(--on-bar); outline-offset:-2px }
-.console,.memo { width:18px; height:18px; border-radius:4px }
-.console { background:#0b0d12; border:1px solid #b6b9c3 }
+.console { width:18px; height:18px; border-radius:4px; background:#0b0d12; border:1px solid #b6b9c3 }
 .console::after { content:">_"; position:absolute; left:2px; top:1px; color:#fff; font:11px monospace }
-.memo { background:linear-gradient(#ffca30 30%,transparent 30%),repeating-linear-gradient(white 0 4px,#c3cad4 4px 5px) }
 #launcher { padding:0 10px; justify-content:center; color:var(--accent); flex:none }
 #launcher i,.keys i { display:block; width:7px; height:7px; margin:0 10px 10px 0; border-radius:2px; background:currentColor; box-shadow:10px 0,0 10px,10px 10px }
 .tasks { flex:1; min-width:0; gap:5px }
@@ -222,7 +217,6 @@ figcaption #slots [aria-pressed=true] { color:var(--link); background:var(--wash
   .window { width:min(245px,78%); font-size:12px }
 
 
-  #notes { transform:translate(-49%,-48%) }
   .prompt { font-size:10px; padding:18px 12px }
   .strip { padding-left:3px }
   .tasks { gap:1px }
@@ -230,7 +224,7 @@ figcaption #slots [aria-pressed=true] { color:var(--link); background:var(--wash
   .tasks button { padding:0 2px; gap:4px; justify-content:center; font-size:10px }
   .tasks [data-number]::after { margin-left:0; min-width:14px; font-size:10px; line-height:15px }
   .tasks span { max-width:100% }
-  .tasks .console,.tasks .memo { width:15px; height:15px }
+  .tasks .console { width:15px; height:15px }
   .console::after { font-size:9px }
   #launcher { padding:0 9px }
 
