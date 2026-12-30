@@ -452,12 +452,7 @@ struct ShelfView: View {
             MediaPlayerButton(sessions: sessions, metrics: metrics, style: options.playerStyle,
                               selectedID: $selectedPlayer, toggle: { app in
                 dismissPopup()
-                if let window = store.playerWindow(app.processIdentifier) {
-                    toggleWindow(window)
-                } else {
-                    app.unhide()
-                    app.activate()
-                }
+                store.togglePlayer(app, toggle: toggleWindow, reopen: launchShortcut)
             }, logo: { running in
                 guard let id = running.bundleIdentifier, let url = running.bundleURL else { return nil }
                 let transparent = options.mediaIcon == .automatic

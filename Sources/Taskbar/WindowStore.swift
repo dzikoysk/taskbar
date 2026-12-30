@@ -68,10 +68,20 @@ final class WindowStore: ObservableObject {
         updateButtons(windows)
     }
 
-    func playerWindow(_ pid: pid_t) -> ShelfWindow? {
-        let matches = windows.filter { $0.pid == pid && $0.onActiveSpace }
-        return matches.first(where: \.isFocused) ?? matches.first(where: { !$0.isMinimized }) ?? matches.first
+
+    func togglePlayer(_ app: NSRunningApplication, toggle: (ShelfWindow) -> Void, reopen: (ShelfApp) -> Void) {
+        let matches = windows.filter { $0.pid == app.processIdentifier && $0.onActiveSpace }
+        if let window = matches.first(where: \.isFocused) ?? matches.first(where: { !$0.isMinimized }) ?? matches.first {
+            toggle(window)
+        } else if let url = app.bundleURL {
+            // Activating a running player cannot recreate its last closed window.
+            reopen(ShelfApp(url: url))
+        } else {
+            app.unhide()
+            app.activate()
+        }
     }
+
     @Published private var showsAllDisplays = false
     private var sharedOrder = SharedWindowOrder()
     private var sharedButtons: [ShelfWindow] = []

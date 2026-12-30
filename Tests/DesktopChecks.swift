@@ -313,7 +313,21 @@ final class DesktopChecks: NSObject, NSApplicationDelegate {
                                  displayID: 1, isMinimized: false, isFocused: true)
         store.setTestWindows([window], applicationIDs: [getpid(): id])
         store.setPlayer(id, panel: panel)
-        try require(store.taskWindows.isEmpty && store.playerWindow(getpid()) == window, "Lost widget window target")
+        var toggled: [ShelfWindow] = []
+        var reopened: [String] = []
+        func clickPlayer() {
+            store.togglePlayer(app, toggle: { toggled.append($0) }, reopen: { reopened.append($0.id) })
+        }
+        clickPlayer()
+        try require(store.taskWindows.isEmpty && toggled == [window] && reopened.isEmpty, "Lost widget window target")
+        store.setTestWindows([], applicationIDs: [getpid(): id])
+        clickPlayer()
+        try require(toggled == [window] && reopened == [id], "Closed player window did not request a reopen")
+        let minimized = ShelfWindow(id: 2, pid: getpid(), appName: "Player", title: "Test", frame: nil,
+                                    displayID: 1, isMinimized: true, isFocused: false)
+        store.setTestWindows([minimized], applicationIDs: [getpid(): id])
+        clickPlayer()
+        try require(toggled == [window, minimized] && reopened == [id], "Minimized player reopened instead of restoring")
         store.setPlayer(nil, panel: panel)
         store.setTestWindows([window], applicationIDs: [getpid(): id, getpid() + 1: id])
         store.setPlayer(id, panel: panel)
